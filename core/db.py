@@ -1,0 +1,236 @@
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+from core.paths import get_db_path
+
+SCHEMA_VERSION = 1
+
+_MIGRATION_V1_SQL = """
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS accounts (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    color_token TEXT NOT NULL,
+    plan_tier TEXT NOT NULL DEFAULT 'pro',
+    is_active INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    conversation_id TEXT PRIMARY KEY,
+    is_subagent INTEGER NOT NULL DEFAULT 0,
+    parent_conversation_id TEXT,
+    account_id TEXT NOT NULL DEFAULT 'acc-1',
+    project_name TEXT,
+    compaction_count INTEGER NOT NULL DEFAULT 0,
+    peak_context_tokens INTEGER NOT NULL DEFAULT 0,
+    transcript_offset INTEGER NOT NULL DEFAULT 0,
+    last_active_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL,
+    task_seq INTEGER NOT NULL,
+    account_id TEXT NOT NULL DEFAULT 'acc-1',
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    duration_sec REAL NOT NULL DEFAULT 0.0,
+    model_id TEXT NOT NULL DEFAULT '',
+    model_family TEXT NOT NULL DEFAULT 'unknown',
+    effort TEXT NOT NULL DEFAULT 'unknown',
+    tier TEXT NOT NULL DEFAULT 'unknown',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_hit_ratio REAL NOT NULL DEFAULT 0.0,
+    cache_miss_events INTEGER NOT NULL DEFAULT 0,
+    context_before_tokens INTEGER NOT NULL DEFAULT 0,
+    context_after_tokens INTEGER NOT NULL DEFAULT 0,
+    context_delta_tokens INTEGER NOT NULL DEFAULT 0,
+    task_archetype TEXT NOT NULL DEFAULT 'chat',
+    inference_calls INTEGER NOT NULL DEFAULT 0,
+    tool_calls INTEGER NOT NULL DEFAULT 0,
+    tool_error_count INTEGER NOT NULL DEFAULT 0,
+    inference_to_tool_ratio REAL NOT NULL DEFAULT 0.0,
+    usd_equivalent REAL NOT NULL DEFAULT 0.0,
+    quota_pct_delta REAL NOT NULL DEFAULT 0.0,
+    quota_source TEXT NOT NULL DEFAULT 'estimated',
+    compaction_epoch INTEGER NOT NULL DEFAULT 0,
+    context_growth_per_turn REAL NOT NULL DEFAULT 0.0,
+    subagent_count INTEGER NOT NULL DEFAULT 0,
+    subagent_usd_equivalent REAL NOT NULL DEFAULT 0.0,
+    user_correction_flag INTEGER NOT NULL DEFAULT 0,
+    top_heavy_tools_json TEXT NOT NULL DEFAULT '[]',
+    baseline_model_id TEXT NOT NULL DEFAULT 'gemini-4-neon-high',
+    savings_usd_vs_baseline REAL NOT NULL DEFAULT 0.0,
+    step_latencies_ms_json TEXT NOT NULL DEFAULT '[]',
+    category_tokens_json TEXT NOT NULL DEFAULT '{}',
+    project_name TEXT,
+    model_matrix_version TEXT,
+    extra_json TEXT NOT NULL DEFAULT '{}',
+    UNIQUE(conversation_id, task_seq)
+);
+
+CREATE TABLE IF NOT EXISTS steps_rollup (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL,
+    task_seq INTEGER NOT NULL DEFAULT 0,
+    step_index INTEGER NOT NULL,
+    ts TEXT NOT NULL,
+    model_id TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    context_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_miss INTEGER NOT NULL DEFAULT 0,
+    tool_name TEXT,
+    tool_error INTEGER NOT NULL DEFAULT 0,
+    latency_ms REAL NOT NULL DEFAULT 0.0
+);
+
+CREATE TABLE IF NOT EXISTS account_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    pool TEXT NOT NULL DEFAULT 'gemini',
+    note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS quota_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    pool TEXT NOT NULL DEFAULT 'gemini',
+    window_type TEXT NOT NULL,
+    remaining_fraction REAL NOT NULL,
+    reset_time TEXT,
+    source TEXT NOT NULL DEFAULT 'manual_calibration'
+);
+
+CREATE TABLE IF NOT EXISTS model_catalog (
+    model_id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    model_family TEXT NOT NULL,
+    effort TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    pool TEXT NOT NULL DEFAULT 'gemini',
+    input_per_1m REAL NOT NULL DEFAULT 0.0,
+    cached_per_1m REAL NOT NULL DEFAULT 0.0,
+    output_per_1m REAL NOT NULL DEFAULT 0.0,
+    context_window INTEGER NOT NULL DEFAULT 1000000,
+    status TEXT NOT NULL DEFAULT 'active',
+    pareto_dominated INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'matrix',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bandit_state (
+    task_archetype TEXT NOT NULL,
+    context_bucket TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    alpha REAL NOT NULL DEFAULT 1.0,
+    beta REAL NOT NULL DEFAULT 1.0,
+    ewma_cost_usd REAL NOT NULL DEFAULT 0.0,
+    ewma_duration_sec REAL NOT NULL DEFAULT 0.0,
+    sample_count INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (task_archetype, context_bucket, tier, model_id)
+);
+
+CREATE TABLE IF NOT EXISTS monthly_rollups (
+    month_key TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    task_archetype TEXT NOT NULL,
+    task_count INTEGER NOT NULL DEFAULT 0,
+    total_input_tokens INTEGER NOT NULL DEFAULT 0,
+    total_cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    total_output_tokens INTEGER NOT NULL DEFAULT 0,
+    total_usd_equivalent REAL NOT NULL DEFAULT 0.0,
+    total_savings_usd REAL NOT NULL DEFAULT 0.0,
+    total_duration_sec REAL NOT NULL DEFAULT 0.0,
+    PRIMARY KEY (month_key, account_id, model_id, task_archetype)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_conv_seq ON tasks(conversation_id, task_seq);
+CREATE INDEX IF NOT EXISTS idx_tasks_account_started ON tasks(account_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_steps_conv_step ON steps_rollup(conversation_id, step_index);
+CREATE INDEX IF NOT EXISTS idx_account_events_ts ON account_events(ts);
+CREATE INDEX IF NOT EXISTS idx_quota_snapshots_acc_pool ON quota_snapshots(account_id, pool, window_type, ts);
+"""
+
+_DEFAULT_ACCOUNTS: tuple[tuple[str, str, str, str, int], ...] = (
+    ("acc-1", "Conta 1", "#2A9D8F", "pro", 1),
+    ("acc-2", "Conta 2", "#C59D5F", "pro", 0),
+    ("acc-3", "Conta 3", "#3B82F6", "pro", 0),
+)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def connect(db_path: Path | None = None) -> sqlite3.Connection:
+    target = db_path if db_path is not None else get_db_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(target), timeout=3.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=3000;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
+
+def init_db(db_path: Path | None = None) -> int:
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );
+            """
+        )
+        row = conn.execute(
+            "SELECT COALESCE(MAX(version), 0) AS v FROM schema_migrations"
+        ).fetchone()
+        current_version = int(row["v"]) if row is not None else 0
+
+        if current_version < 1:
+            conn.executescript(_MIGRATION_V1_SQL)
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                (1, _utc_now_iso()),
+            )
+            current_version = 1
+
+        acc_count = conn.execute("SELECT COUNT(*) AS c FROM accounts").fetchone()["c"]
+        if acc_count == 0:
+            now = _utc_now_iso()
+            conn.executemany(
+                """
+                INSERT INTO accounts(id, label, color_token, plan_tier, is_active, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (acc_id, label, color, tier, active, now)
+                    for acc_id, label, color, tier, active in _DEFAULT_ACCOUNTS
+                ],
+            )
+
+        conn.commit()
+        return current_version
+    finally:
+        conn.close()

@@ -1,0 +1,518 @@
+// Unified Sidecar for agy-pulse (aux_pane + loopback HTTP API + Popup launcher).
+//
+// SOLE owner of SIDECAR_UI_ENTRYPOINT_AUX_PANE.
+// Keeps read-only GetAvailableModels catalog refresh (10-min TTL) from desktop-context;
+// NEVER calls GetUserStatus or any quota/auth endpoint.
+
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = resolve(HERE, '..', '..');
+const QUERIES_SCRIPT = join(PLUGIN_ROOT, 'core', 'queries.py');
+const CONTEXT_SCRIPT = join(HERE, 'context_report.py');
+const POPUP_SCRIPT = join(HERE, 'hud_popup.py');
+const DEFAULT_UI_DIR = join(PLUGIN_ROOT, 'ui');
+
+const GEMINI_DIR = process.env.ANTIGRAVITY_GEMINI_DIR || join(homedir(), '.gemini');
+const CONVERSATIONS_DIR = join(GEMINI_DIR, 'antigravity', 'conversations');
+const CANONICAL_DATA_DIR = join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-pulse');
+const CATALOG_DIR = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || CANONICAL_DATA_DIR;
+const CATALOG_PATH = join(CATALOG_DIR, 'model-catalog.json');
+const CATALOG_TTL_MS = 10 * 60 * 1000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// --- Python discovery ---------------------------------------------------------
+
+const PYTHON_CANDIDATES = process.platform === 'win32'
+  ? [['python', []], ['py', ['-3']], ['python3', []]]
+  : [['python3', []], ['python', []]];
+let cachedPython = null;
+
+function runExec(cmd, args, { timeout = 15000, env = process.env, stdinText = null } = {}) {
+  return new Promise((resolvePromise, reject) => {
+    const child = execFile(
+      cmd,
+      args,
+      {
+        timeout,
+        maxBuffer: 16 * 1024 * 1024,
+        env: { ...env, PYTHONIOENCODING: 'utf-8' },
+        windowsHide: true,
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          reject(new Error((stderr || stdout || err.message).trim()));
+          return;
+        }
+        resolvePromise(stdout);
+      },
+    );
+    if (stdinText !== null && child.stdin) {
+      child.stdin.write(stdinText);
+      child.stdin.end();
+    }
+  });
+}
+
+async function findSystemPython() {
+  if (cachedPython) return cachedPython;
+  for (const [cmd, pre] of PYTHON_CANDIDATES) {
+    try {
+      const out = await runExec(cmd, [...pre, '--version'], { timeout: 5000 });
+      if (/^Python 3\./.test(out.trim())) {
+        cachedPython = { cmd, pre };
+        return cachedPython;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  throw new Error('Python 3 not found on PATH.');
+}
+
+async function findPopupPython() {
+  const venvPy = process.platform === 'win32'
+    ? join(PLUGIN_ROOT, '.venv', 'Scripts', 'python.exe')
+    : join(PLUGIN_ROOT, '.venv', 'bin', 'python');
+  if (existsSync(venvPy)) {
+    return { cmd: venvPy, pre: [] };
+  }
+  return findSystemPython();
+}
+
+// --- Read-only GetAvailableModels catalog refresh -----------------------------
+
+let catalogFetchedAt = 0;
+
+function lsRequest(method, body) {
+  const addr = (process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
+  const csrf = (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+  if (!addr || !csrf) return Promise.reject(new Error('no language server address'));
+  const base = new URL(addr.startsWith('http') ? addr : `http://${addr}`);
+  const data = JSON.stringify(body);
+  const transport = base.protocol === 'https:' ? https : http;
+  return new Promise((resolvePromise, reject) => {
+    const req = transport.request(
+      {
+        hostname: base.hostname,
+        port: base.port,
+        path: `/exa.language_server_pb.LanguageServerService/${method}`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-codeium-csrf-token': csrf,
+          'Content-Length': Buffer.byteLength(data),
+        },
+        timeout: 5000,
+        rejectUnauthorized: false,
+      },
+      (res) => {
+        let text = '';
+        res.on('data', (chunk) => { text += chunk; });
+        res.on('end', () => {
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            reject(new Error(`${method}: HTTP ${res.statusCode}`));
+            return;
+          }
+          try {
+            resolvePromise(JSON.parse(text));
+          } catch (err) {
+            reject(err);
+          }
+        });
+      },
+    );
+    req.on('timeout', () => req.destroy(new Error(`${method}: timeout`)));
+    req.on('error', reject);
+    req.end(data);
+  });
+}
+
+export async function refreshCatalog() {
+  if (Date.now() - catalogFetchedAt < CATALOG_TTL_MS && existsSync(CATALOG_PATH)) return;
+  catalogFetchedAt = Date.now();
+  try {
+    const resp = await lsRequest('GetAvailableModels', {
+      metadata: { ideName: 'antigravity', extensionName: 'antigravity' },
+    });
+    const models = resp?.response?.models || resp?.models || {};
+    const catalog = {};
+    for (const [id, m] of Object.entries(models)) {
+      const maxTokens = Number(m?.maxTokens) || 0;
+      if (maxTokens > 0) {
+        catalog[id] = { maxTokens, displayName: m.displayName || '' };
+      }
+    }
+    if (Object.keys(catalog).length > 0) {
+      mkdirSync(CATALOG_DIR, { recursive: true });
+      writeFileSync(CATALOG_PATH, JSON.stringify(catalog));
+    }
+  } catch {
+    // Fallback silently to local model-matrix.json limits
+  }
+}
+
+// --- Context report helper ----------------------------------------------------
+
+const contextCache = new Map();
+
+function workspacePathFromUri(uri) {
+  if (!uri || !uri.startsWith('file:')) return '';
+  let p = decodeURIComponent(uri.replace(/^file:\/\//, ''));
+  if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+  return p;
+}
+
+function fileStamp(filePath) {
+  try {
+    const s = statSync(filePath);
+    return `${s.mtimeMs}:${s.size}`;
+  } catch {
+    return '-';
+  }
+}
+
+async function getContextReport(conversationId, workspaceUri) {
+  if (!UUID_RE.test(conversationId || '')) {
+    return { error: 'no-conversation' };
+  }
+  const convDb = join(CONVERSATIONS_DIR, `${conversationId}.db`);
+  if (!existsSync(convDb)) {
+    return { error: 'no-database' };
+  }
+  await refreshCatalog();
+  const workspace = workspacePathFromUri(workspaceUri);
+  const cacheKey = [
+    fileStamp(convDb),
+    fileStamp(`${convDb}-wal`),
+    workspace,
+    fileStamp(CATALOG_PATH),
+  ].join('|');
+  const hit = contextCache.get(conversationId);
+  if (hit && hit.key === cacheKey) return hit.report;
+
+  const { cmd, pre } = await findSystemPython();
+  const args = [...pre, CONTEXT_SCRIPT, '--db', convDb, '--json'];
+  if (existsSync(CATALOG_PATH)) args.push('--model-catalog', CATALOG_PATH);
+  if (workspace) args.push('--workspace', workspace);
+  const out = await runExec(cmd, args, { timeout: 20000 });
+  const parsed = { ...JSON.parse(out), updatedAt: new Date().toISOString() };
+  contextCache.set(conversationId, { key: cacheKey, report: parsed });
+  return parsed;
+}
+
+// --- core/queries.py bridge ---------------------------------------------------
+
+async function runQuery(cmdName, payload = {}, envOverrides = {}) {
+  const { cmd, pre } = await findSystemPython();
+  const env = { ...process.env, ...envOverrides };
+  const stdout = await runExec(cmd, [...pre, QUERIES_SCRIPT, cmdName, '-'], {
+    timeout: 15000,
+    env,
+    stdinText: JSON.stringify(payload || {}),
+  });
+  return JSON.parse(stdout);
+}
+
+// --- Popup process manager ----------------------------------------------------
+
+let popupChild = null;
+
+async function togglePopup(hudUrl, envOverrides = {}) {
+  if (popupChild && popupChild.exitCode === null && !popupChild.killed) {
+    try {
+      popupChild.kill();
+    } catch {
+      // ignore
+    }
+    popupChild = null;
+    return { ok: true, action: 'closed' };
+  }
+  if (!existsSync(POPUP_SCRIPT)) {
+    return { ok: false, action: 'missing_script' };
+  }
+  const { cmd, pre } = await findPopupPython();
+  popupChild = spawn(cmd, [...pre, POPUP_SCRIPT, '--url', hudUrl], {
+    env: { ...process.env, ...envOverrides },
+    detached: false,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  popupChild.on('exit', () => {
+    popupChild = null;
+  });
+  return { ok: true, action: 'launched', pid: popupChild.pid };
+}
+
+// --- HTTP helpers -------------------------------------------------------------
+
+function readJsonBody(req) {
+  return new Promise((resolvePromise, reject) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 2 * 1024 * 1024) {
+        reject(new Error('Request body too large'));
+      }
+    });
+    req.on('end', () => {
+      if (!raw.trim()) {
+        resolvePromise({});
+        return;
+      }
+      try {
+        resolvePromise(JSON.parse(raw));
+      } catch (err) {
+        reject(new Error(`Invalid JSON body: ${err.message}`));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, statusCode, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function serveStaticFile(res, filePath, contentType) {
+  if (!existsSync(filePath)) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not found');
+    return;
+  }
+  res.writeHead(200, {
+    'Content-Type': contentType,
+    'Cache-Control': 'no-store',
+  });
+  res.end(readFileSync(filePath));
+}
+
+// --- Loopback HTTP server -----------------------------------------------------
+
+export async function startLoopbackServer(options = {}) {
+  const {
+    port = 0,
+    dbPath = null,
+    settingsPath = null,
+    runtimeStatePath = process.env.AGY_PULSE_RUNTIME_STATE || join(CANONICAL_DATA_DIR, 'runtime_state.json'),
+    uiDir = DEFAULT_UI_DIR,
+    autoLaunchPopup = false,
+  } = options;
+
+  const envOverrides = {};
+  if (dbPath) envOverrides.AGY_PULSE_DB = dbPath;
+  if (settingsPath) envOverrides.AGY_PULSE_SETTINGS = settingsPath;
+  if (runtimeStatePath) envOverrides.AGY_PULSE_RUNTIME_STATE = runtimeStatePath;
+
+  let boundUrl = '';
+
+  const handlers = {
+    async chat(conversationId, workspaceUri) {
+      const chatState = await runQuery(
+        'chat-state',
+        { conversation_id: conversationId || '' },
+        envOverrides,
+      );
+      const resolvedId = chatState.conversation_id || conversationId || '';
+      let contextReport = { error: 'no-conversation' };
+      if (resolvedId) {
+        try {
+          contextReport = await getContextReport(resolvedId, workspaceUri);
+        } catch (err) {
+          contextReport = { error: 'failed', message: err.message };
+        }
+      }
+      return { ...chatState, contextReport };
+    },
+    async global() {
+      return runQuery('global-state', {}, envOverrides);
+    },
+    async accountsList() {
+      return runQuery('accounts-list', {}, envOverrides);
+    },
+    async switchAccount(body) {
+      return runQuery('switch-account', body, envOverrides);
+    },
+    async upsertAccount(body) {
+      return runQuery('upsert-account', body, envOverrides);
+    },
+    async calibrateQuota(body) {
+      return runQuery('calibrate-quota', body, envOverrides);
+    },
+    async updateSettings(body) {
+      return runQuery('update-settings', body, envOverrides);
+    },
+    async popupToggle() {
+      return togglePopup(`${boundUrl}/hud`, envOverrides);
+    },
+  };
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const parsed = new URL(req.url || '/', 'http://127.0.0.1');
+      const pathname = parsed.pathname;
+      const method = (req.method || 'GET').toUpperCase();
+
+      if (method === 'GET' && pathname === '/health') {
+        sendJson(res, 200, { ok: true, pid: process.pid, url: boundUrl });
+        return;
+      }
+      if (method === 'GET' && (pathname === '/hud' || pathname === '/hud.html')) {
+        serveStaticFile(res, join(uiDir, 'hud.html'), 'text/html; charset=utf-8');
+        return;
+      }
+      if (method === 'GET' && (pathname === '/aux' || pathname === '/aux.html')) {
+        serveStaticFile(res, join(uiDir, 'aux.html'), 'text/html; charset=utf-8');
+        return;
+      }
+      if (method === 'GET' && pathname === '/tokens.css') {
+        serveStaticFile(res, join(uiDir, 'tokens.css'), 'text/css; charset=utf-8');
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/chat') {
+        const convId = parsed.searchParams.get('conversationId') || '';
+        const ws = parsed.searchParams.get('workspace') || '';
+        sendJson(res, 200, await handlers.chat(convId, ws));
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/global') {
+        sendJson(res, 200, await handlers.global());
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/accounts') {
+        sendJson(res, 200, await handlers.accountsList());
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/accounts/switch') {
+        sendJson(res, 200, await handlers.switchAccount(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/accounts/upsert') {
+        sendJson(res, 200, await handlers.upsertAccount(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/quota/calibrate') {
+        sendJson(res, 200, await handlers.calibrateQuota(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/settings') {
+        sendJson(res, 200, await handlers.updateSettings(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/popup/toggle') {
+        sendJson(res, 200, await handlers.popupToggle());
+        return;
+      }
+
+      sendJson(res, 404, { error: 'not_found', path: pathname });
+    } catch (err) {
+      sendJson(res, 500, { error: 'internal_error', message: err.message });
+    }
+  });
+
+  await new Promise((resolvePromise, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolvePromise();
+    });
+  });
+
+  const addr = server.address();
+  const actualPort = typeof addr === 'object' && addr ? addr.port : port;
+  boundUrl = `http://127.0.0.1:${actualPort}`;
+
+  if (runtimeStatePath) {
+    mkdirSync(dirname(runtimeStatePath), { recursive: true });
+    writeFileSync(
+      runtimeStatePath,
+      JSON.stringify(
+        {
+          pid: process.pid,
+          port: actualPort,
+          url: boundUrl,
+          updatedAt: new Date().toISOString(),
+        },
+        null,
+        2,
+      ),
+    );
+  }
+
+  if (autoLaunchPopup) {
+    try {
+      const globalData = await handlers.global();
+      if (globalData?.settings?.autoLaunchPopup) {
+        await handlers.popupToggle();
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return {
+    server,
+    port: actualPort,
+    url: boundUrl,
+    handlers,
+    async close() {
+      if (popupChild && popupChild.exitCode === null) {
+        try {
+          popupChild.kill();
+        } catch {
+          // ignore
+        }
+        popupChild = null;
+      }
+      await new Promise((resolvePromise) => server.close(() => resolvePromise()));
+    },
+  };
+}
+
+// --- Antigravity SidecarApp entrypoint (only when executed directly) ----------
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain) {
+  const loopback = await startLoopbackServer({ port: 0, autoLaunchPopup: true });
+
+  const { Response, SidecarApp } = await import('sidecar_sdk');
+  const app = new SidecarApp();
+
+  app.page('/aux', () => {
+    const auxPath = join(DEFAULT_UI_DIR, 'aux.html');
+    const html = existsSync(auxPath)
+      ? readFileSync(auxPath, 'utf8')
+      : '<!doctype html><html><body><h1>Agy Pulse</h1><p>UI assets pending.</p></body></html>';
+    return new Response(html, { contentType: 'text/html' });
+  });
+
+  app.page('/tokens.css', () => {
+    const cssPath = join(DEFAULT_UI_DIR, 'tokens.css');
+    const css = existsSync(cssPath) ? readFileSync(cssPath, 'utf8') : '';
+    return new Response(css, { contentType: 'text/css' });
+  });
+
+  app.api('/api/chat', async (data) => loopback.handlers.chat(data?.conversationId, data?.workspace), 'GET');
+  app.api('/api/global', async () => loopback.handlers.global(), 'GET');
+  app.api('/api/accounts/switch', async (data) => loopback.handlers.switchAccount(data || {}), 'POST');
+  app.api('/api/accounts/upsert', async (data) => loopback.handlers.upsertAccount(data || {}), 'POST');
+  app.api('/api/quota/calibrate', async (data) => loopback.handlers.calibrateQuota(data || {}), 'POST');
+  app.api('/api/settings', async (data) => loopback.handlers.updateSettings(data || {}), 'POST');
+  app.api('/api/popup/toggle', async () => loopback.handlers.popupToggle(), 'POST');
+
+  app.run();
+  refreshCatalog();
+}

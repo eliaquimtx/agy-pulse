@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { startLoopbackServer } from '../sidecars/hud/main.mjs';
+
+test('sidecar loopback API serves global state and persists mutations', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-pulse-sidecar-'));
+  const dbPath = join(dir, 'telemetry.db');
+  const settingsPath = join(dir, 'settings.json');
+  const runtimeStatePath = join(dir, 'runtime_state.json');
+
+  const srv = await startLoopbackServer({
+    port: 0,
+    dbPath,
+    settingsPath,
+    runtimeStatePath,
+    autoLaunchPopup: false,
+  });
+
+  t.after(async () => {
+    await srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  assert.ok(srv.port > 0, 'should bind to an ephemeral port');
+  assert.ok(existsSync(runtimeStatePath), 'should write runtime_state.json');
+  const rtState = JSON.parse(readFileSync(runtimeStatePath, 'utf8'));
+  assert.equal(rtState.port, srv.port);
+
+  // 1. GET /api/global
+  const globalRes = await fetch(`${srv.url}/api/global`);
+  assert.equal(globalRes.status, 200);
+  const globalData = await globalRes.json();
+  assert.ok(globalData.kpis, 'should include kpis');
+  assert.ok(Array.isArray(globalData.accounts), 'should include accounts');
+  assert.equal(globalData.accounts.length, 3);
+  assert.equal(globalData.active_account_id, 'acc-1');
+  assert.ok(globalData.model_matrix_health, 'should include model_matrix_health');
+  assert.ok(globalData.settings, 'should include settings');
+
+  // 2. POST /api/accounts/switch
+  const switchRes = await fetch(`${srv.url}/api/accounts/switch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      target_account_id: 'acc-2',
+      exhausted_window: '5h',
+      pool: 'gemini',
+      note: 'limit reached',
+    }),
+  });
+  assert.equal(switchRes.status, 200);
+  const switchData = await switchRes.json();
+  assert.equal(switchData.active_account_id, 'acc-2');
+
+  // 3. POST /api/quota/calibrate
+  const calRes = await fetch(`${srv.url}/api/quota/calibrate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      account_id: 'acc-2',
+      pool: 'gemini',
+      window_type: '5h',
+      remaining_fraction: 0.75,
+    }),
+  });
+  assert.equal(calRes.status, 200);
+  const calData = await calRes.json();
+  assert.equal(calData.snapshot.remaining_fraction, 0.75);
+
+  // 4. POST /api/settings
+  const setRes = await fetch(`${srv.url}/api/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      inlineFooterMode: 'always',
+      globalHotkeyEnabled: true,
+      globalHotkey: 'Ctrl+Alt+H',
+    }),
+  });
+  assert.equal(setRes.status, 200);
+  const setData = await setRes.json();
+  assert.equal(setData.settings.inlineFooterMode, 'always');
+  assert.equal(setData.settings.globalHotkeyEnabled, true);
+  assert.equal(setData.settings.globalHotkey, 'Ctrl+Alt+H');
+
+  // 5. Verify persistence via subsequent GET /api/global and GET /api/chat
+  const globalAfter = await (await fetch(`${srv.url}/api/global`)).json();
+  assert.equal(globalAfter.active_account_id, 'acc-2');
+  assert.equal(globalAfter.settings.inlineFooterMode, 'always');
+  assert.ok(globalAfter.timeline.events.length >= 2, 'should record exhaust + switch events');
+
+  const chatRes = await fetch(`${srv.url}/api/chat`);
+  assert.equal(chatRes.status, 200);
+  const chatData = await chatRes.json();
+  assert.equal(chatData.active_account_id, 'acc-2');
+});

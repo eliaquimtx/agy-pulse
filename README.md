@@ -1,0 +1,78 @@
+# Agy Pulse
+
+Unified local telemetry, two-level context HUD, multi-account quota timeline, and `model-cost-router` plugin for **Google Antigravity**.
+
+## Installation (Windows)
+
+Run the PowerShell installer from the repository root. It creates a plugin-local `.venv` (never touching global Python), installs pinned dependencies from `requirements.txt`, creates an NTFS junction at `~/.gemini/config/plugins/agy-pulse` (no Administrator privileges required), and initializes `~/.gemini/antigravity/plugin_data/agy-pulse/telemetry.db`:
+
+```powershell
+# Preview actions without modifying the filesystem
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -DryRun
+
+# Install
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
+```
+
+> **Note:** `install.ps1` never edits `~/.gemini/config/config.json` and never deletes existing plugins or skills.
+
+After installation, reload the Antigravity Plugins Manager and open `customization://agy-pulse` to verify discovery.
+
+### Uninstallation
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1
+```
+
+`uninstall.ps1` removes **only** the NTFS junction at `~/.gemini/config/plugins/agy-pulse`. Your SQLite database and settings in `~/.gemini/antigravity/plugin_data/agy-pulse/` are preserved.
+
+## Configuration (Popup, Hotkey & Inline Footer)
+
+All runtime preferences are stored in `~/.gemini/antigravity/plugin_data/agy-pulse/settings.json` and can be toggled from the **Config** tab in the Floating HUD Popup or the **Settings** panel in the Global Dashboard:
+
+| Setting | Values / Default | Description |
+| --- | --- | --- |
+| `autoLaunchPopup` | `true` / `false` (`true`) | Automatically opens the floating WebView2 HUD pill when the sidecar starts. |
+| `globalHotkeyEnabled` | `true` / `false` (`true`) | Registers a native Win32 global hotkey to show/hide the floating popup. |
+| `globalHotkey` | e.g. `"Ctrl+Alt+P"` | Configurable shortcut parsed by `sidecars/hud/hud_popup.py`. |
+| `inlineFooterMode` | `"off"` \| `"alerts_only"` \| `"always"` (`"alerts_only"`) | Controls `user_markdown` feedback injected by `hooks/collect.py` on `Stop` (with `systemMessage: ""`, zero LLM token overhead). |
+| `lambdaProfile` | `"economic"` \| `"balanced"` \| `"max_quality"` (`"balanced"`) | Trade-off weight for model recommendations. |
+
+## Passive 3-Account Workflow
+
+Agy Pulse tracks up to 3 accounts passively without scraping auth tokens or calling `GetUserStatus`:
+
+1. **Account Switcher:** Select the active account chip in the Floating Popup or Global Dashboard whenever you switch Antigravity accounts.
+2. **Quota Exhaustion:** Click **"Cota acabou → Trocar conta"** to log a `quota_exhausted` event on the current account and immediately switch to the next account.
+3. **1-Click Quota Calibration:** Record your current 5h or weekly remaining percentage at any time. Window resets (upward jumps) are ignored automatically so calibration stays accurate.
+4. **Timeline & Autonomy:** The Global Dashboard displays active work hours (with idle-gap merging), per-account 5h/weekly autonomy averages, and combined 3-account autonomy.
+
+## Optional `agy` CLI `statusLine` Bridge
+
+If you also use the `agy` CLI, you can pipe its `statusLine` JSON into `bridge/cli_statusline.py` to record exact `quota.<bucket>.remaining_fraction` snapshots and reconcile account labels by SHA-256 email hash:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "python C:/Users/<you>/.gemini/config/plugins/agy-pulse/bridge/cli_statusline.py"
+  }
+}
+```
+
+## Post-Validation Safe Deactivation (Migration)
+
+Once you have validated that `agy-pulse` is running cleanly (Sidecar `aux_pane`, Global MCP App dashboard, Floating HUD, and hooks):
+
+1. **Disable `desktop-context` (do not delete immediately):**
+   - Open `customization://desktop-context` in Antigravity and toggle it **Disabled** so there is no duplicate `aux_pane` context panel.
+2. **Archive loose `model-cost-router` skill:**
+   - `agy-pulse` bundles `model-cost-router` under `skills/model-cost-router/`.
+   - Move (rather than delete) any loose copy at `~/.gemini/config/skills/model-cost-router` to a backup folder outside `~/.gemini/config/skills/` (for example `~/.gemini/archive/model-cost-router`) so Antigravity loads the plugin-bundled skill without ambiguity.
+
+## Testing
+
+```powershell
+python -m unittest discover -s tests -v
+node --test tests/test_sidecar_api.mjs
+```

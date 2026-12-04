@@ -1,0 +1,514 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+# Append plugin root (never prepend at index 0) so local `mcp/` directory
+# cannot shadow the third-party `mcp` SDK installed in `.venv`.
+_PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+if str(_PLUGIN_ROOT) not in sys.path:
+    sys.path.append(str(_PLUGIN_ROOT))
+
+from core import paths, pricing, queries
+
+APP_URI = "ui://agy-pulse/dashboard.html"
+APP_MIME_TYPE = "text/html;profile=mcp-app"
+APP_RESOURCE_META: dict[str, Any] = {"ui": {"prefersBorder": False}}
+
+GLOBAL_DASHBOARD_META: dict[str, Any] = {
+    "ui": {"resourceUri": APP_URI},
+    "com.google.antigravity/ui": {
+        "entrypoints": [
+            {"type": "global", "title": "Agy Pulse"},
+        ]
+    },
+}
+
+APP_ONLY_META: dict[str, Any] = {"ui": {"visibility": ["app"]}}
+
+_ARCHETYPE_DEFAULT_TIER: dict[str, str] = {
+    "plan": "T1",
+    "review": "T1",
+    "debug": "T2",
+    "code_edit": "T2",
+    "refactor": "T2",
+    "ops": "T3",
+    "research": "T4",
+    "chat": "T3",
+}
+
+_REFRESH_MODELS_PROMPT = (
+    "Execute the --refresh-models protocol described in "
+    "skills/model-cost-router/references/refresh-models-protocol.md: "
+    "verify current model availability, pricing, Pareto frontier, and update both "
+    "skills/model-cost-router/references/model-matrix.md and "
+    "skills/model-cost-router/references/model-matrix.json."
+)
+
+
+def read_dashboard_html(ui_dir: Path | None = None) -> str:
+    target = (ui_dir or (_PLUGIN_ROOT / "ui")) / "dashboard.html"
+    if target.exists():
+        return target.read_text(encoding="utf-8")
+    return (
+        "<!doctype html><html><head><meta charset='utf-8'><title>Agy Pulse</title></head>"
+        "<body><h1>Agy Pulse Global Dashboard</h1><p>Dashboard UI pending Block D.</p></body></html>"
+    )
+
+
+def open_dashboard(
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    """Entrypoint for the global sidebar MCP App. Handles {} input and stays < 1 MiB."""
+    state = queries.get_global_state(db_path=db_path, settings_path=settings_path)
+    kpis = state["kpis"]
+    return {
+        "summary": {
+            "active_account_id": state["active_account_id"],
+            "total_tasks": kpis["total_tasks"],  # type: ignore[index]
+            "total_sessions": kpis["total_sessions"],  # type: ignore[index]
+            "total_active_hours": kpis["total_active_hours"],  # type: ignore[index]
+            "total_usd_equivalent": kpis["total_usd_equivalent"],  # type: ignore[index]
+            "total_savings_usd": kpis["total_savings_usd"],  # type: ignore[index]
+            "avg_cache_hit_ratio": kpis["avg_cache_hit_ratio"],  # type: ignore[index]
+        },
+        "model_matrix_health": state["model_matrix_health"],
+        "hint": "Call app_get_dashboard to load full timeline, accounts, and archetype datasets.",
+    }
+
+
+def get_usage_summary(
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    state = queries.get_global_state(db_path=db_path, settings_path=settings_path)
+    return {
+        "kpis": state["kpis"],
+        "active_account_id": state["active_account_id"],
+        "accounts": state["accounts"],
+        "active_hours": state["active_hours"],
+        "autonomy": state["autonomy"],
+        "model_matrix_health": state["model_matrix_health"],
+    }
+
+
+def audit_session(
+    conversation_id: str = "",
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    state = queries.get_chat_state(
+        conversation_id=conversation_id or None,
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+    return {
+        "conversation_id": state["conversation_id"],
+        "active_account_id": state["active_account_id"],
+        "session": state["session"],
+        "totals": state["totals"],
+        "last_task": state["last_task"],
+        "task_count": len(state["tasks"]),  # type: ignore[arg-type]
+    }
+
+
+def get_recommendation(
+    task_archetype: str = "code_edit",
+    tier: str = "",
+    context_tokens: int = 0,
+) -> dict[str, Any]:
+    """Deterministic Phase 1 recommendation from model-matrix.json (upgraded to Bandit in Phase 2)."""
+    matrix = pricing.load_matrix()
+    tiers_cfg = matrix.get("tiers", {})
+    archetype = (task_archetype or "code_edit").strip().lower()
+    resolved_tier = (tier or "").strip().upper() or _ARCHETYPE_DEFAULT_TIER.get(
+        archetype, "T2"
+    )
+    if resolved_tier not in ("T1", "T2", "T3", "T4"):
+        resolved_tier = "T2"
+
+    tier_info = tiers_cfg.get(resolved_tier, {}) if isinstance(tiers_cfg, dict) else {}
+    primary_id = str(
+        tier_info.get("primary") if isinstance(tier_info, dict) else ""
+    ) or "gemini-4-neon-low"
+    escalation = (
+        list(tier_info.get("escalation", []))
+        if isinstance(tier_info, dict) and isinstance(tier_info.get("escalation"), list)
+        else []
+    )
+    spec = pricing.resolve_model(primary_id, matrix)
+
+    return {
+        "source": "model-matrix",
+        "phase": 1,
+        "task_archetype": archetype,
+        "tier": resolved_tier,
+        "role": str(tier_info.get("role", "")) if isinstance(tier_info, dict) else "",
+        "recommended_model": spec.model_id,
+        "display_name": spec.display_name,
+        "escalation": escalation,
+        "context_tokens": max(0, int(context_tokens)),
+        "context_window": spec.context_window,
+        "pricing_per_1m": {
+            "input": spec.input_per_1m,
+            "cached": spec.cached_per_1m,
+            "output": spec.output_per_1m,
+        },
+        "matrix_health": pricing.check_matrix_health(matrix),
+    }
+
+
+def sync_catalog() -> dict[str, Any]:
+    """Phase 1 catalog status check (full pydantic/genai-prices sync ships in Phase 2)."""
+    matrix = pricing.load_matrix()
+    models = matrix.get("models", {})
+    return {
+        "status": "phase1_local_matrix",
+        "synced": False,
+        "model_count": len(models) if isinstance(models, dict) else 0,
+        "model_matrix_health": pricing.check_matrix_health(matrix),
+        "message": "Using local model-matrix.json; on-demand genai-prices sync is scheduled for Phase 2.",
+    }
+
+
+# --- App-only tools (hidden from LLM context) ---------------------------------
+
+
+def app_get_dashboard(
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.get_global_state(db_path=db_path, settings_path=settings_path)
+
+
+def app_switch_account(
+    target_account_id: str,
+    exhausted_window: str = "",
+    pool: str = "gemini",
+    note: str = "",
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.handle_switch_account(
+        {
+            "target_account_id": target_account_id,
+            "exhausted_window": exhausted_window or None,
+            "pool": pool,
+            "note": note,
+        },
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+
+
+def app_upsert_account(
+    account_id: str,
+    label: str,
+    color_token: str = "#2A9D8F",
+    plan_tier: str = "pro",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.handle_upsert_account(
+        {
+            "account_id": account_id,
+            "label": label,
+            "color_token": color_token,
+            "plan_tier": plan_tier,
+        },
+        db_path=db_path,
+    )
+
+
+def app_calibrate_quota(
+    account_id: str = "",
+    pool: str = "gemini",
+    window_type: str = "5h",
+    remaining_fraction: float = 1.0,
+    reset_time: str = "",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.handle_calibrate_quota(
+        {
+            "account_id": account_id,
+            "pool": pool,
+            "window_type": window_type,
+            "remaining_fraction": remaining_fraction,
+            "reset_time": reset_time or None,
+        },
+        db_path=db_path,
+    )
+
+
+def app_update_settings(
+    patch: dict[str, Any],
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.handle_update_settings(patch, settings_path=settings_path)
+
+
+def app_toggle_popup(runtime_state_path: Path | None = None) -> dict[str, Any]:
+    rt_path = runtime_state_path or paths.get_runtime_state_path()
+    if not rt_path.exists():
+        return {"ok": False, "error": "sidecar_not_running"}
+    try:
+        rt = json.loads(rt_path.read_text(encoding="utf-8"))
+        base_url = str(rt.get("url") or "").rstrip("/")
+        if not base_url and rt.get("port"):
+            base_url = f"http://127.0.0.1:{int(rt['port'])}"
+        if not base_url:
+            return {"ok": False, "error": "invalid_runtime_state"}
+        req = urllib.request.Request(
+            f"{base_url}/api/popup/toggle",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def app_start_model_refresh(project_id: str = "") -> dict[str, Any]:
+    """Start a fresh conversation running --refresh-models via ConversationService/CreateConversation."""
+    addr = (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+    csrf = (os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
+    if not addr or not csrf:
+        return {
+            "started": False,
+            "reason": "language_server_env_unavailable",
+            "fallbackPrompt": _REFRESH_MODELS_PROMPT,
+        }
+
+    base = addr if addr.startswith(("http://", "https://")) else f"http://{addr}"
+    url = f"{base.rstrip('/')}/product.v1.ConversationService/CreateConversation"
+    body: dict[str, Any] = {
+        "title": "Agy Pulse — Refresh Model Matrix",
+        "model": "flash",
+        "tags": ["agy-pulse", "refresh-models"],
+        "prompt": [{"text": _REFRESH_MODELS_PROMPT}],
+    }
+    resolved_project = (project_id or os.environ.get("ANTIGRAVITY_PROJECT_ID") or "").strip()
+    if resolved_project:
+        body["projectId"] = resolved_project
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": csrf,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            parsed = json.loads(resp.read().decode("utf-8"))
+        conv = parsed.get("conversation", {}) if isinstance(parsed, dict) else {}
+        return {
+            "started": True,
+            "conversationId": conv.get("id") if isinstance(conv, dict) else None,
+            "fallbackPrompt": _REFRESH_MODELS_PROMPT,
+        }
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+        return {
+            "started": False,
+            "reason": str(exc),
+            "fallbackPrompt": _REFRESH_MODELS_PROMPT,
+        }
+
+
+# Declarative tool metadata registry used both by FastMCP registration and unit tests.
+TOOL_SPECS: dict[str, dict[str, Any]] = {
+    "open_dashboard": {
+        "title": "Agy Pulse",
+        "meta": GLOBAL_DASHBOARD_META,
+        "handler": open_dashboard,
+    },
+    "get_usage_summary": {
+        "title": "Get Usage Summary",
+        "meta": {},
+        "handler": get_usage_summary,
+    },
+    "audit_session": {
+        "title": "Audit Session",
+        "meta": {},
+        "handler": audit_session,
+    },
+    "get_recommendation": {
+        "title": "Get Model Recommendation",
+        "meta": {},
+        "handler": get_recommendation,
+    },
+    "sync_catalog": {
+        "title": "Sync Model Catalog",
+        "meta": {},
+        "handler": sync_catalog,
+    },
+    "app_get_dashboard": {
+        "title": "App Get Dashboard",
+        "meta": APP_ONLY_META,
+        "handler": app_get_dashboard,
+    },
+    "app_switch_account": {
+        "title": "App Switch Account",
+        "meta": APP_ONLY_META,
+        "handler": app_switch_account,
+    },
+    "app_upsert_account": {
+        "title": "App Upsert Account",
+        "meta": APP_ONLY_META,
+        "handler": app_upsert_account,
+    },
+    "app_calibrate_quota": {
+        "title": "App Calibrate Quota",
+        "meta": APP_ONLY_META,
+        "handler": app_calibrate_quota,
+    },
+    "app_update_settings": {
+        "title": "App Update Settings",
+        "meta": APP_ONLY_META,
+        "handler": app_update_settings,
+    },
+    "app_toggle_popup": {
+        "title": "App Toggle Popup",
+        "meta": APP_ONLY_META,
+        "handler": app_toggle_popup,
+    },
+    "app_start_model_refresh": {
+        "title": "App Start Model Refresh",
+        "meta": APP_ONLY_META,
+        "handler": app_start_model_refresh,
+    },
+}
+
+
+def build_fastmcp_server() -> Any:
+    """Instantiate and configure the FastMCP stdio server using mcp==2.3.0."""
+    # Ensure plugin root does not shadow site-packages `mcp` during import.
+    root_str = str(_PLUGIN_ROOT)
+    removed = False
+    if root_str in sys.path:
+        sys.path.remove(root_str)
+        removed = True
+    try:
+        from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
+    finally:
+        if removed:
+            sys.path.append(root_str)
+
+    server = FastMCP("agy-pulse")
+
+    @server.resource(
+        APP_URI,
+        name="Agy Pulse Global Dashboard",
+        mime_type=APP_MIME_TYPE,
+        meta=APP_RESOURCE_META,
+    )
+    def _dashboard_resource() -> str:
+        return read_dashboard_html()
+
+    @server.tool(
+        name="open_dashboard",
+        title="Agy Pulse",
+        meta=GLOBAL_DASHBOARD_META,
+    )
+    def _tool_open_dashboard() -> dict[str, Any]:
+        return open_dashboard()
+
+    @server.tool(name="get_usage_summary", title="Get Usage Summary")
+    def _tool_get_usage_summary() -> dict[str, Any]:
+        return get_usage_summary()
+
+    @server.tool(name="audit_session", title="Audit Session")
+    def _tool_audit_session(conversation_id: str = "") -> dict[str, Any]:
+        return audit_session(conversation_id=conversation_id)
+
+    @server.tool(name="get_recommendation", title="Get Model Recommendation")
+    def _tool_get_recommendation(
+        task_archetype: str = "code_edit",
+        tier: str = "",
+        context_tokens: int = 0,
+    ) -> dict[str, Any]:
+        return get_recommendation(
+            task_archetype=task_archetype,
+            tier=tier,
+            context_tokens=context_tokens,
+        )
+
+    @server.tool(name="sync_catalog", title="Sync Model Catalog")
+    def _tool_sync_catalog() -> dict[str, Any]:
+        return sync_catalog()
+
+    @server.tool(name="app_get_dashboard", meta=APP_ONLY_META)
+    def _tool_app_get_dashboard() -> dict[str, Any]:
+        return app_get_dashboard()
+
+    @server.tool(name="app_switch_account", meta=APP_ONLY_META)
+    def _tool_app_switch_account(
+        target_account_id: str,
+        exhausted_window: str = "",
+        pool: str = "gemini",
+        note: str = "",
+    ) -> dict[str, Any]:
+        return app_switch_account(
+            target_account_id=target_account_id,
+            exhausted_window=exhausted_window,
+            pool=pool,
+            note=note,
+        )
+
+    @server.tool(name="app_upsert_account", meta=APP_ONLY_META)
+    def _tool_app_upsert_account(
+        account_id: str,
+        label: str,
+        color_token: str = "#2A9D8F",
+        plan_tier: str = "pro",
+    ) -> dict[str, Any]:
+        return app_upsert_account(
+            account_id=account_id,
+            label=label,
+            color_token=color_token,
+            plan_tier=plan_tier,
+        )
+
+    @server.tool(name="app_calibrate_quota", meta=APP_ONLY_META)
+    def _tool_app_calibrate_quota(
+        account_id: str = "",
+        pool: str = "gemini",
+        window_type: str = "5h",
+        remaining_fraction: float = 1.0,
+        reset_time: str = "",
+    ) -> dict[str, Any]:
+        return app_calibrate_quota(
+            account_id=account_id,
+            pool=pool,
+            window_type=window_type,
+            remaining_fraction=remaining_fraction,
+            reset_time=reset_time,
+        )
+
+    @server.tool(name="app_update_settings", meta=APP_ONLY_META)
+    def _tool_app_update_settings(patch: dict[str, Any]) -> dict[str, Any]:
+        return app_update_settings(patch=patch)
+
+    @server.tool(name="app_toggle_popup", meta=APP_ONLY_META)
+    def _tool_app_toggle_popup() -> dict[str, Any]:
+        return app_toggle_popup()
+
+    @server.tool(name="app_start_model_refresh", meta=APP_ONLY_META)
+    def _tool_app_start_model_refresh(project_id: str = "") -> dict[str, Any]:
+        return app_start_model_refresh(project_id=project_id)
+
+    return server
+
+
+if __name__ == "__main__":
+    build_fastmcp_server().run()

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "agy-pulse": {
+      "command": "${PLUGIN_ROOT}/.venv/Scripts/python.exe",
+      "args": ["${PLUGIN_ROOT}/mcp/server.py"]
+    }
+  }
+}

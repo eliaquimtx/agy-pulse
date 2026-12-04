@@ -60,7 +60,7 @@ class TestInstallAndManifestSmoke(unittest.TestCase):
         self.assertTrue(cfg_path.is_file(), "mcp_config.json must exist")
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
         srv = data.get("mcpServers", {}).get("telemetry", {})
-        self.assertEqual(srv.get("command"), "${PLUGIN_ROOT}/.venv/Scripts/python.exe")
+        self.assertEqual(srv.get("command"), "python")
         self.assertEqual(srv.get("args"), ["${PLUGIN_ROOT}/mcp/server.py"])
         self.assertTrue((ROOT / "mcp" / "server.py").is_file())
 
@@ -84,7 +84,11 @@ class TestInstallAndManifestSmoke(unittest.TestCase):
         self.assertTrue(uninstall_ps1.is_file(), "scripts/uninstall.ps1 must exist")
 
         install_text = install_ps1.read_text(encoding="utf-8")
-        self.assertNotIn("config.json", install_text, "install.ps1 must never touch config.json")
+        self.assertNotRegex(
+            install_text,
+            r"(?<![A-Za-z0-9_])config\.json",
+            "install.ps1 must never touch Antigravity's config.json",
+        )
         self.assertNotIn("desktop-context", install_text, "install.ps1 must never touch desktop-context")
         self.assertIn(".venv", install_text)
         self.assertIn("Junction", install_text)

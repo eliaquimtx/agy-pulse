@@ -399,12 +399,15 @@ def build_fastmcp_server() -> Any:
         sys.path.remove(root_str)
         removed = True
     try:
-        from mcp.server.fastmcp import FastMCP  # type: ignore[import-not-found]
+        try:
+            from mcp.server.mcpserver import MCPServer as _ServerCls  # type: ignore[import-not-found]
+        except ImportError:
+            from mcp.server.fastmcp import FastMCP as _ServerCls  # type: ignore[import-not-found]
     finally:
         if removed:
             sys.path.append(root_str)
 
-    server = FastMCP("agy-pulse")
+    server = _ServerCls("agy-pulse")
 
     @server.resource(
         APP_URI,
@@ -510,5 +513,32 @@ def build_fastmcp_server() -> Any:
     return server
 
 
+def _maybe_reexec_in_venv() -> int | None:
+    """When launched via system Python (because Antigravity expands ${PLUGIN_ROOT} in args, not command),
+    transparently delegate stdio to the plugin-local .venv interpreter."""
+    if os.environ.get("AGY_PULSE_IN_VENV") == "1":
+        return None
+    venv_py = (
+        _PLUGIN_ROOT / ".venv" / "Scripts" / "python.exe"
+        if sys.platform == "win32"
+        else _PLUGIN_ROOT / ".venv" / "bin" / "python"
+    )
+    if not venv_py.is_file():
+        return None
+    try:
+        if Path(sys.executable).resolve() == venv_py.resolve():
+            return None
+    except OSError:
+        pass
+    import subprocess
+
+    env = {**os.environ, "AGY_PULSE_IN_VENV": "1"}
+    proc = subprocess.run([str(venv_py), str(Path(__file__).resolve()), *sys.argv[1:]], env=env)
+    return int(proc.returncode)
+
+
 if __name__ == "__main__":
+    delegated_rc = _maybe_reexec_in_venv()
+    if delegated_rc is not None:
+        raise SystemExit(delegated_rc)
     build_fastmcp_server().run()

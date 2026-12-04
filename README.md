@@ -4,7 +4,7 @@ Unified local telemetry, two-level context HUD, multi-account quota timeline, an
 
 ## Installation (Windows)
 
-Run the PowerShell installer from the repository root. It creates a plugin-local `.venv` (never touching global Python), installs pinned dependencies from `requirements.txt`, creates an NTFS junction at `~/.gemini/config/plugins/agy-pulse` (no Administrator privileges required), and initializes `~/.gemini/antigravity/plugin_data/agy-pulse/telemetry.db`:
+Run the PowerShell installer from the repository root. It creates a plugin-local `.venv` (never touching global Python), installs pinned dependencies from `requirements.txt`, syncs runtime plugin files into a managed real directory at `~/.gemini/config/plugins/agy-pulse` (required on Windows because Antigravity's directory scanner skips top-level NTFS junctions) with a `.venv` NTFS junction back to the repo (no Administrator privileges required), and initializes `~/.gemini/antigravity/plugin_data/agy-pulse/telemetry.db`:
 
 ```powershell
 # Preview actions without modifying the filesystem
@@ -24,7 +24,7 @@ After installation, reload the Antigravity Plugins Manager and open `customizati
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1
 ```
 
-`uninstall.ps1` removes **only** the NTFS junction at `~/.gemini/config/plugins/agy-pulse`. Your SQLite database and settings in `~/.gemini/antigravity/plugin_data/agy-pulse/` are preserved.
+`uninstall.ps1` removes **only** the managed plugin installation at `~/.gemini/config/plugins/agy-pulse` (safely unlinking `.venv` first). Your SQLite database and settings in `~/.gemini/antigravity/plugin_data/agy-pulse/` and your source repository are preserved.
 
 ## Configuration (Popup, Hotkey & Inline Footer)
 

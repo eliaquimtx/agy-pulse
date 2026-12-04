@@ -39,22 +39,27 @@ class TestInstallAndManifestSmoke(unittest.TestCase):
         hooks_path = ROOT / "hooks.json"
         self.assertTrue(hooks_path.is_file(), "hooks.json must exist")
         data = json.loads(hooks_path.read_text(encoding="utf-8"))
-        hooks = data.get("hooks", {})
+        # Antigravity hooks.json top-level key is a named hook object, and
+        # SessionStart/PreInvocation/PostInvocation/Stop are flat handler arrays.
+        self.assertIn("agy-pulse-telemetry", data)
+        hooks = data["agy-pulse-telemetry"]
         expected_events = {"SessionStart", "PreInvocation", "PostInvocation", "Stop"}
         self.assertEqual(set(hooks.keys()), expected_events)
         self.assertTrue((ROOT / "hooks" / "collect.py").is_file())
-        for event, entries in hooks.items():
-            self.assertGreaterEqual(len(entries), 1, f"{event} must have at least one matcher entry")
-            for entry in entries:
-                for h in entry.get("hooks", []):
-                    self.assertIn("hooks/collect.py", h.get("command", ""))
-                    self.assertLessEqual(h.get("timeout", 99), 5)
+        for event, handlers in hooks.items():
+            self.assertIsInstance(handlers, list, f"{event} must be a flat list of handlers")
+            self.assertGreaterEqual(len(handlers), 1, f"{event} must have at least one handler")
+            for h in handlers:
+                self.assertNotIn("matcher", h, f"{event} must be flat (no matcher wrapper)")
+                self.assertEqual(h.get("type"), "command")
+                self.assertIn("hooks/collect.py", h.get("command", ""))
+                self.assertLessEqual(h.get("timeout", 99), 5)
 
     def test_mcp_config_schema(self) -> None:
         cfg_path = ROOT / "mcp_config.json"
         self.assertTrue(cfg_path.is_file(), "mcp_config.json must exist")
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
-        srv = data.get("mcpServers", {}).get("agy-pulse", {})
+        srv = data.get("mcpServers", {}).get("telemetry", {})
         self.assertEqual(srv.get("command"), "${PLUGIN_ROOT}/.venv/Scripts/python.exe")
         self.assertEqual(srv.get("args"), ["${PLUGIN_ROOT}/mcp/server.py"])
         self.assertTrue((ROOT / "mcp" / "server.py").is_file())

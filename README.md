@@ -32,8 +32,8 @@ All runtime preferences are stored in `~/.gemini/antigravity/plugin_data/agy-pul
 
 | Setting | Values / Default | Description |
 | --- | --- | --- |
-| `autoLaunchPopup` | `true` / `false` (`true`) | Automatically opens the floating WebView2 HUD pill when the sidecar starts. |
-| `globalHotkeyEnabled` | `true` / `false` (`true`) | Registers a native Win32 global hotkey to show/hide the floating popup. |
+| `autoLaunchPopup` | `true` / `false` (`false`) | Automatically opens the floating WebView2 HUD pill when the sidecar starts. |
+| `globalHotkeyEnabled` | `true` / `false` (`false`) | Registers a native Win32 global hotkey to show/hide the floating popup. |
 | `globalHotkey` | e.g. `"Ctrl+Alt+P"` | Configurable shortcut parsed by `sidecars/hud/hud_popup.py`. |
 | `inlineFooterMode` | `"off"` \| `"alerts_only"` \| `"always"` (`"alerts_only"`) | Controls `user_markdown` feedback injected by `hooks/collect.py` on `Stop` (with `systemMessage: ""`, zero LLM token overhead). |
 | `lambdaProfile` | `"economic"` \| `"balanced"` \| `"max_quality"` (`"balanced"`) | Trade-off weight for model recommendations. |

@@ -175,14 +175,16 @@ def compute_active_work_hours(
 ) -> dict[str, object]:
     if since_iso:
         rows = conn.execute(
-            "SELECT account_id, started_at, ended_at, duration_sec "
-            "FROM tasks WHERE started_at >= ? ORDER BY started_at",
+            "SELECT t.account_id, t.started_at, t.ended_at, t.duration_sec "
+            "FROM tasks t LEFT JOIN sessions s ON s.conversation_id = t.conversation_id "
+            "WHERE COALESCE(s.is_subagent, 0) = 0 AND t.started_at >= ? ORDER BY t.started_at",
             (since_iso,),
         ).fetchall()
     else:
         rows = conn.execute(
-            "SELECT account_id, started_at, ended_at, duration_sec "
-            "FROM tasks ORDER BY started_at"
+            "SELECT t.account_id, t.started_at, t.ended_at, t.duration_sec "
+            "FROM tasks t LEFT JOIN sessions s ON s.conversation_id = t.conversation_id "
+            "WHERE COALESCE(s.is_subagent, 0) = 0 ORDER BY t.started_at"
         ).fetchall()
 
     total_hours, by_account, timeline_blocks = _compute_intervals_for_rows(
@@ -222,16 +224,20 @@ def compute_quota_autonomy_stats(
                 curr_ts = str(ev["ts"])
                 if prev_ts:
                     t_rows = conn.execute(
-                        "SELECT account_id, started_at, ended_at, duration_sec "
-                        "FROM tasks WHERE account_id = ? AND started_at > ? AND started_at <= ? "
-                        "ORDER BY started_at",
+                        "SELECT t.account_id, t.started_at, t.ended_at, t.duration_sec "
+                        "FROM tasks t LEFT JOIN sessions s ON s.conversation_id = t.conversation_id "
+                        "WHERE COALESCE(s.is_subagent, 0) = 0 AND t.account_id = ? "
+                        "AND t.started_at > ? AND t.started_at <= ? "
+                        "ORDER BY t.started_at",
                         (acc_id, prev_ts, curr_ts),
                     ).fetchall()
                 else:
                     t_rows = conn.execute(
-                        "SELECT account_id, started_at, ended_at, duration_sec "
-                        "FROM tasks WHERE account_id = ? AND started_at <= ? "
-                        "ORDER BY started_at",
+                        "SELECT t.account_id, t.started_at, t.ended_at, t.duration_sec "
+                        "FROM tasks t LEFT JOIN sessions s ON s.conversation_id = t.conversation_id "
+                        "WHERE COALESCE(s.is_subagent, 0) = 0 AND t.account_id = ? "
+                        "AND t.started_at <= ? "
+                        "ORDER BY t.started_at",
                         (acc_id, curr_ts),
                     ).fetchall()
                 hrs, _, _ = _compute_intervals_for_rows(t_rows, idle_cutoff_minutes)

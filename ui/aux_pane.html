@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Agy Pulse — Contexto do Chat</title>
+  <script src="/preload.js"></script>
   <link rel="stylesheet" href="/tokens.css" />
   <style>
     .wrap { padding: 14px; display: flex; flex-direction: column; gap: 12px; max-width: 720px; margin: 0 auto; }
@@ -80,19 +81,28 @@
 
       const CAT_COLORS = ['var(--primary)', 'var(--accent)', 'var(--status-info)', 'var(--status-ok)', 'var(--status-warn)'];
       const fmtK = (n) => `${Math.round((Number(n) || 0) / 1000)}k`;
+      const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      const params = new URLSearchParams(window.location.search);
+      const doFetch = (window.sidecar && window.sidecar.fetch) || fetch;
+      let workspace = params.get('workspace') || '';
 
       async function load() {
-        const params = new URLSearchParams(window.location.search);
-        const qs = params.toString() ? `?${params.toString()}` : '';
-        const res = await fetch(`/api/chat${qs}`);
+        const convId = (window.sidecar && window.sidecar.conversationId) || params.get('conversationId') || '';
+        const q = new URLSearchParams();
+        if (convId) q.set('conversationId', convId);
+        if (workspace) q.set('workspace', workspace);
+        const qs = q.toString() ? `?${q.toString()}` : '';
+        const res = await doFetch(`/api/chat${qs}`);
         const data = await res.json();
         const totals = data.totals || {};
+        const report = data.contextReport || {};
+        const hasReport = typeof report.used_tokens === 'number' && !report.error;
         const budget = data.context_budget_tokens || 256000;
-        const ctx = totals.peak_context_tokens || 0;
+        const ctx = hasReport ? report.used_tokens : (totals.peak_context_tokens || 0);
         const pct = Math.min(100, Math.round((ctx / budget) * 100));
 
         document.getElementById('conv-meta').textContent = data.conversation_id
-          ? `Chat ${data.conversation_id.slice(0, 8)}… • ${data.active_account ? data.active_account.label : data.active_account_id}`
+          ? `Chat ${data.conversation_id.slice(0, 8)}… • ${data.active_account ? data.active_account.label : data.active_account_id}${report.model ? ` • ${report.model}` : ''}`
           : 'Aguardando conversa ativa';
         document.getElementById('ctx-ratio').textContent = `${fmtK(ctx)} / ${fmtK(budget)} (${pct}%)`;
         const bar = document.getElementById('ctx-bar');
@@ -103,7 +113,6 @@
         document.getElementById('kpi-cache').textContent = `${Math.round((totals.avg_cache_hit_ratio || 0) * 100)}%`;
         document.getElementById('kpi-savings').textContent = `$${(Number(totals.total_savings_usd) || 0).toFixed(2)}`;
 
-        const report = data.contextReport || {};
         const categories = Array.isArray(report.categories) ? report.categories : [];
         const grid = document.getElementById('dot-grid');
         grid.innerHTML = '';
@@ -123,7 +132,7 @@
         categories.forEach((c, idx) => {
           const row = document.createElement('div');
           row.className = 'row';
-          row.innerHTML = `<span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${CAT_COLORS[idx % CAT_COLORS.length]};margin-right:6px;"></span>${c.name || c.label || 'Categoria'}</span><span class="tabular-nums">${fmtK(c.tokens || 0)}</span>`;
+          row.innerHTML = `<span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${CAT_COLORS[idx % CAT_COLORS.length]};margin-right:6px;"></span>${esc(c.name || c.label || 'Categoria')}</span><span class="tabular-nums">${fmtK(c.tokens || 0)}</span>`;
           catList.appendChild(row);
         });
 
@@ -133,27 +142,52 @@
         tasks.forEach((t) => {
           const row = document.createElement('div');
           row.className = 'row';
-          row.innerHTML = `<span>#${t.task_seq} <strong>${t.task_archetype || 'chat'}</strong> <span class="badge badge-subtle">${t.tier || 'T2'}</span></span><span class="tabular-nums">+${fmtK(t.context_delta_tokens || 0)} • $${(Number(t.usd_equivalent) || 0).toFixed(3)}</span>`;
+          row.innerHTML = `<span>#${Number(t.task_seq) || 0} <strong>${esc(t.task_archetype || 'chat')}</strong> <span class="badge badge-subtle">${esc(t.tier || 'T2')}</span></span><span class="tabular-nums">+${fmtK(t.context_delta_tokens || 0)} • $${(Number(t.usd_equivalent) || 0).toFixed(3)}</span>`;
           taskList.appendChild(row);
         });
 
-        const files = Array.isArray(report.top_files) ? report.top_files : [];
+        const files = Array.isArray(report.top_files)
+          ? report.top_files
+          : [
+              ...(Array.isArray(report.knowledge_files) ? report.knowledge_files : []),
+              ...(Array.isArray(report.artifact_files) ? report.artifact_files : []),
+              ...(Array.isArray(report.skill_files) ? report.skill_files : []),
+              ...(Array.isArray(report.system_files) ? report.system_files : []),
+            ].sort((a, b) => (Number(b.tokens) || 0) - (Number(a.tokens) || 0));
         const fileList = document.getElementById('file-list');
         fileList.innerHTML = files.length ? '' : '<div class="meta-label">Nenhum arquivo pesado detectado.</div>';
         files.slice(0, 8).forEach((f) => {
           const row = document.createElement('div');
           row.className = 'row mono';
-          row.innerHTML = `<span>${f.path || f.name || 'file'}</span><span class="tabular-nums">${fmtK(f.tokens || 0)}</span>`;
+          row.innerHTML = `<span>${esc(f.path || f.name || 'file')}</span><span class="tabular-nums">${fmtK(f.tokens || 0)}</span>`;
           fileList.appendChild(row);
         });
       }
 
       document.getElementById('btn-popup').addEventListener('click', async () => {
-        await fetch('/api/popup/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        await doFetch('/api/popup/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       });
 
-      load().catch(() => {});
-      setInterval(() => load().catch(() => {}), 5000);
+      (async function start() {
+        if (window.sidecar && window.sidecar.getWorkspaceUris) {
+          try {
+            const uris = await window.sidecar.getWorkspaceUris();
+            workspace = uris[0] || workspace;
+            if (window.sidecar.onWorkspaceChange) {
+              window.sidecar.onWorkspaceChange((next) => {
+                if ((next[0] || '') !== workspace) {
+                  workspace = next[0] || '';
+                  load().catch(() => {});
+                }
+              });
+            }
+          } catch {
+            // ignore
+          }
+        }
+        load().catch(() => {});
+        setInterval(() => load().catch(() => {}), 5000);
+      })();
     })();
   </script>
 </body>

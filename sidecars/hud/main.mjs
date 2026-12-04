@@ -381,6 +381,11 @@ export async function startLoopbackServer(options = {}) {
         serveStaticFile(res, join(uiDir, 'tokens.css'), 'text/css; charset=utf-8');
         return;
       }
+      if (method === 'GET' && pathname === '/preload.js') {
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end('// loopback preload stub\n');
+        return;
+      }
       if (method === 'GET' && pathname === '/api/chat') {
         const convId = parsed.searchParams.get('conversationId') || '';
         const ws = parsed.searchParams.get('workspace') || '';
@@ -492,7 +497,9 @@ if (isMain) {
   const app = new SidecarApp();
 
   app.page('/aux', () => {
-    const auxPath = join(DEFAULT_UI_DIR, 'aux.html');
+    const primaryAux = join(DEFAULT_UI_DIR, 'aux_pane.html');
+    const fallbackAux = join(DEFAULT_UI_DIR, 'aux.html');
+    const auxPath = existsSync(primaryAux) ? primaryAux : fallbackAux;
     const html = existsSync(auxPath)
       ? readFileSync(auxPath, 'utf8')
       : '<!doctype html><html><body><h1>Agy Pulse</h1><p>UI assets pending.</p></body></html>';

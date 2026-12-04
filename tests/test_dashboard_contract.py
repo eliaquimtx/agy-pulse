@@ -56,6 +56,9 @@ class TestDashboardContract(unittest.TestCase):
             "app_update_settings",
             "app_toggle_popup",
             "app_start_model_refresh",
+            "ttl_expired",
+            "days_old",
+            "patch:",
         ):
             self.assertIn(marker, html, f"ui/dashboard.html missing MCP App wiring: {marker}")
 

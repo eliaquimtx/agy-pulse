@@ -136,15 +136,17 @@ def get_global_state(
             """
             SELECT
                 COUNT(*) AS total_tasks,
-                COALESCE(SUM(usd_equivalent), 0.0) AS total_usd,
-                COALESCE(SUM(savings_usd_vs_baseline), 0.0) AS total_savings,
-                COALESCE(SUM(input_tokens), 0) AS total_input,
-                COALESCE(SUM(cache_read_tokens), 0) AS total_cache,
-                COALESCE(SUM(output_tokens), 0) AS total_output,
-                COALESCE(SUM(subagent_count), 0) AS total_subagents,
-                COALESCE(SUM(subagent_usd_equivalent), 0.0) AS total_subagent_usd,
-                COALESCE(SUM(CASE WHEN tool_error_count = 0 AND user_correction_flag = 0 THEN 1 ELSE 0 END), 0) AS first_pass_tasks
-            FROM tasks
+                COALESCE(SUM(t.usd_equivalent + t.subagent_usd_equivalent), 0.0) AS total_usd,
+                COALESCE(SUM(t.savings_usd_vs_baseline), 0.0) AS total_savings,
+                COALESCE(SUM(t.input_tokens), 0) AS total_input,
+                COALESCE(SUM(t.cache_read_tokens), 0) AS total_cache,
+                COALESCE(SUM(t.output_tokens), 0) AS total_output,
+                COALESCE(SUM(t.subagent_count), 0) AS total_subagents,
+                COALESCE(SUM(t.subagent_usd_equivalent), 0.0) AS total_subagent_usd,
+                COALESCE(SUM(CASE WHEN t.tool_error_count = 0 AND t.user_correction_flag = 0 THEN 1 ELSE 0 END), 0) AS first_pass_tasks
+            FROM tasks t
+            LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+            WHERE COALESCE(s.is_subagent, 0) = 0
             """
         ).fetchone()
 
@@ -204,17 +206,19 @@ def get_global_state(
         arch_rows = conn.execute(
             """
             SELECT
-                task_archetype,
-                model_id,
-                tier,
+                t.task_archetype,
+                t.model_id,
+                t.tier,
                 COUNT(*) AS task_count,
-                ROUND(AVG(usd_equivalent), 6) AS avg_usd,
-                ROUND(AVG(duration_sec), 2) AS avg_duration_sec,
-                ROUND(AVG(tool_error_count), 2) AS avg_tool_errors,
-                ROUND(AVG(cache_hit_ratio), 4) AS avg_cache_hit_ratio
-            FROM tasks
-            GROUP BY task_archetype, model_id, tier
-            ORDER BY task_count DESC, task_archetype ASC
+                ROUND(AVG(t.usd_equivalent + t.subagent_usd_equivalent), 6) AS avg_usd,
+                ROUND(AVG(t.duration_sec), 2) AS avg_duration_sec,
+                ROUND(AVG(t.tool_error_count), 2) AS avg_tool_errors,
+                ROUND(AVG(t.cache_hit_ratio), 4) AS avg_cache_hit_ratio
+            FROM tasks t
+            LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+            WHERE COALESCE(s.is_subagent, 0) = 0
+            GROUP BY t.task_archetype, t.model_id, t.tier
+            ORDER BY task_count DESC, t.task_archetype ASC
             """
         ).fetchall()
         archetype_matrix = [dict(r) for r in arch_rows]

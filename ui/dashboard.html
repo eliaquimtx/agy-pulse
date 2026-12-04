@@ -374,23 +374,26 @@
           chips.appendChild(b);
         });
 
+        const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
         const tbody = document.getElementById('archetype-body');
         const rows = state.archetype_matrix || [];
         tbody.innerHTML = rows.length ? '' : '<tr><td colspan="5" class="meta-label">Sem dados coletados ainda.</td></tr>';
         rows.forEach((r) => {
           const tr = document.createElement('tr');
-          tr.innerHTML = `<td>${r.task_archetype}</td><td>${r.model_id}</td><td><span class="badge badge-subtle">${r.tier}</span></td><td class="tabular-nums">${r.task_count}</td><td class="tabular-nums">$${(Number(r.avg_usd) || 0).toFixed(4)}</td>`;
+          tr.innerHTML = `<td>${esc(r.task_archetype)}</td><td>${esc(r.model_id)}</td><td><span class="badge badge-subtle">${esc(r.tier)}</span></td><td class="tabular-nums">${Number(r.task_count) || 0}</td><td class="tabular-nums">$${(Number(r.avg_usd) || 0).toFixed(4)}</td>`;
           tbody.appendChild(tr);
         });
 
         const health = state.model_matrix_health || {};
+        const daysOld = Number(health.days_old ?? health.days_since_verified ?? 0);
         const ttlBadge = document.getElementById('matrix-ttl-badge');
-        if (health.stale || (health.sunset_models && health.sunset_models.length)) {
+        if (health.ttl_expired || (health.sunset_models && health.sunset_models.length)) {
           ttlBadge.className = 'badge badge-warn';
-          ttlBadge.textContent = `Atenção (${health.days_since_verified || 0}d)`;
+          ttlBadge.textContent = `Atenção (${daysOld}d)`;
         } else {
           ttlBadge.className = 'badge badge-ok';
-          ttlBadge.textContent = `OK (${health.days_since_verified || 0}d)`;
+          ttlBadge.textContent = `OK (${daysOld}d)`;
         }
 
         const tiersList = document.getElementById('tiers-list');
@@ -398,7 +401,7 @@
         Object.entries(state.tiers || {}).forEach(([tier, info]) => {
           const div = document.createElement('div');
           div.className = 'row';
-          div.innerHTML = `<span><span class="badge badge-subtle">${tier}</span> ${info.role || ''}</span><span class="tabular-nums">${info.primary || ''}</span>`;
+          div.innerHTML = `<span><span class="badge badge-subtle">${esc(tier)}</span> ${esc(info.role || '')}</span><span class="tabular-nums">${esc(info.primary || '')}</span>`;
           tiersList.appendChild(div);
         });
 
@@ -463,7 +466,7 @@
       });
       document.getElementById('btn-save-settings').addEventListener('click', async () => {
         await callTool('app_update_settings', {
-          updates: {
+          patch: {
             autoLaunchPopup: document.getElementById('set-autoLaunchPopup').checked,
             globalHotkeyEnabled: document.getElementById('set-globalHotkeyEnabled').checked,
             globalHotkey: document.getElementById('set-globalHotkey').value.trim() || 'Ctrl+Alt+P',

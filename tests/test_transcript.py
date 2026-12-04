@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core import db, pricing, transcript
+from core import db, pricing, queries, transcript
 
 
 class TestTranscriptIngest(unittest.TestCase):
@@ -109,6 +109,14 @@ class TestTranscriptIngest(unittest.TestCase):
                 "parent-uuid-1",
             )
             conn.close()
+            # Global KPIs must NOT double-count child subagent as a separate task or double-sum its USD
+            gstate = queries.get_global_state(db_path=db_path)
+            self.assertEqual(gstate["kpis"]["total_tasks"], 1)
+            self.assertAlmostEqual(
+                gstate["kpis"]["total_usd_equivalent"],
+                float(summary["usd_equivalent"]) + float(summary["subagent_usd_equivalent"]),
+                places=5,
+            )
 
     def test_archetype_classification_and_cache_miss_detection(self) -> None:
         self.assertEqual(

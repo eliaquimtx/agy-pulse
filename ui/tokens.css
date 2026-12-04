@@ -1,0 +1,244 @@
+/* Laudei Design System Tokens for Agy Pulse (Light & Dark) */
+
+:root {
+  --background: #fcfcfc;
+  --foreground: #1a2c38;
+  --muted-fg: #51636f;
+  --primary: #2A9D8F;
+  --secondary: #2d3e47;
+  --accent: #C59D5F;
+  --card: #ffffff;
+  --card-muted: #f0f0f0;
+  --popover: #ffffff;
+  --border: rgba(26, 44, 56, 0.11);
+  --border-strong: rgba(26, 44, 56, 0.18);
+  --status-ok: #10B981;
+  --status-warn: #F59E0B;
+  --status-danger: #E63946;
+  --status-info: #3B82F6;
+  --on-colored: #0f1419;
+  --glass-bg: rgba(255, 255, 255, 0.78);
+  --glass-border: rgba(26, 44, 56, 0.1);
+  --shadow-soft: 0 8px 24px rgba(15, 20, 25, 0.06);
+  --grad-end: var(--secondary);
+  --radius-badge: 10px;
+  --radius-control: 16px;
+  --radius-card: 22px;
+  --ease-laudei: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 180ms;
+  --dur-med: 240ms;
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+[data-theme="dark"] {
+  --background: #0f1419;
+  --foreground: #e8ecef;
+  --muted-fg: #94a3b4;
+  --primary: #34d1bf;
+  --secondary: #94a3b4;
+  --accent: #d4ad6f;
+  --card: #1a2332;
+  --card-muted: #141c28;
+  --popover: #1e2a3a;
+  --border: rgba(232, 236, 239, 0.11);
+  --border-strong: rgba(52, 209, 191, 0.28);
+  --status-ok: #34d399;
+  --status-warn: #fbbf24;
+  --status-danger: #f87171;
+  --status-info: #60a5fa;
+  --on-colored: #0f1419;
+  --glass-bg: rgba(26, 35, 50, 0.76);
+  --glass-border: rgba(52, 209, 191, 0.16);
+  --shadow-soft: 0 10px 28px rgba(0, 0, 0, 0.36);
+  --grad-end: var(--accent);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  color: var(--foreground);
+  background: radial-gradient(
+    ellipse at top right,
+    color-mix(in srgb, var(--primary) 7%, transparent),
+    var(--background) 60%
+  );
+  background-color: var(--background);
+  min-height: 100%;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.gradient-text {
+  background: linear-gradient(110deg, var(--primary), var(--grad-end));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.meta-label {
+  font-size: 10px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--muted-fg);
+}
+
+.glass-card {
+  background: var(--glass-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-soft);
+  transition: transform var(--dur-fast) var(--ease-laudei),
+    border-color var(--dur-fast) var(--ease-laudei),
+    box-shadow var(--dur-fast) var(--ease-laudei);
+}
+
+.hover-glow:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 28%, transparent),
+    0 12px 28px color-mix(in srgb, var(--primary) 14%, transparent);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: var(--radius-badge);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--on-colored);
+  background: var(--primary);
+}
+
+.badge-accent {
+  background: var(--accent);
+  color: var(--on-colored);
+}
+
+.badge-ok {
+  background: var(--status-ok);
+  color: var(--on-colored);
+}
+
+.badge-warn {
+  background: var(--status-warn);
+  color: var(--on-colored);
+}
+
+.badge-danger {
+  background: var(--status-danger);
+  color: var(--on-colored);
+}
+
+.badge-info {
+  background: var(--status-info);
+  color: var(--on-colored);
+}
+
+.badge-subtle {
+  background: var(--card-muted);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 13px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease-laudei),
+    background-color var(--dur-fast) var(--ease-laudei),
+    border-color var(--dur-fast) var(--ease-laudei);
+}
+
+.btn:hover {
+  border-color: var(--primary);
+  transform: translateY(-1px);
+}
+
+.btn-primary {
+  background: var(--primary);
+  border-color: transparent;
+  color: var(--on-colored);
+}
+
+.btn-accent {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--on-colored);
+}
+
+.btn-sm {
+  padding: 5px 10px;
+  font-size: 11px;
+  border-radius: 12px;
+}
+
+.input,
+.select {
+  width: 100%;
+  padding: 7px 11px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 12px;
+  transition: border-color var(--dur-fast) var(--ease-laudei);
+}
+
+.input:focus-visible,
+.select:focus-visible,
+.btn:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--card-muted);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--status-ok);
+  transition: width var(--dur-med) var(--ease-laudei),
+    background-color var(--dur-fast) var(--ease-laudei);
+}
+
+.progress-fill.warn {
+  background: var(--status-warn);
+}
+
+.progress-fill.danger {
+  background: var(--status-danger);
+}

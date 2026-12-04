@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agy Pulse — Contexto do Chat</title>
+  <link rel="stylesheet" href="/tokens.css" />
+  <style>
+    .wrap { padding: 14px; display: flex; flex-direction: column; gap: 12px; max-width: 720px; margin: 0 auto; }
+    .hero { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .hero h1 { margin: 0; font-size: 18px; font-weight: 900; letter-spacing: -0.02em; }
+    .card { padding: 13px 14px; display: flex; flex-direction: column; gap: 10px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .kpi { padding: 9px 10px; border-radius: 14px; background: var(--card-muted); }
+    .kpi-val { font-size: 15px; font-weight: 900; margin-top: 2px; }
+    .dot-grid { display: grid; grid-template-columns: repeat(20, 1fr); gap: 3px; }
+    .dot-cell { aspect-ratio: 1; border-radius: 3px; background: var(--card-muted); }
+    .cat-list, .task-list, .file-list { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <div>
+        <h1>Agy <span class="gradient-text">Pulse</span></h1>
+        <div id="conv-meta" class="meta-label">Conversa atual</div>
+      </div>
+      <button id="btn-popup" class="btn btn-primary btn-sm" type="button">Abrir/Fixar Popup HUD</button>
+    </header>
+
+    <section class="glass-card hover-glow card" aria-label="Resumo do contexto">
+      <div class="row">
+        <span class="meta-label">Budget de Contexto</span>
+        <span id="ctx-ratio" class="badge tabular-nums">0k / 256k</span>
+      </div>
+      <div class="progress-track">
+        <div id="ctx-bar" class="progress-fill" style="width: 0%"></div>
+      </div>
+      <div id="dot-grid" class="dot-grid" aria-label="Grid proporcional de contexto"></div>
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="meta-label">Compactions</div>
+          <div id="kpi-compactions" class="kpi-val tabular-nums">0</div>
+        </div>
+        <div class="kpi">
+          <div class="meta-label">Cache Hit</div>
+          <div id="kpi-cache" class="kpi-val tabular-nums">0%</div>
+        </div>
+        <div class="kpi">
+          <div class="meta-label">Economia</div>
+          <div id="kpi-savings" class="kpi-val tabular-nums">$0.00</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="glass-card hover-glow card" aria-label="Categorias de contexto">
+      <span class="meta-label">Breakdown por Categoria</span>
+      <div id="cat-list" class="cat-list"></div>
+    </section>
+
+    <section class="glass-card hover-glow card" aria-label="Linha do tempo de tarefas">
+      <span class="meta-label">Deltas por Tarefa</span>
+      <div id="task-list" class="task-list"></div>
+    </section>
+
+    <section class="glass-card hover-glow card" aria-label="Arquivos pesados">
+      <span class="meta-label">Top Arquivos Pesados</span>
+      <div id="file-list" class="file-list"></div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      const darkMq = window.matchMedia('(prefers-color-scheme: dark)');
+      const setTheme = (dark) => document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+      setTheme(darkMq.matches);
+      darkMq.addEventListener('change', (e) => setTheme(e.matches));
+
+      const CAT_COLORS = ['var(--primary)', 'var(--accent)', 'var(--status-info)', 'var(--status-ok)', 'var(--status-warn)'];
+      const fmtK = (n) => `${Math.round((Number(n) || 0) / 1000)}k`;
+
+      async function load() {
+        const params = new URLSearchParams(window.location.search);
+        const qs = params.toString() ? `?${params.toString()}` : '';
+        const res = await fetch(`/api/chat${qs}`);
+        const data = await res.json();
+        const totals = data.totals || {};
+        const budget = data.context_budget_tokens || 256000;
+        const ctx = totals.peak_context_tokens || 0;
+        const pct = Math.min(100, Math.round((ctx / budget) * 100));
+
+        document.getElementById('conv-meta').textContent = data.conversation_id
+          ? `Chat ${data.conversation_id.slice(0, 8)}… • ${data.active_account ? data.active_account.label : data.active_account_id}`
+          : 'Aguardando conversa ativa';
+        document.getElementById('ctx-ratio').textContent = `${fmtK(ctx)} / ${fmtK(budget)} (${pct}%)`;
+        const bar = document.getElementById('ctx-bar');
+        bar.style.width = `${pct}%`;
+        bar.className = `progress-fill ${ctx >= 150000 ? 'danger' : ctx >= 120000 ? 'warn' : ''}`.trim();
+
+        document.getElementById('kpi-compactions').textContent = String((data.session && data.session.compaction_count) || 0);
+        document.getElementById('kpi-cache').textContent = `${Math.round((totals.avg_cache_hit_ratio || 0) * 100)}%`;
+        document.getElementById('kpi-savings').textContent = `$${(Number(totals.total_savings_usd) || 0).toFixed(2)}`;
+
+        const report = data.contextReport || {};
+        const categories = Array.isArray(report.categories) ? report.categories : [];
+        const grid = document.getElementById('dot-grid');
+        grid.innerHTML = '';
+        const totalDots = 100;
+        const filled = Math.min(totalDots, Math.round((ctx / budget) * totalDots));
+        for (let i = 0; i < totalDots; i++) {
+          const cell = document.createElement('div');
+          cell.className = 'dot-cell';
+          if (i < filled) {
+            cell.style.background = i >= 75 ? 'var(--status-danger)' : i >= 50 ? 'var(--status-warn)' : 'var(--primary)';
+          }
+          grid.appendChild(cell);
+        }
+
+        const catList = document.getElementById('cat-list');
+        catList.innerHTML = categories.length ? '' : '<div class="meta-label">Sem breakdown /context disponível para esta conversa.</div>';
+        categories.forEach((c, idx) => {
+          const row = document.createElement('div');
+          row.className = 'row';
+          row.innerHTML = `<span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${CAT_COLORS[idx % CAT_COLORS.length]};margin-right:6px;"></span>${c.name || c.label || 'Categoria'}</span><span class="tabular-nums">${fmtK(c.tokens || 0)}</span>`;
+          catList.appendChild(row);
+        });
+
+        const taskList = document.getElementById('task-list');
+        const tasks = (data.tasks || []).slice(-10).reverse();
+        taskList.innerHTML = tasks.length ? '' : '<div class="meta-label">Nenhuma tarefa registrada ainda.</div>';
+        tasks.forEach((t) => {
+          const row = document.createElement('div');
+          row.className = 'row';
+          row.innerHTML = `<span>#${t.task_seq} <strong>${t.task_archetype || 'chat'}</strong> <span class="badge badge-subtle">${t.tier || 'T2'}</span></span><span class="tabular-nums">+${fmtK(t.context_delta_tokens || 0)} • $${(Number(t.usd_equivalent) || 0).toFixed(3)}</span>`;
+          taskList.appendChild(row);
+        });
+
+        const files = Array.isArray(report.top_files) ? report.top_files : [];
+        const fileList = document.getElementById('file-list');
+        fileList.innerHTML = files.length ? '' : '<div class="meta-label">Nenhum arquivo pesado detectado.</div>';
+        files.slice(0, 8).forEach((f) => {
+          const row = document.createElement('div');
+          row.className = 'row mono';
+          row.innerHTML = `<span>${f.path || f.name || 'file'}</span><span class="tabular-nums">${fmtK(f.tokens || 0)}</span>`;
+          fileList.appendChild(row);
+        });
+      }
+
+      document.getElementById('btn-popup').addEventListener('click', async () => {
+        await fetch('/api/popup/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      });
+
+      load().catch(() => {});
+      setInterval(() => load().catch(() => {}), 5000);
+    })();
+  </script>
+</body>
+</html>

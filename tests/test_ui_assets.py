@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+UI_DIR = ROOT / "ui"
+
+EXTERNAL_TAG_RE = re.compile(
+    r"<(?:script|link)\b[^>]*(?:src|href)\s*=\s*['\"]https?://",
+    re.IGNORECASE,
+)
+
+
+class TestUiAssets(unittest.TestCase):
+    def test_tokens_css_defines_laudei_palette_and_utilities(self) -> None:
+        tokens_path = UI_DIR / "tokens.css"
+        self.assertTrue(tokens_path.exists(), "ui/tokens.css must exist")
+        css = tokens_path.read_text(encoding="utf-8")
+
+        for token in (
+            "#fcfcfc",
+            "#0f1419",
+            "#2A9D8F",
+            "#34d1bf",
+            "#C59D5F",
+            "#d4ad6f",
+            "#1a2332",
+            "[data-theme=\"dark\"]",
+            ".glass-card",
+            ".hover-glow",
+            "tabular-nums",
+            "gradient-text",
+        ):
+            self.assertIn(token, css, f"Missing Laudei token/class: {token}")
+
+    def test_hud_and_aux_have_no_external_scripts_or_links(self) -> None:
+        for name in ("hud.html", "aux_pane.html"):
+            path = UI_DIR / name
+            self.assertTrue(path.exists(), f"ui/{name} must exist")
+            html = path.read_text(encoding="utf-8")
+            self.assertIsNone(
+                EXTERNAL_TAG_RE.search(html),
+                f"ui/{name} must not reference external http(s) scripts or stylesheets",
+            )
+            self.assertIn("tokens.css", html)
+
+    def test_hud_html_contains_all_required_controls(self) -> None:
+        html = (UI_DIR / "hud.html").read_text(encoding="utf-8")
+        for control in (
+            "inlineFooterMode",
+            "autoLaunchPopup",
+            "globalHotkeyEnabled",
+            "globalHotkey",
+            "lambdaProfile",
+            "/api/chat",
+            "/api/global",
+            "/api/accounts/switch",
+            "/api/quota/calibrate",
+            "/api/settings",
+            "exhausted_window",
+            "set_mode",
+        ):
+            self.assertIn(control, html, f"ui/hud.html missing control/wiring: {control}")
+
+    def test_aux_html_contains_context_and_popup_cta(self) -> None:
+        html = (UI_DIR / "aux_pane.html").read_text(encoding="utf-8")
+        for marker in (
+            "/api/chat",
+            "/api/popup/toggle",
+            "dot-grid",
+            "contextReport",
+            "Abrir/Fixar Popup",
+        ):
+            self.assertIn(marker, html, f"ui/aux_pane.html missing marker: {marker}")
+
+
+if __name__ == "__main__":
+    unittest.main()

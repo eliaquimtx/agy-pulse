@@ -374,7 +374,7 @@ export async function startLoopbackServer(options = {}) {
         return;
       }
       if (method === 'GET' && (pathname === '/aux' || pathname === '/aux.html')) {
-        serveStaticFile(res, join(uiDir, 'aux.html'), 'text/html; charset=utf-8');
+        serveStaticFile(res, join(uiDir, 'aux_pane.html'), 'text/html; charset=utf-8');
         return;
       }
       if (method === 'GET' && pathname === '/tokens.css') {

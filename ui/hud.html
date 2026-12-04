@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agy Pulse HUD</title>
+  <link rel="stylesheet" href="/tokens.css" />
+  <style>
+    body { overflow: hidden; user-select: none; }
+    .shell { padding: 6px; display: flex; flex-direction: column; gap: 8px; height: 100vh; }
+    .pill {
+      display: flex; align-items: center; gap: 8px; padding: 7px 10px;
+      border-radius: 20px; min-height: 42px;
+    }
+    .dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }
+    .pill-mid { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+    .pill-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; font-weight: 700; }
+    .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .expanded { display: none; flex: 1; min-height: 0; flex-direction: column; gap: 8px; }
+    body.is-expanded .expanded { display: flex; }
+    .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 4px; border-radius: 16px; background: var(--card-muted); }
+    .tab-btn { border: 0; background: transparent; color: var(--muted-fg); font-weight: 800; font-size: 11px; padding: 6px 8px; border-radius: 12px; cursor: pointer; }
+    .tab-btn[aria-selected="true"] { background: var(--primary); color: var(--on-colored); }
+    .panel { display: none; flex: 1; overflow-y: auto; flex-direction: column; gap: 8px; padding-right: 2px; }
+    .panel.active { display: flex; }
+    .card { padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    .kpi { padding: 8px 10px; border-radius: 14px; background: var(--card-muted); }
+    .kpi-val { font-size: 16px; font-weight: 900; margin-top: 2px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .acc-list { display: flex; flex-wrap: wrap; gap: 6px; }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; }
+    .status-msg { font-size: 11px; color: var(--primary); min-height: 14px; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <!-- Compact Pill (~360x54) -->
+    <header class="glass-card hover-glow pill" aria-label="Agy Pulse Pill">
+      <span id="pill-acc-dot" class="dot" style="background: var(--primary)"></span>
+      <span id="pill-acc-label" class="badge" title="Conta ativa">Conta 1</span>
+      <div class="pill-mid">
+        <div class="pill-top">
+          <span id="pill-model" class="truncate">Agy Pulse</span>
+          <span id="pill-ctx-txt" class="tabular-nums">0k / 256k</span>
+        </div>
+        <div class="progress-track" role="progressbar" aria-label="Uso de contexto">
+          <div id="pill-ctx-bar" class="progress-fill" style="width: 0%"></div>
+        </div>
+      </div>
+      <span id="pill-delta" class="badge badge-subtle tabular-nums">$0.00</span>
+      <button id="btn-expand" class="btn btn-sm" type="button" aria-expanded="false" aria-label="Expandir HUD">▾</button>
+    </header>
+
+    <!-- Expanded View (~420x560) -->
+    <main class="expanded">
+      <nav class="tabs" role="tablist" aria-label="Abas do HUD">
+        <button class="tab-btn" role="tab" data-tab="chat" aria-selected="true" type="button">Chat</button>
+        <button class="tab-btn" role="tab" data-tab="global" aria-selected="false" type="button">Global</button>
+        <button class="tab-btn" role="tab" data-tab="config" aria-selected="false" type="button">Config</button>
+      </nav>
+
+      <!-- TAB: CHAT -->
+      <section id="panel-chat" class="panel active" role="tabpanel">
+        <div class="glass-card hover-glow card">
+          <div class="row">
+            <span class="meta-label">Chat Atual</span>
+            <span id="chat-zone" class="badge badge-ok">OK</span>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi">
+              <div class="meta-label">Contexto</div>
+              <div id="chat-ctx" class="kpi-val tabular-nums">0k</div>
+            </div>
+            <div class="kpi">
+              <div class="meta-label">Cache Hit</div>
+              <div id="chat-cache" class="kpi-val tabular-nums">0%</div>
+            </div>
+            <div class="kpi">
+              <div class="meta-label">Custo Eq.</div>
+              <div id="chat-usd" class="kpi-val tabular-nums">$0.00</div>
+            </div>
+            <div class="kpi">
+              <div class="meta-label">Economia</div>
+              <div id="chat-savings" class="kpi-val tabular-nums">$0.00</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="glass-card hover-glow card">
+          <div class="row">
+            <span class="meta-label">Troca Rápida de Conta</span>
+            <span id="chat-active-acc" class="badge badge-subtle">acc-1</span>
+          </div>
+          <div id="chat-acc-buttons" class="acc-list"></div>
+          <div class="row">
+            <select id="exhaust-window" class="select" aria-label="Janela esgotada">
+              <option value="5h">Cota 5h acabou</option>
+              <option value="weekly">Cota Semanal acabou</option>
+            </select>
+            <button id="btn-exhaust-switch" class="btn btn-accent btn-sm" type="button">Cota acabou → Trocar</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: GLOBAL -->
+      <section id="panel-global" class="panel" role="tabpanel">
+        <div class="glass-card hover-glow card">
+          <div class="row">
+            <span class="meta-label">Agregado (3 Contas)</span>
+            <span id="global-tasks" class="badge badge-info tabular-nums">0 tarefas</span>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi">
+              <div class="meta-label">Horas Ativas</div>
+              <div id="global-hours" class="kpi-val tabular-nums">0.0h</div>
+            </div>
+            <div class="kpi">
+              <div class="meta-label">Economia Total</div>
+              <div id="global-savings" class="kpi-val tabular-nums">$0.00</div>
+            </div>
+            <div class="kpi">
+              <div class="meta-label">Cache Médio</div>
+              <div id="global-cache" class="kpi-val tabular-nums">0%</div>
+            </div>
+            <div class="kpi">
+              <div class="meta-label">Acerto 1ª</div>
+              <div id="global-firstpass" class="kpi-val tabular-nums">100%</div>
+            </div>
+          </div>
+          <div id="global-autonomy" class="meta-label tabular-nums">Autonomia combinada: —</div>
+        </div>
+
+        <div class="glass-card hover-glow card">
+          <span class="meta-label">Calibração Rápida de Cota</span>
+          <div class="row">
+            <select id="cal-window" class="select" aria-label="Janela de calibração">
+              <option value="5h">Janela 5h</option>
+              <option value="weekly">Janela Semanal</option>
+            </select>
+            <input id="cal-pct" class="input tabular-nums" type="number" min="0" max="100" value="80" aria-label="Porcentagem restante" />
+            <button id="btn-calibrate" class="btn btn-primary btn-sm" type="button">Calibrar</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: CONFIG -->
+      <section id="panel-config" class="panel" role="tabpanel">
+        <div class="glass-card hover-glow card">
+          <span class="meta-label">Comportamento & Atalhos</span>
+          <label class="toggle-row">
+            <span>Auto-launch Popup</span>
+            <input id="cfg-autoLaunchPopup" type="checkbox" />
+          </label>
+          <label class="toggle-row">
+            <span>Atalho Global Windows</span>
+            <input id="cfg-globalHotkeyEnabled" type="checkbox" />
+          </label>
+          <div class="field">
+            <label class="meta-label" for="cfg-globalHotkey">Tecla de Atalho</label>
+            <input id="cfg-globalHotkey" class="input" type="text" placeholder="Ctrl+Alt+P" />
+          </div>
+          <div class="field">
+            <label class="meta-label" for="cfg-inlineFooterMode">Rodapé Inline no Chat</label>
+            <select id="cfg-inlineFooterMode" class="select">
+              <option value="off">Desligado (off)</option>
+              <option value="alerts_only">Somente alertas (alerts_only)</option>
+              <option value="always">Sempre (always)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="meta-label" for="cfg-lambdaProfile">Perfil λ (Custo vs Qualidade)</label>
+            <select id="cfg-lambdaProfile" class="select">
+              <option value="economic">Econômico (λ=0.60)</option>
+              <option value="balanced">Equilibrado (λ=0.35)</option>
+              <option value="max_quality">Máxima Qualidade (λ=0.15)</option>
+            </select>
+          </div>
+          <button id="btn-save-cfg" class="btn btn-primary" type="button">Salvar Configurações</button>
+          <div id="cfg-status" class="status-msg" role="status"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const darkMq = window.matchMedia('(prefers-color-scheme: dark)');
+      function applyTheme(isDark) {
+        document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+      }
+      applyTheme(darkMq.matches);
+      darkMq.addEventListener('change', (e) => applyTheme(e.matches));
+
+      let expanded = false;
+      let accountsCache = [];
+      let activeAccountId = 'acc-1';
+
+      const btnExpand = document.getElementById('btn-expand');
+      btnExpand.addEventListener('click', () => {
+        expanded = !expanded;
+        document.body.classList.toggle('is-expanded', expanded);
+        btnExpand.setAttribute('aria-expanded', String(expanded));
+        btnExpand.textContent = expanded ? '▴' : '▾';
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.set_mode) {
+          window.pywebview.api.set_mode(expanded ? 'expanded' : 'pill');
+        }
+      });
+
+      document.querySelectorAll('.tab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = btn.dataset.tab;
+          document.querySelectorAll('.tab-btn').forEach((b) => b.setAttribute('aria-selected', String(b === btn)));
+          document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.id === `panel-${target}`));
+        });
+      });
+
+      function fmtK(tokens) {
+        return `${Math.round((Number(tokens) || 0) / 1000)}k`;
+      }
+      function fmtUsd(v) {
+        return `$${(Number(v) || 0).toFixed(2)}`;
+      }
+      function ctxZone(tokens) {
+        if (tokens >= 180000) return { cls: 'danger', badge: 'badge-danger', label: 'CRÍTICO' };
+        if (tokens >= 150000) return { cls: 'danger', badge: 'badge-danger', label: 'COMPACTAR' };
+        if (tokens >= 120000) return { cls: 'warn', badge: 'badge-warn', label: 'ATENÇÃO' };
+        return { cls: '', badge: 'badge-ok', label: 'OK' };
+      }
+
+      async function api(path, body) {
+        const res = await fetch(path, body ? {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        } : undefined);
+        return res.json();
+      }
+
+      function renderAccounts(accounts, activeId) {
+        accountsCache = accounts || [];
+        activeAccountId = activeId || 'acc-1';
+        const active = accountsCache.find((a) => a.id === activeAccountId) || accountsCache[0];
+        if (active) {
+          document.getElementById('pill-acc-label').textContent = active.label;
+          document.getElementById('pill-acc-dot').style.background = active.color_token || 'var(--primary)';
+          document.getElementById('chat-active-acc').textContent = active.label;
+        }
+        const wrap = document.getElementById('chat-acc-buttons');
+        wrap.innerHTML = '';
+        accountsCache.forEach((acc) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = acc.id === activeAccountId ? 'btn btn-primary btn-sm' : 'btn btn-sm';
+          b.textContent = acc.label;
+          b.addEventListener('click', async () => {
+            await api('/api/accounts/switch', { target_account_id: acc.id });
+            refresh();
+          });
+          wrap.appendChild(b);
+        });
+      }
+
+      function populateSettings(cfg) {
+        if (!cfg) return;
+        document.getElementById('cfg-autoLaunchPopup').checked = Boolean(cfg.autoLaunchPopup);
+        document.getElementById('cfg-globalHotkeyEnabled').checked = Boolean(cfg.globalHotkeyEnabled);
+        document.getElementById('cfg-globalHotkey').value = cfg.globalHotkey || 'Ctrl+Alt+P';
+        document.getElementById('cfg-inlineFooterMode').value = cfg.inlineFooterMode || 'alerts_only';
+        document.getElementById('cfg-lambdaProfile').value = cfg.lambdaProfile || 'balanced';
+      }
+
+      async function refresh() {
+        try {
+          const [chat, glob] = await Promise.all([api('/api/chat'), api('/api/global')]);
+          const budget = chat.context_budget_tokens || 256000;
+          const ctx = (chat.totals && chat.totals.peak_context_tokens) || 0;
+          const pct = Math.min(100, Math.round((ctx / budget) * 100));
+          const zone = ctxZone(ctx);
+          const last = chat.last_task || {};
+
+          document.getElementById('pill-model').textContent = last.model_id || 'Agy Pulse';
+          document.getElementById('pill-ctx-txt').textContent = `${fmtK(ctx)} / ${fmtK(budget)}`;
+          const bar = document.getElementById('pill-ctx-bar');
+          bar.style.width = `${pct}%`;
+          bar.className = `progress-fill ${zone.cls}`.trim();
+          document.getElementById('pill-delta').textContent = fmtUsd(last.usd_equivalent || 0);
+
+          const zBadge = document.getElementById('chat-zone');
+          zBadge.className = `badge ${zone.badge}`;
+          zBadge.textContent = zone.label;
+          document.getElementById('chat-ctx').textContent = `${fmtK(ctx)} / ${fmtK(budget)}`;
+          document.getElementById('chat-cache').textContent = `${Math.round(((chat.totals && chat.totals.avg_cache_hit_ratio) || 0) * 100)}%`;
+          document.getElementById('chat-usd').textContent = fmtUsd(chat.totals && chat.totals.total_usd_equivalent);
+          document.getElementById('chat-savings').textContent = fmtUsd(chat.totals && chat.totals.total_savings_usd);
+
+          const k = glob.kpis || {};
+          document.getElementById('global-tasks').textContent = `${k.total_tasks || 0} tarefas`;
+          document.getElementById('global-hours').textContent = `${(Number(k.total_active_hours) || 0).toFixed(1)}h`;
+          document.getElementById('global-savings').textContent = fmtUsd(k.total_savings_usd);
+          document.getElementById('global-cache').textContent = `${Math.round((Number(k.avg_cache_hit_ratio) || 0) * 100)}%`;
+          document.getElementById('global-firstpass').textContent = `${Math.round((Number(k.first_pass_rate) || 1) * 100)}%`;
+          const comb = glob.autonomy && glob.autonomy.combined_5h_hours;
+          document.getElementById('global-autonomy').textContent = comb
+            ? `Autonomia combinada (3 contas): ${Number(comb).toFixed(1)}h`
+            : 'Autonomia combinada: aguardando ciclos de cota';
+
+          renderAccounts(glob.accounts, glob.active_account_id);
+          populateSettings(glob.settings);
+        } catch {
+          // Loopback server may still be warming up
+        }
+      }
+
+      document.getElementById('btn-exhaust-switch').addEventListener('click', async () => {
+        if (!accountsCache.length) return;
+        const idx = accountsCache.findIndex((a) => a.id === activeAccountId);
+        const nextAcc = accountsCache[(idx + 1) % accountsCache.length];
+        await api('/api/accounts/switch', {
+          target_account_id: nextAcc.id,
+          exhausted_window: document.getElementById('exhaust-window').value,
+          pool: 'gemini',
+        });
+        refresh();
+      });
+
+      document.getElementById('btn-calibrate').addEventListener('click', async () => {
+        const pct = Math.max(0, Math.min(100, Number(document.getElementById('cal-pct').value) || 0));
+        await api('/api/quota/calibrate', {
+          account_id: activeAccountId,
+          pool: 'gemini',
+          window_type: document.getElementById('cal-window').value,
+          remaining_fraction: pct / 100,
+        });
+        refresh();
+      });
+
+      document.getElementById('btn-save-cfg').addEventListener('click', async () => {
+        await api('/api/settings', {
+          autoLaunchPopup: document.getElementById('cfg-autoLaunchPopup').checked,
+          globalHotkeyEnabled: document.getElementById('cfg-globalHotkeyEnabled').checked,
+          globalHotkey: document.getElementById('cfg-globalHotkey').value.trim() || 'Ctrl+Alt+P',
+          inlineFooterMode: document.getElementById('cfg-inlineFooterMode').value,
+          lambdaProfile: document.getElementById('cfg-lambdaProfile').value,
+        });
+        document.getElementById('cfg-status').textContent = 'Configurações salvas.';
+        setTimeout(() => { document.getElementById('cfg-status').textContent = ''; }, 2200);
+      });
+
+      refresh();
+      setInterval(refresh, 5000);
+    })();
+  </script>
+</body>
+</html>

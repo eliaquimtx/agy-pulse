@@ -245,6 +245,61 @@ def get_global_state(
         ).fetchall()
         recent_sessions = [dict(r) for r in recent_sess_rows]
 
+        latest_conv_id = transcript.get_latest_primary_conversation_id(conn)
+        latest_chat: dict[str, object] = {
+            "conversation_id": latest_conv_id,
+            "session": None,
+            "tasks": [],
+            "totals": {
+                "task_count": 0,
+                "total_usd_equivalent": 0.0,
+                "total_savings_usd": 0.0,
+                "avg_cache_hit_ratio": 0.0,
+                "peak_context_tokens": 0,
+            },
+            "context_budget_tokens": int(cfg.get("contextBudgetTokens") or 256_000),
+        }
+        if latest_conv_id:
+            ls_row = conn.execute(
+                "SELECT * FROM sessions WHERE conversation_id = ?",
+                (latest_conv_id,),
+            ).fetchone()
+            lt_rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM tasks WHERE conversation_id = ? ORDER BY task_seq ASC",
+                    (latest_conv_id,),
+                ).fetchall()
+            ]
+            lt_in = sum(int(t.get("input_tokens") or 0) for t in lt_rows)
+            lt_cache = sum(int(t.get("cache_read_tokens") or 0) for t in lt_rows)
+            lt_denom = lt_in + lt_cache
+            latest_chat = {
+                "conversation_id": latest_conv_id,
+                "session": dict(ls_row) if ls_row is not None else None,
+                "tasks": lt_rows[-10:],
+                "totals": {
+                    "task_count": len(lt_rows),
+                    "total_usd_equivalent": round(
+                        sum(float(t.get("usd_equivalent") or 0.0) for t in lt_rows), 6
+                    ),
+                    "total_savings_usd": round(
+                        sum(
+                            float(t.get("savings_usd_vs_baseline") or 0.0)
+                            for t in lt_rows
+                        ),
+                        6,
+                    ),
+                    "avg_cache_hit_ratio": round(lt_cache / lt_denom, 4)
+                    if lt_denom > 0
+                    else 0.0,
+                    "peak_context_tokens": int(ls_row["peak_context_tokens"])
+                    if ls_row is not None
+                    else 0,
+                },
+                "context_budget_tokens": int(cfg.get("contextBudgetTokens") or 256_000),
+            }
+
         return {
             "kpis": kpis,
             "accounts": acc_list,
@@ -258,6 +313,7 @@ def get_global_state(
             "quota_snapshots": latest_snapshots,
             "archetype_matrix": archetype_matrix,
             "recent_sessions": recent_sessions,
+            "latest_chat": latest_chat,
             "model_matrix_health": matrix_health,
             "tiers": matrix.get("tiers", {}),
             "models": matrix.get("models", {}),

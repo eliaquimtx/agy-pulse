@@ -251,6 +251,86 @@ async function togglePopup(hudUrl, envOverrides = {}) {
   return { ok: true, action: 'launched', pid: popupChild.pid };
 }
 
+const REFRESH_MODELS_PROMPT =
+  'Execute the --refresh-models protocol described in '
+  + 'skills/model-cost-router/references/refresh-models-protocol.md: '
+  + 'verify current model availability, pricing, Pareto frontier, and update both '
+  + 'skills/model-cost-router/references/model-matrix.md and '
+  + 'skills/model-cost-router/references/model-matrix.json.';
+
+async function startModelRefresh(projectId = '') {
+  const addr = (process.env.ANTIGRAVITY_LS_ADDRESS || '').trim();
+  const csrf = (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim();
+  if (!addr || !csrf) {
+    return {
+      started: false,
+      reason: 'language_server_env_unavailable',
+      fallbackPrompt: REFRESH_MODELS_PROMPT,
+    };
+  }
+  const base = new URL(addr.startsWith('http') ? addr : `http://${addr}`);
+  const payload = {
+    title: 'Agy Pulse — Refresh Model Matrix',
+    model: 'flash',
+    tags: ['agy-pulse', 'refresh-models'],
+    prompt: [{ text: REFRESH_MODELS_PROMPT }],
+  };
+  const resolvedProject = (projectId || process.env.ANTIGRAVITY_PROJECT_ID || '').trim();
+  if (resolvedProject) payload.projectId = resolvedProject;
+
+  const data = JSON.stringify(payload);
+  const transport = base.protocol === 'https:' ? https : http;
+  try {
+    const parsed = await new Promise((resolvePromise, reject) => {
+      const req = transport.request(
+        {
+          hostname: base.hostname,
+          port: base.port,
+          path: '/product.v1.ConversationService/CreateConversation',
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Connect-Protocol-Version': '1',
+            'x-antigravity-csrf-token': csrf,
+            'Content-Length': Buffer.byteLength(data),
+          },
+          timeout: 10000,
+          rejectUnauthorized: false,
+        },
+        (res) => {
+          let text = '';
+          res.on('data', (chunk) => { text += chunk; });
+          res.on('end', () => {
+            if (res.statusCode < 200 || res.statusCode >= 300) {
+              reject(new Error(`CreateConversation: HTTP ${res.statusCode}`));
+              return;
+            }
+            try {
+              resolvePromise(JSON.parse(text));
+            } catch (err) {
+              reject(err);
+            }
+          });
+        },
+      );
+      req.on('timeout', () => req.destroy(new Error('CreateConversation: timeout')));
+      req.on('error', reject);
+      req.end(data);
+    });
+    return {
+      started: true,
+      conversationId: parsed?.conversation?.id || null,
+      fallbackPrompt: REFRESH_MODELS_PROMPT,
+    };
+  } catch (err) {
+    return {
+      started: false,
+      reason: err.message,
+      fallbackPrompt: REFRESH_MODELS_PROMPT,
+    };
+  }
+}
+
 // --- HTTP helpers -------------------------------------------------------------
 
 function readJsonBody(req) {
@@ -357,6 +437,9 @@ export async function startLoopbackServer(options = {}) {
     async popupToggle() {
       return togglePopup(`${boundUrl}/hud`, envOverrides);
     },
+    async startModelRefresh(body) {
+      return startModelRefresh(body?.projectId || body?.project_id || '');
+    },
   };
 
   const server = http.createServer(async (req, res) => {
@@ -418,6 +501,10 @@ export async function startLoopbackServer(options = {}) {
       }
       if (method === 'POST' && pathname === '/api/popup/toggle') {
         sendJson(res, 200, await handlers.popupToggle());
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/models/refresh') {
+        sendJson(res, 200, await handlers.startModelRefresh(await readJsonBody(req)));
         return;
       }
 
@@ -519,6 +606,7 @@ if (isMain) {
   app.api('/api/quota/calibrate', async (data) => loopback.handlers.calibrateQuota(data || {}), 'POST');
   app.api('/api/settings', async (data) => loopback.handlers.updateSettings(data || {}), 'POST');
   app.api('/api/popup/toggle', async () => loopback.handlers.popupToggle(), 'POST');
+  app.api('/api/models/refresh', async (data) => loopback.handlers.startModelRefresh(data || {}), 'POST');
 
   app.run();
   refreshCatalog();

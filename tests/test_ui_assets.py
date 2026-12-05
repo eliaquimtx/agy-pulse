@@ -68,10 +68,20 @@ class TestUiAssets(unittest.TestCase):
         html = (UI_DIR / "aux_pane.html").read_text(encoding="utf-8")
         for marker in (
             "/api/chat",
+            "/api/global",
             "/api/popup/toggle",
+            "/api/accounts/switch",
+            "/api/quota/calibrate",
+            "/api/settings",
+            "/api/models/refresh",
             "dot-grid",
             "contextReport",
             "Abrir/Fixar Popup",
+            "timeline-svg",
+            "archetype-body",
+            "matrix-ttl-badge",
+            "bandit-progress-badge",
+            "set-inlineFooterMode",
         ):
             self.assertIn(marker, html, f"ui/aux_pane.html missing marker: {marker}")
 

@@ -3,22 +3,38 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Agy Pulse — Contexto do Chat</title>
+  <title>Agy Pulse — Telemetria & Contexto</title>
   <script src="/preload.js"></script>
   <link rel="stylesheet" href="/tokens.css" />
   <style>
-    .wrap { padding: 14px; display: flex; flex-direction: column; gap: 12px; max-width: 720px; margin: 0 auto; }
-    .hero { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-    .hero h1 { margin: 0; font-size: 18px; font-weight: 900; letter-spacing: -0.02em; }
+    .wrap { padding: 12px 12px 24px; display: flex; flex-direction: column; gap: 12px; max-width: 820px; margin: 0 auto; }
+    .hero { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .hero h1 { margin: 0; font-size: 20px; font-weight: 900; letter-spacing: -0.02em; }
+    .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .filter-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 4px; border-radius: 16px; background: var(--card-muted); }
+    .filter-btn { border: 0; background: transparent; color: var(--muted-fg); font-weight: 800; font-size: 11px; padding: 6px 8px; border-radius: 12px; cursor: pointer; }
+    .filter-btn[aria-pressed="true"] { background: var(--primary); color: var(--on-colored); }
+    .section-hidden { display: none !important; }
     .card { padding: 13px 14px; display: flex; flex-direction: column; gap: 10px; }
-    .kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-    .kpi { padding: 9px 10px; border-radius: 14px; background: var(--card-muted); }
-    .kpi-val { font-size: 15px; font-weight: 900; margin-top: 2px; }
+    .kpi-grid-4 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .kpi-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    @media (min-width: 560px) {
+      .kpi-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    .kpi { padding: 10px 11px; border-radius: 14px; background: var(--card-muted); }
+    .kpi-val { font-size: 17px; font-weight: 900; margin-top: 2px; }
     .dot-grid { display: grid; grid-template-columns: repeat(20, 1fr); gap: 3px; }
     .dot-cell { aspect-ratio: 1; border-radius: 3px; background: var(--card-muted); }
-    .cat-list, .task-list, .file-list { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
-    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .cat-list, .task-list, .file-list, .tiers-list { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
+    .timeline-svg { width: 100%; height: 72px; display: block; border-radius: 14px; background: var(--card-muted); }
+    .table-wrap { width: 100%; overflow-x: auto; }
+    .table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+    .table th, .table td { text-align: left; padding: 6px 6px; border-bottom: 1px solid var(--border); }
+    .table th { font-size: 10px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted-fg); }
+    .status-line { font-size: 11.5px; color: var(--primary); min-height: 15px; word-break: break-word; }
+    .controls-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
   </style>
 </head>
 <body>
@@ -26,21 +42,81 @@
     <header class="hero">
       <div>
         <h1>Agy <span class="gradient-text">Pulse</span></h1>
-        <div id="conv-meta" class="meta-label">Conversa atual</div>
+        <div id="conv-meta" class="meta-label">Telemetria Unificada • 3 Contas</div>
       </div>
-      <button id="btn-popup" class="btn btn-primary btn-sm" type="button">Abrir/Fixar Popup HUD</button>
+      <div class="actions">
+        <button id="btn-refresh" class="btn btn-sm" type="button">Atualizar</button>
+        <button id="btn-popup" class="btn btn-primary btn-sm" type="button">Abrir/Fixar Popup HUD</button>
+      </div>
     </header>
 
-    <section class="glass-card hover-glow card" aria-label="Resumo do contexto">
+    <nav class="filter-bar" aria-label="Filtro de visualização">
+      <button class="filter-btn" data-view="all" aria-pressed="true" type="button">Tudo</button>
+      <button class="filter-btn" data-view="telemetry" aria-pressed="false" type="button">Telemetria</button>
+      <button class="filter-btn" data-view="chat" aria-pressed="false" type="button">Chat Atual</button>
+    </nav>
+
+    <!-- Global KPIs (synced with Telemetry Dashboard) -->
+    <section class="kpi-grid-4" data-group="telemetry" aria-label="KPIs Globais">
+      <div class="glass-card hover-glow kpi">
+        <div class="meta-label">Horas Ativas</div>
+        <div id="kpi-hours" class="kpi-val tabular-nums">0.0h</div>
+      </div>
+      <div class="glass-card hover-glow kpi">
+        <div class="meta-label">Economia Acumulada</div>
+        <div id="kpi-global-savings" class="kpi-val tabular-nums">$0.00</div>
+      </div>
+      <div class="glass-card hover-glow kpi">
+        <div class="meta-label">Cache Hit Médio</div>
+        <div id="kpi-global-cache" class="kpi-val tabular-nums">0%</div>
+      </div>
+      <div class="glass-card hover-glow kpi">
+        <div class="meta-label">Acerto de 1ª</div>
+        <div id="kpi-firstpass" class="kpi-val tabular-nums">100%</div>
+      </div>
+    </section>
+
+    <!-- Multi-Account Timeline & Quota Autonomy -->
+    <section class="glass-card hover-glow card" data-group="telemetry" aria-label="Timeline Multi-Conta">
       <div class="row">
-        <span class="meta-label">Budget de Contexto</span>
+        <div>
+          <span class="meta-label">Timeline Multi-Conta</span>
+          <div id="autonomy-summary" class="tabular-nums" style="font-size:11.5px;margin-top:2px;">Autonomia combinada: —</div>
+        </div>
+        <div class="actions">
+          <button class="btn btn-sm zoom-btn" data-zoom="24h" type="button">24h</button>
+          <button class="btn btn-sm zoom-btn btn-primary" data-zoom="7d" type="button">7d</button>
+          <button class="btn btn-sm zoom-btn" data-zoom="30d" type="button">30d</button>
+        </div>
+      </div>
+      <svg id="timeline-svg" class="timeline-svg" viewBox="0 0 800 72" preserveAspectRatio="none" aria-label="Blocos de atividade por conta"></svg>
+      <div class="row">
+        <div id="account-chips" class="actions"></div>
+      </div>
+      <div class="row">
+        <select id="exhaust-win" class="select" style="width:auto;flex:1;min-width:130px;" aria-label="Janela esgotada">
+          <option value="5h">Cota 5h acabou</option>
+          <option value="weekly">Cota Semanal acabou</option>
+        </select>
+        <button id="btn-exhaust" class="btn btn-accent btn-sm" type="button">Cota acabou → Trocar</button>
+      </div>
+      <div class="row">
+        <input id="cal-pct" class="input tabular-nums" type="number" min="0" max="100" value="80" style="width:82px" aria-label="Cota restante %" />
+        <button id="btn-cal" class="btn btn-sm" type="button">Calibrar Cota</button>
+      </div>
+    </section>
+
+    <!-- Current Chat Context & Tasks -->
+    <section class="glass-card hover-glow card" data-group="chat" aria-label="Resumo do contexto">
+      <div class="row">
+        <span class="meta-label">Chat Atual — Budget de Contexto</span>
         <span id="ctx-ratio" class="badge tabular-nums">0k / 256k</span>
       </div>
       <div class="progress-track">
         <div id="ctx-bar" class="progress-fill" style="width: 0%"></div>
       </div>
       <div id="dot-grid" class="dot-grid" aria-label="Grid proporcional de contexto"></div>
-      <div class="kpi-grid">
+      <div class="kpi-grid-3">
         <div class="kpi">
           <div class="meta-label">Compactions</div>
           <div id="kpi-compactions" class="kpi-val tabular-nums">0</div>
@@ -56,19 +132,87 @@
       </div>
     </section>
 
-    <section class="glass-card hover-glow card" aria-label="Categorias de contexto">
+    <section class="glass-card hover-glow card" data-group="chat" aria-label="Categorias de contexto">
       <span class="meta-label">Breakdown por Categoria</span>
       <div id="cat-list" class="cat-list"></div>
     </section>
 
-    <section class="glass-card hover-glow card" aria-label="Linha do tempo de tarefas">
+    <section class="glass-card hover-glow card" data-group="chat" aria-label="Linha do tempo de tarefas">
       <span class="meta-label">Deltas por Tarefa</span>
       <div id="task-list" class="task-list"></div>
     </section>
 
-    <section class="glass-card hover-glow card" aria-label="Arquivos pesados">
+    <section class="glass-card hover-glow card" data-group="chat" aria-label="Arquivos pesados">
       <span class="meta-label">Top Arquivos Pesados</span>
       <div id="file-list" class="file-list"></div>
+    </section>
+
+    <!-- Task Archetype x Model/Tier Matrix -->
+    <section class="glass-card hover-glow card" data-group="telemetry" aria-label="Matriz Arquétipo x Modelo">
+      <span class="meta-label">Arquétipo de Tarefa × Modelo/Tier</span>
+      <div class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr><th>Arquétipo</th><th>Modelo</th><th>Tier</th><th>Tarefas</th><th>USD Médio</th></tr>
+          </thead>
+          <tbody id="archetype-body">
+            <tr><td colspan="5" class="meta-label">Sem dados ainda.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Model Matrix & TTL Panel -->
+    <section class="glass-card hover-glow card" data-group="telemetry" aria-label="Matriz de Modelos e TTL">
+      <div class="row">
+        <span class="meta-label">Matriz de Modelos (T1–T4)</span>
+        <span id="matrix-ttl-badge" class="badge badge-ok">Atualizada</span>
+      </div>
+      <div id="tiers-list" class="tiers-list"></div>
+      <div class="row">
+        <button id="btn-refresh-models" class="btn btn-accent btn-sm" type="button">Pesquisar modelos novos (--refresh-models)</button>
+      </div>
+      <div id="refresh-models-out" class="status-line"></div>
+    </section>
+
+    <!-- Recommendations Panel (Phase 1 -> Phase 2 Bandit) -->
+    <section class="glass-card hover-glow card" data-group="telemetry" aria-label="Recomendações">
+      <div class="row">
+        <span class="meta-label">Motor Adaptativo (Bandit — Fase 2)</span>
+        <span id="bandit-progress-badge" class="badge badge-subtle tabular-nums">0 / 25 tarefas</span>
+      </div>
+      <div class="progress-track">
+        <div id="bandit-bar" class="progress-fill" style="width: 0%"></div>
+      </div>
+      <div id="bandit-hint" style="font-size:12px;color:var(--muted-fg);">
+        Colete 25 tarefas reais para desbloquear recomendações personalizadas por arquétipo e tamanho de contexto.
+      </div>
+    </section>
+
+    <!-- Settings Panel -->
+    <section id="settings-section" class="glass-card hover-glow card" data-group="telemetry" aria-label="Configurações">
+      <span class="meta-label">Configurações</span>
+      <div class="row">
+        <label style="font-size:12px;font-weight:600;"><input id="set-autoLaunchPopup" type="checkbox" /> Auto-launch Popup</label>
+        <label style="font-size:12px;font-weight:600;"><input id="set-globalHotkeyEnabled" type="checkbox" /> Atalho Global</label>
+      </div>
+      <div class="controls-grid">
+        <input id="set-globalHotkey" class="input" type="text" placeholder="Ctrl+Alt+P" aria-label="Atalho global" />
+        <select id="set-inlineFooterMode" class="select" aria-label="Rodapé inline">
+          <option value="off">Rodapé: off</option>
+          <option value="alerts_only">Rodapé: alerts_only</option>
+          <option value="always">Rodapé: always</option>
+        </select>
+        <select id="set-lambdaProfile" class="select" aria-label="Perfil lambda">
+          <option value="economic">λ Econômico</option>
+          <option value="balanced">λ Equilibrado</option>
+          <option value="max_quality">λ Qualidade</option>
+        </select>
+      </div>
+      <div class="row">
+        <button id="btn-save-settings" class="btn btn-primary btn-sm" type="button">Salvar Configurações</button>
+        <span id="settings-status" class="status-line"></span>
+      </div>
     </section>
   </div>
 
@@ -85,15 +229,148 @@
       const params = new URLSearchParams(window.location.search);
       const doFetch = (window.sidecar && window.sidecar.fetch) || fetch;
       let workspace = params.get('workspace') || '';
+      let currentZoom = '7d';
+      let lastGlobal = null;
+      let settingsHydrated = false;
 
-      async function load() {
-        const convId = (window.sidecar && window.sidecar.conversationId) || params.get('conversationId') || '';
-        const q = new URLSearchParams();
-        if (convId) q.set('conversationId', convId);
-        if (workspace) q.set('workspace', workspace);
-        const qs = q.toString() ? `?${q.toString()}` : '';
-        const res = await doFetch(`/api/chat${qs}`);
-        const data = await res.json();
+      async function api(path, body) {
+        const res = await doFetch(path, body !== undefined ? {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        } : undefined);
+        return res.json();
+      }
+
+      document.querySelectorAll('.filter-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const view = btn.dataset.view;
+          document.querySelectorAll('.filter-btn').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+          document.querySelectorAll('[data-group]').forEach((el) => {
+            const grp = el.getAttribute('data-group');
+            const show = view === 'all' || grp === view;
+            el.classList.toggle('section-hidden', !show);
+          });
+        });
+      });
+
+      function renderTimeline(state) {
+        const svg = document.getElementById('timeline-svg');
+        svg.innerHTML = '';
+        const ns = 'http://www.w3.org/2000/svg';
+        const blocks = (state.timeline && state.timeline.blocks) || [];
+        const events = (state.timeline && state.timeline.events) || [];
+        const accColors = {};
+        (state.accounts || []).forEach((a) => { accColors[a.id] = a.color_token || '#2A9D8F'; });
+
+        const nowMs = Date.now();
+        const spanMs = currentZoom === '24h' ? 86400e3 : currentZoom === '30d' ? 30 * 86400e3 : 7 * 86400e3;
+        const startMs = nowMs - spanMs;
+        const xOf = (iso) => Math.max(0, Math.min(800, ((Date.parse(iso) - startMs) / spanMs) * 800));
+
+        blocks.forEach((b) => {
+          const x1 = xOf(b.start);
+          const x2 = xOf(b.end);
+          const rect = document.createElementNS(ns, 'rect');
+          rect.setAttribute('x', String(x1));
+          rect.setAttribute('y', '16');
+          rect.setAttribute('width', String(Math.max(4, x2 - x1)));
+          rect.setAttribute('height', '40');
+          rect.setAttribute('rx', '6');
+          rect.setAttribute('fill', accColors[b.account_id] || '#2A9D8F');
+          svg.appendChild(rect);
+        });
+
+        events.forEach((ev) => {
+          const x = xOf(ev.ts);
+          const line = document.createElementNS(ns, 'line');
+          line.setAttribute('x1', String(x));
+          line.setAttribute('x2', String(x));
+          line.setAttribute('y1', '6');
+          line.setAttribute('y2', '66');
+          line.setAttribute('stroke', String(ev.event_type || '').includes('exhausted') ? '#E63946' : '#C59D5F');
+          line.setAttribute('stroke-width', '2');
+          svg.appendChild(line);
+        });
+      }
+
+      function renderGlobal(state) {
+        lastGlobal = state;
+        const k = state.kpis || {};
+        document.getElementById('kpi-hours').textContent = `${(Number(k.total_active_hours) || 0).toFixed(1)}h`;
+        document.getElementById('kpi-global-savings').textContent = `$${(Number(k.total_savings_usd) || 0).toFixed(2)}`;
+        document.getElementById('kpi-global-cache').textContent = `${Math.round((Number(k.avg_cache_hit_ratio) || 0) * 100)}%`;
+        document.getElementById('kpi-firstpass').textContent = `${Math.round((Number(k.first_pass_rate) || 1) * 100)}%`;
+
+        const comb = state.autonomy && state.autonomy.combined_5h_hours;
+        document.getElementById('autonomy-summary').textContent = comb
+          ? `Autonomia combinada (3 contas): ${Number(comb).toFixed(1)}h por ciclo`
+          : 'Autonomia combinada: registre esgotamentos de cota para calcular';
+
+        renderTimeline(state);
+
+        const chips = document.getElementById('account-chips');
+        chips.innerHTML = '';
+        (state.accounts || []).forEach((acc) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = acc.id === state.active_account_id ? 'btn btn-primary btn-sm' : 'btn btn-sm';
+          b.textContent = acc.label;
+          b.addEventListener('click', async () => {
+            await api('/api/accounts/switch', { target_account_id: acc.id });
+            load();
+          });
+          chips.appendChild(b);
+        });
+
+        const tbody = document.getElementById('archetype-body');
+        const rows = state.archetype_matrix || [];
+        tbody.innerHTML = rows.length ? '' : '<tr><td colspan="5" class="meta-label">Sem dados coletados ainda.</td></tr>';
+        rows.forEach((r) => {
+          const tr = document.createElement('tr');
+          tr.innerHTML = `<td>${esc(r.task_archetype)}</td><td>${esc(r.model_id)}</td><td><span class="badge badge-subtle">${esc(r.tier)}</span></td><td class="tabular-nums">${Number(r.task_count) || 0}</td><td class="tabular-nums">$${(Number(r.avg_usd) || 0).toFixed(4)}</td>`;
+          tbody.appendChild(tr);
+        });
+
+        const health = state.model_matrix_health || {};
+        const daysOld = Number(health.days_old ?? health.days_since_verified ?? 0);
+        const ttlBadge = document.getElementById('matrix-ttl-badge');
+        if (health.ttl_expired || (health.sunset_models && health.sunset_models.length)) {
+          ttlBadge.className = 'badge badge-warn';
+          ttlBadge.textContent = `Atenção (${daysOld}d)`;
+        } else {
+          ttlBadge.className = 'badge badge-ok';
+          ttlBadge.textContent = `OK (${daysOld}d)`;
+        }
+
+        const tiersList = document.getElementById('tiers-list');
+        tiersList.innerHTML = '';
+        Object.entries(state.tiers || {}).forEach(([tier, info]) => {
+          const div = document.createElement('div');
+          div.className = 'row';
+          div.innerHTML = `<span><span class="badge badge-subtle">${esc(tier)}</span> ${esc(info.role || '')}</span><span class="tabular-nums">${esc(info.primary || '')}</span>`;
+          tiersList.appendChild(div);
+        });
+
+        const totalTasks = Number(k.total_tasks) || 0;
+        const pct = Math.min(100, Math.round((totalTasks / 25) * 100));
+        document.getElementById('bandit-progress-badge').textContent = `${totalTasks} / 25 tarefas coletadas`;
+        document.getElementById('bandit-bar').style.width = `${pct}%`;
+
+        const settingsSec = document.getElementById('settings-section');
+        const userEditing = settingsSec && settingsSec.contains(document.activeElement);
+        if (!settingsHydrated || !userEditing) {
+          const cfg = state.settings || {};
+          document.getElementById('set-autoLaunchPopup').checked = Boolean(cfg.autoLaunchPopup);
+          document.getElementById('set-globalHotkeyEnabled').checked = Boolean(cfg.globalHotkeyEnabled);
+          document.getElementById('set-globalHotkey').value = cfg.globalHotkey || 'Ctrl+Alt+P';
+          document.getElementById('set-inlineFooterMode').value = cfg.inlineFooterMode || 'alerts_only';
+          document.getElementById('set-lambdaProfile').value = cfg.lambdaProfile || 'balanced';
+          settingsHydrated = true;
+        }
+      }
+
+      function renderChat(data) {
         const totals = data.totals || {};
         const report = data.contextReport || {};
         const hasReport = typeof report.used_tokens === 'number' && !report.error;
@@ -103,7 +380,7 @@
 
         document.getElementById('conv-meta').textContent = data.conversation_id
           ? `Chat ${data.conversation_id.slice(0, 8)}… • ${data.active_account ? data.active_account.label : data.active_account_id}${report.model ? ` • ${report.model}` : ''}`
-          : 'Aguardando conversa ativa';
+          : 'Telemetria Unificada • 3 Contas';
         document.getElementById('ctx-ratio').textContent = `${fmtK(ctx)} / ${fmtK(budget)} (${pct}%)`;
         const bar = document.getElementById('ctx-bar');
         bar.style.width = `${pct}%`;
@@ -164,8 +441,71 @@
         });
       }
 
-      document.getElementById('btn-popup').addEventListener('click', async () => {
-        await doFetch('/api/popup/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      async function load() {
+        const convId = (window.sidecar && window.sidecar.conversationId) || params.get('conversationId') || '';
+        const q = new URLSearchParams();
+        if (convId) q.set('conversationId', convId);
+        if (workspace) q.set('workspace', workspace);
+        const qs = q.toString() ? `?${q.toString()}` : '';
+        const [chatData, globalData] = await Promise.all([
+          api(`/api/chat${qs}`),
+          api('/api/global'),
+        ]);
+        renderGlobal(globalData);
+        renderChat(chatData);
+      }
+
+      document.querySelectorAll('.zoom-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          currentZoom = btn.dataset.zoom;
+          document.querySelectorAll('.zoom-btn').forEach((b) => b.classList.toggle('btn-primary', b === btn));
+          if (lastGlobal) renderTimeline(lastGlobal);
+        });
+      });
+
+      document.getElementById('btn-refresh').addEventListener('click', () => load().catch(() => {}));
+      document.getElementById('btn-popup').addEventListener('click', () => api('/api/popup/toggle', {}).catch(() => {}));
+
+      document.getElementById('btn-exhaust').addEventListener('click', async () => {
+        if (!lastGlobal || !lastGlobal.accounts || !lastGlobal.accounts.length) return;
+        const idx = lastGlobal.accounts.findIndex((a) => a.id === lastGlobal.active_account_id);
+        const nextAcc = lastGlobal.accounts[(idx + 1) % lastGlobal.accounts.length];
+        await api('/api/accounts/switch', {
+          target_account_id: nextAcc.id,
+          exhausted_window: document.getElementById('exhaust-win').value,
+          pool: 'gemini',
+        });
+        load();
+      });
+
+      document.getElementById('btn-cal').addEventListener('click', async () => {
+        const pct = Math.max(0, Math.min(100, Number(document.getElementById('cal-pct').value) || 0));
+        await api('/api/quota/calibrate', {
+          account_id: (lastGlobal && lastGlobal.active_account_id) || 'acc-1',
+          pool: 'gemini',
+          window_type: document.getElementById('exhaust-win').value,
+          remaining_fraction: pct / 100,
+        });
+        load();
+      });
+
+      document.getElementById('btn-refresh-models').addEventListener('click', async () => {
+        const out = await api('/api/models/refresh', {});
+        document.getElementById('refresh-models-out').textContent = out.started
+          ? `Conversa iniciada (${out.conversationId || 'ok'}).`
+          : (out.fallbackPrompt || 'Execute --refresh-models no chat.');
+      });
+
+      document.getElementById('btn-save-settings').addEventListener('click', async () => {
+        await api('/api/settings', {
+          autoLaunchPopup: document.getElementById('set-autoLaunchPopup').checked,
+          globalHotkeyEnabled: document.getElementById('set-globalHotkeyEnabled').checked,
+          globalHotkey: document.getElementById('set-globalHotkey').value.trim() || 'Ctrl+Alt+P',
+          inlineFooterMode: document.getElementById('set-inlineFooterMode').value,
+          lambdaProfile: document.getElementById('set-lambdaProfile').value,
+        });
+        document.getElementById('settings-status').textContent = 'Salvo.';
+        setTimeout(() => { document.getElementById('settings-status').textContent = ''; }, 2000);
       });
 
       (async function start() {

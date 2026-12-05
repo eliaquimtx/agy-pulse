@@ -97,4 +97,15 @@ test('sidecar loopback API serves global state and persists mutations', async (t
   assert.equal(chatRes.status, 200);
   const chatData = await chatRes.json();
   assert.equal(chatData.active_account_id, 'acc-2');
+
+  // 6. Verify global payload includes latest_chat parity and /api/models/refresh works
+  assert.ok(globalAfter.latest_chat, 'should include latest_chat for panel parity');
+  const refreshRes = await fetch(`${srv.url}/api/models/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(refreshRes.status, 200);
+  const refreshData = await refreshRes.json();
+  assert.ok(typeof refreshData.fallbackPrompt === 'string' && refreshData.fallbackPrompt.includes('refresh-models'));
 });

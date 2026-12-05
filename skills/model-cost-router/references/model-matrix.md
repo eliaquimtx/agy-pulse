@@ -45,10 +45,10 @@ Estes pares gastam mais (ou igual) entregando **menos inteligência** que outro 
   - **`T2`:** `Claude Sonnet 5.5` (Low/Medium — \$3/\$0,30/\$15 por 1M).
   - **`T3`:** `Claude Haiku 4.5` (\$1/\$0,10/\$5 por 1M).
   - *Nota de cota:* operam em **pool semanal separado e mais restrito** no Antigravity; continuam contabilizados em custo/tier/Bandit quando usados, mas a rota padrão continua priorizando o pool Google Gemini.
-- **Outros modelos Google (catalogados em Tiers para telemetria/custo):**
-  - **`T4`:** `Gemini 3.5 Flash-Lite` / `Gemini 2.5 Flash-Lite` (\$0,10/\$0,01/\$0,40 por 1M).
-  - **`T3`:** `Gemini 3.5 Flash` / `Gemini 2.5 Flash` (\$0,30/\$0,03/\$2,50 por 1M) e `Gemini 3 Flash` (\$0,50/\$0,05/\$3,00).
-  - **`T2` / `T1`:** `Gemini 3.5 Pro` / `Gemini 2.5 Pro` (`T2` padrão, `T1` em `high` — \$1,25/\$0,125/\$10,00) e `Gemini 3 Pro` (`T2` — \$2,00/\$0,20/\$12,00).
+- **Outros modelos Google (catalogados em Tiers para telemetria/custo — janela oficial 1.048.576 tokens):**
+  - **`T4`:** `Gemini 3.5 Flash-Lite` (\$0,30/\$0,03/\$2,50 por 1M, lançado Jul/2026) e `Gemini 2.5 Flash-Lite` (\$0,10/\$0,01/\$0,40).
+  - **`T3`:** `Gemini 3.5 Flash` (\$1,50/\$0,15/\$9,00 por 1M, lançado Mai/2026), `Gemini 3 Flash` (\$0,50/\$0,05/\$3,00) e `Gemini 2.5 Flash` (\$0,30/\$0,03/\$2,50).
+  - **`T2` / `T1`:** `Gemini 3.1 Pro` / `Gemini 3 Pro` (`T2` padrão, `T1` em `high` — \$2,00/\$0,20/\$12,00) e `Gemini 2.5 Pro` (`T2` — \$1,25/\$0,125/\$10,00). *(Nota: a Google pulou `Gemini 3.5 Pro` e foi direto para `Gemini 4`.)*
 - **Sunset oficial no Antigravity em 30/11/2026 (não usar em novos planos; mantidos precificados apenas para histórico):**
   - **Gemini 4 Argon**
   - **Gemini 3.8 Flash**

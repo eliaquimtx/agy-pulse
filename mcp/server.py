@@ -341,13 +341,11 @@ def app_preview_price_sync(
 
 def app_apply_price_sync(
     updates: list[dict[str, Any]],
-    matrix_json_path: str = "",
+    matrix_json_path: Path | None = None,
 ) -> dict[str, Any]:
     return queries.handle_apply_price_sync(
-        {
-            "updates": updates,
-            "matrix_json_path": matrix_json_path,
-        }
+        {"updates": updates},
+        matrix_json_path=matrix_json_path,
     )
 
 
@@ -569,11 +567,13 @@ def build_fastmcp_server() -> Any:
         task_archetype: str = "code_edit",
         tier: str = "",
         context_tokens: int = 0,
+        lambda_profile: str = "",
     ) -> dict[str, Any]:
         return get_recommendation(
             task_archetype=task_archetype,
             tier=tier,
             context_tokens=context_tokens,
+            lambda_profile=lambda_profile,
         )
 
     @server.tool(name="sync_catalog", title="Sync Model Catalog")

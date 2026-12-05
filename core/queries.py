@@ -151,9 +151,27 @@ def get_global_state(
             """
         ).fetchone()
 
-        total_tasks = int(kpi_row["total_tasks"]) if kpi_row else 0
-        total_input = int(kpi_row["total_input"]) if kpi_row else 0
-        total_cache = int(kpi_row["total_cache"]) if kpi_row else 0
+        rollup_totals = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(task_count), 0) AS r_tasks,
+                COALESCE(SUM(total_usd_equivalent), 0.0) AS r_usd,
+                COALESCE(SUM(total_savings_usd), 0.0) AS r_savings,
+                COALESCE(SUM(total_input_tokens), 0) AS r_input,
+                COALESCE(SUM(total_cache_read_tokens), 0) AS r_cache
+            FROM monthly_rollups
+            """
+        ).fetchone()
+
+        raw_tasks = int(kpi_row["total_tasks"]) if kpi_row else 0
+        rolled_tasks = int(rollup_totals["r_tasks"]) if rollup_totals else 0
+        total_tasks = raw_tasks + rolled_tasks
+        total_input = (int(kpi_row["total_input"]) if kpi_row else 0) + (
+            int(rollup_totals["r_input"]) if rollup_totals else 0
+        )
+        total_cache = (int(kpi_row["total_cache"]) if kpi_row else 0) + (
+            int(rollup_totals["r_cache"]) if rollup_totals else 0
+        )
         first_pass_tasks = int(kpi_row["first_pass_tasks"]) if kpi_row else 0
         cache_denom = total_input + total_cache
 
@@ -162,21 +180,24 @@ def get_global_state(
         ).fetchone()
         total_sessions = int(session_count_row["c"]) if session_count_row else 0
 
+        total_usd = (float(kpi_row["total_usd"]) if kpi_row else 0.0) + (
+            float(rollup_totals["r_usd"]) if rollup_totals else 0.0
+        )
+        total_savings = (float(kpi_row["total_savings"]) if kpi_row else 0.0) + (
+            float(rollup_totals["r_savings"]) if rollup_totals else 0.0
+        )
+
         kpis = {
             "total_tasks": total_tasks,
             "total_sessions": total_sessions,
             "total_active_hours": active_hours["total_hours"],
-            "total_usd_equivalent": round(float(kpi_row["total_usd"]), 6)
-            if kpi_row
-            else 0.0,
-            "total_savings_usd": round(float(kpi_row["total_savings"]), 6)
-            if kpi_row
-            else 0.0,
+            "total_usd_equivalent": round(total_usd, 6),
+            "total_savings_usd": round(total_savings, 6),
             "avg_cache_hit_ratio": round(total_cache / cache_denom, 4)
             if cache_denom > 0
             else 0.0,
-            "first_pass_rate": round(first_pass_tasks / total_tasks, 4)
-            if total_tasks > 0
+            "first_pass_rate": round(first_pass_tasks / raw_tasks, 4)
+            if raw_tasks > 0
             else 1.0,
             "total_subagent_count": int(kpi_row["total_subagents"]) if kpi_row else 0,
             "total_subagent_usd": round(float(kpi_row["total_subagent_usd"]), 6)
@@ -315,9 +336,21 @@ def get_global_state(
         monthly_rollups = [dict(r) for r in rollup_rows]
 
         lambda_profile = str(cfg.get("lambdaProfile") or "balanced")
+        # Pick the user's latest or dominant observed archetype so Bandit activates on real data.
+        rec_archetype = "code_edit"
+        lt_list = latest_chat.get("tasks")
+        if isinstance(lt_list, list) and lt_list:
+            last_arch = str(lt_list[-1].get("task_archetype") or "").strip().lower()
+            if last_arch:
+                rec_archetype = last_arch
+        elif archetype_matrix:
+            dom_arch = str(archetype_matrix[0].get("task_archetype") or "").strip().lower()
+            if dom_arch:
+                rec_archetype = dom_arch
+
         recommendation = bandit.recommend_model(
             conn,
-            task_archetype="code_edit",
+            task_archetype=rec_archetype,
             context_tokens=int(latest_chat["totals"]["peak_context_tokens"] or 0),  # type: ignore[index]
             matrix=matrix,
             lambda_profile=lambda_profile,
@@ -500,10 +533,11 @@ def handle_get_recommendation(
         conn.close()
 
 
-def handle_preview_price_sync(payload: dict[str, object]) -> dict[str, object]:
-    matrix_path_raw = str(payload.get("matrix_json_path") or "").strip()
-    matrix_path = Path(matrix_path_raw) if matrix_path_raw else None
-    matrix = pricing.load_matrix(matrix_json_path=matrix_path)
+def handle_preview_price_sync(
+    payload: dict[str, object],
+    matrix_json_path: Path | None = None,
+) -> dict[str, object]:
+    matrix = pricing.load_matrix(matrix_json_path=matrix_json_path)
     source_url = str(payload.get("source_url") or pricing.GENAI_PRICES_URL).strip()
     raw_payload = payload.get("raw_payload")
     return pricing.fetch_genai_prices_diff(
@@ -513,13 +547,15 @@ def handle_preview_price_sync(payload: dict[str, object]) -> dict[str, object]:
     )
 
 
-def handle_apply_price_sync(payload: dict[str, object]) -> dict[str, object]:
+def handle_apply_price_sync(
+    payload: dict[str, object],
+    matrix_json_path: Path | None = None,
+) -> dict[str, object]:
     updates = payload.get("updates")
     if not isinstance(updates, list):
         raise ValueError("updates must be a list of price update objects")
-    matrix_path_raw = str(payload.get("matrix_json_path") or "").strip()
     target_path = (
-        Path(matrix_path_raw) if matrix_path_raw else pricing._default_matrix_path()
+        matrix_json_path if matrix_json_path is not None else pricing._default_matrix_path()
     )
     return pricing.apply_price_updates(target_path, updates)
 

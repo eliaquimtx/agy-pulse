@@ -121,6 +121,55 @@ class TestBanditRecommendation(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_unpriced_model_excluded_and_bandit_auto_refreshes_on_new_tasks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                matrix = pricing.load_matrix()
+                # 20 unpriced unknown model tasks ($0.00) + 10 active gemini-4-neon-low tasks ($0.08)
+                for i in range(20):
+                    conn.execute(
+                        "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, "
+                        "model_id, tier, task_archetype, context_after_tokens, tool_error_count, user_correction_flag, usd_equivalent) "
+                        "VALUES ('c-u', ?, 'acc-1', '2026-12-03T10:00:00Z', '2026-12-03T10:01:00Z', 60, 'unknown-free-model', 'unknown', 'chat', 40000, 0, 0, 0.0)",
+                        (i,),
+                    )
+                for i in range(20, 30):
+                    conn.execute(
+                        "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, "
+                        "model_id, tier, task_archetype, context_after_tokens, tool_error_count, user_correction_flag, usd_equivalent) "
+                        "VALUES ('c-u', ?, 'acc-1', '2026-12-03T10:00:00Z', '2026-12-03T10:01:00Z', 60, 'gemini-4-neon-low', 'T2', 'chat', 40000, 0, 0, 0.08)",
+                        (i,),
+                    )
+                conn.commit()
+
+                rec1 = bandit.recommend_model(
+                    conn, "chat", 40_000, matrix, min_tasks=25, rng_seed=11
+                )
+                self.assertEqual(rec1["mode"], "bandit")
+                self.assertEqual(rec1["recommended_model_id"], "gemini-4-neon-low")
+
+                # Add 20 newer clean cheaper active tasks WITHOUT calling update_bandit_state manually
+                for i in range(30, 50):
+                    conn.execute(
+                        "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, "
+                        "model_id, tier, task_archetype, context_after_tokens, tool_error_count, user_correction_flag, usd_equivalent) "
+                        "VALUES ('c-u', ?, 'acc-1', '2026-12-05T10:00:00Z', '2026-12-05T10:01:00Z', 60, 'gemini-4-hydrogen-low', 'T3', 'chat', 40000, 0, 0, 0.02)",
+                        (i,),
+                    )
+                conn.commit()
+
+                rec2 = bandit.recommend_model(
+                    conn, "chat", 40_000, matrix, min_tasks=25, rng_seed=11
+                )
+                self.assertEqual(rec2["mode"], "bandit")
+                self.assertEqual(rec2["observed_tasks"], 50)
+                self.assertEqual(rec2["recommended_model_id"], "gemini-4-hydrogen-low")
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

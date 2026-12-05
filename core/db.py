@@ -336,16 +336,25 @@ def run_90d_rollup(conn: sqlite3.Connection, cutoff_iso: str) -> dict[str, int]:
             )
             pruned_steps += max(0, int(cur.rowcount))
 
-        cur_old_steps = conn.execute(
-            "DELETE FROM steps_rollup WHERE ts < ?",
-            (cutoff_iso,),
-        )
-        pruned_steps += max(0, int(cur_old_steps.rowcount))
-
         conn.execute(
             "DELETE FROM tasks WHERE COALESCE(ended_at, started_at) < ?",
             (cutoff_iso,),
         )
+
+        # Prune orphan steps older than cutoff_iso that no longer belong to any remaining task.
+        cur_old_steps = conn.execute(
+            """
+            DELETE FROM steps_rollup
+            WHERE ts < ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM tasks t
+                  WHERE t.conversation_id = steps_rollup.conversation_id
+                    AND t.task_seq = steps_rollup.task_seq
+              )
+            """,
+            (cutoff_iso,),
+        )
+        pruned_steps += max(0, int(cur_old_steps.rowcount))
 
     return {
         "rolled_up_tasks": primary_count,

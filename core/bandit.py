@@ -60,7 +60,9 @@ def _utc_now_iso() -> str:
 
 def _is_model_eligible(model_id: str, matrix: dict[str, object]) -> bool:
     spec = pricing.resolve_model(model_id, matrix)
-    if spec.status == "sunset":
+    if not spec.priced:
+        return False
+    if spec.status != "active":
         return False
     if spec.pareto_dominated:
         return False
@@ -74,7 +76,7 @@ def _active_eligible_models(matrix: dict[str, object]) -> dict[str, pricing.Mode
         return eligible
     for mid in models:
         spec = pricing.resolve_model(str(mid), matrix)
-        if spec.status != "sunset" and not spec.pareto_dominated:
+        if spec.priced and spec.status == "active" and not spec.pareto_dominated:
             eligible[spec.model_id] = spec
     return eligible
 
@@ -253,16 +255,44 @@ def update_bandit_state(
     return len(arms)
 
 
-def _count_primary_tasks(conn: sqlite3.Connection) -> int:
+def _count_primary_tasks_and_latest(conn: sqlite3.Connection) -> tuple[int, str]:
     row = conn.execute(
         """
-        SELECT COUNT(*) AS c
+        SELECT
+            COUNT(*) AS c,
+            COALESCE(MAX(COALESCE(t.ended_at, t.started_at)), '') AS latest_ts
         FROM tasks t
         LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
         WHERE COALESCE(s.is_subagent, 0) = 0
+          AND TRIM(COALESCE(t.model_id, '')) != ''
         """
     ).fetchone()
-    return int(row["c"]) if row is not None else 0
+    if row is None:
+        return 0, ""
+    return int(row["c"]), str(row["latest_ts"] or "")
+
+
+def _bandit_state_needs_refresh(
+    conn: sqlite3.Connection,
+    expected_tasks: int,
+    latest_task_ts: str,
+) -> bool:
+    row = conn.execute(
+        """
+        SELECT
+            COUNT(*) AS arm_count,
+            COALESCE(SUM(sample_count), 0) AS total_samples,
+            COALESCE(MAX(updated_at), '') AS max_updated_at
+        FROM bandit_state
+        """
+    ).fetchone()
+    if row is None or int(row["arm_count"]) == 0:
+        return expected_tasks > 0
+    if int(row["total_samples"]) != expected_tasks:
+        return True
+    if latest_task_ts and str(row["max_updated_at"] or "") < latest_task_ts:
+        return True
+    return False
 
 
 def _load_arms_for_query(
@@ -348,7 +378,7 @@ def recommend_model(
     profile = lambda_profile if lambda_profile in LAMBDA_PROFILES else "balanced"
     lam = LAMBDA_PROFILES[profile]
     default_tier = ARCHETYPE_DEFAULT_TIER.get(archetype, "T2")
-    total_tasks = _count_primary_tasks(conn)
+    total_tasks, latest_task_ts = _count_primary_tasks_and_latest(conn)
 
     if total_tasks < min_tasks:
         prior_tier, prior_model = _prior_model_for_tier(default_tier, matrix)
@@ -369,9 +399,8 @@ def recommend_model(
             "min_tasks": min_tasks,
         }
 
-    # Ensure bandit_state is populated if tasks exist but table hasn't been computed yet.
-    state_count_row = conn.execute("SELECT COUNT(*) AS c FROM bandit_state").fetchone()
-    if state_count_row is None or int(state_count_row["c"]) == 0:
+    # Keep bandit_state synchronized whenever new primary tasks have arrived.
+    if _bandit_state_needs_refresh(conn, total_tasks, latest_task_ts):
         update_bandit_state(conn, matrix)
 
     raw_arms = _load_arms_for_query(conn, archetype, bucket)
@@ -402,17 +431,25 @@ def recommend_model(
         (max(0.0, float(arm.get("ewma_cost_usd") or 0.0)) for arm in eligible_arms),
         default=0.0,
     )
+    tier_priors = _tier_aggregate_priors(conn)
     rng = random.Random(rng_seed)
 
     scored: list[tuple[float, dict[str, object], float]] = []
     observed_counts: dict[str, int] = {}
     for arm in eligible_arms:
         mid = str(arm["model_id"])
+        arm_tier = str(arm.get("tier") or "")
         alpha = max(0.01, float(arm.get("alpha") or 1.0))
         beta = max(0.01, float(arm.get("beta") or 1.0))
         cost = max(0.0, float(arm.get("ewma_cost_usd") or 0.0))
         sample_n = int(arm.get("sample_count") or 0)
         observed_counts[mid] = sample_n
+
+        # Cold-start shrinkage: models with < 10 samples blend with their Tier prior (n0 = 3).
+        if sample_n < _COLD_START_MIN_SAMPLES and arm_tier in tier_priors:
+            tier_mean, _ = tier_priors[arm_tier]
+            alpha = alpha + tier_mean * _COLD_START_PSEUDO_COUNT
+            beta = beta + (1.0 - tier_mean) * _COLD_START_PSEUDO_COUNT
 
         sampled_success = rng.betavariate(alpha, beta)
         norm_cost = (cost / max_cost_ref) if max_cost_ref > 0.0 else 0.0
@@ -438,7 +475,6 @@ def recommend_model(
 
     # Identify a cold-start exploration candidate: active non-dominated model in matrix
     # with < 10 observations for this archetype/bucket, initialized from its Tier prior (n0 = 3).
-    tier_priors = _tier_aggregate_priors(conn)
     eligible_catalog = _active_eligible_models(matrix)
     cold_candidates: list[tuple[float, str]] = []
     for mid, spec in eligible_catalog.items():

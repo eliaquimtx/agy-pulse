@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core import db, pricing
+from core import db, pricing, queries
 
 
 class TestSyncAndRollup(unittest.TestCase):
@@ -180,8 +180,45 @@ class TestSyncAndRollup(unittest.TestCase):
                 ).fetchone()
                 self.assertEqual(rollup_after["task_count"], 2)
                 self.assertAlmostEqual(float(rollup_after["total_usd_equivalent"]), 0.20, places=6)
+
+                # Global KPIs must preserve lifetime totals across raw tasks + monthly_rollups
+                gstate = queries.get_global_state(db_path=db_path, settings_path=Path(tmp) / "s.json")
+                self.assertEqual(gstate["kpis"]["total_tasks"], 3)
+                self.assertAlmostEqual(float(gstate["kpis"]["total_usd_equivalent"]), 0.40, places=6)
             finally:
                 conn.close()
+
+    def test_handle_apply_price_sync_ignores_untrusted_payload_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src_matrix = (
+                Path(__file__).resolve().parent.parent
+                / "skills"
+                / "model-cost-router"
+                / "references"
+                / "model-matrix.json"
+            )
+            allowed_matrix = Path(tmp) / "allowed-matrix.json"
+            victim_file = Path(tmp) / "victim.json"
+            shutil.copyfile(src_matrix, allowed_matrix)
+            victim_file.write_text('{"untouched": true}', encoding="utf-8")
+
+            queries.handle_apply_price_sync(
+                {
+                    "matrix_json_path": str(victim_file),
+                    "updates": [
+                        {
+                            "model_id": "gemini-4-neon-low",
+                            "input_per_1m": 2.5,
+                            "cached_per_1m": 0.12,
+                            "output_per_1m": 12.0,
+                        }
+                    ],
+                },
+                matrix_json_path=allowed_matrix,
+            )
+            self.assertEqual(victim_file.read_text(encoding="utf-8"), '{"untouched": true}')
+            updated = json.loads(allowed_matrix.read_text(encoding="utf-8"))
+            self.assertEqual(updated["models"]["gemini-4-neon-low"]["input_per_1m"], 2.5)
 
 
 if __name__ == "__main__":

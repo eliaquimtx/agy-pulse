@@ -1,0 +1,126 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from core import bandit, db, pricing
+
+
+class TestBanditRecommendation(unittest.TestCase):
+    def test_falls_back_to_matrix_prior_under_25_tasks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                matrix = pricing.load_matrix()
+                rec = bandit.recommend_model(conn, "debug", 40_000, matrix, min_tasks=25)
+                self.assertEqual(rec["mode"], "prior")
+                self.assertEqual(rec["recommended_tier"], "T2")
+            finally:
+                conn.close()
+
+    def test_bandit_prefers_high_success_cheaper_model_and_inherits_tier_cold_start(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                matrix = pricing.load_matrix()
+                # Insert 20 clean Neon Low ($0.08) + 10 clean Neon High ($0.32) debug tasks
+                for i in range(20):
+                    conn.execute(
+                        "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, "
+                        "model_id, tier, task_archetype, context_after_tokens, tool_error_count, user_correction_flag, usd_equivalent) "
+                        "VALUES ('c', ?, 'acc-1', '2026-12-03T10:00:00Z', '2026-12-03T10:02:00Z', 120, 'gemini-4-neon-low', 'T2', 'debug', 50000, 0, 0, 0.08)",
+                        (i,),
+                    )
+                for i in range(20, 30):
+                    conn.execute(
+                        "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, "
+                        "model_id, tier, task_archetype, context_after_tokens, tool_error_count, user_correction_flag, usd_equivalent) "
+                        "VALUES ('c', ?, 'acc-1', '2026-12-03T10:00:00Z', '2026-12-03T10:02:00Z', 120, 'gemini-4-neon-high', 'T1', 'debug', 50000, 0, 0, 0.32)",
+                        (i,),
+                    )
+                conn.commit()
+                updated = bandit.update_bandit_state(conn, matrix)
+                self.assertGreaterEqual(updated, 2)
+
+                rec = bandit.recommend_model(
+                    conn,
+                    "debug",
+                    50_000,
+                    matrix,
+                    lambda_profile="balanced",
+                    min_tasks=25,
+                    rng_seed=42,
+                )
+                self.assertEqual(rec["mode"], "bandit")
+                self.assertEqual(rec["recommended_model_id"], "gemini-4-neon-low")
+                self.assertGreater(float(rec["estimated_savings_pct"]), 50.0)
+                # Active T2 sibling (e.g. gemini-4-neon-medium) has < 10 tasks -> cold_start_candidate
+                self.assertIsNotNone(rec["cold_start_candidate"])
+            finally:
+                conn.close()
+
+    def test_excludes_subagent_sessions_and_never_recommends_sunset_or_dominated(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                matrix = pricing.load_matrix()
+                # Mark subagent session
+                conn.execute(
+                    "INSERT INTO sessions(conversation_id, is_subagent, account_id, last_active_at) "
+                    "VALUES ('sub-1', 1, 'acc-1', '2026-12-03T10:00:00Z')"
+                )
+                # Insert 30 subagent tasks (must be ignored -> stays in prior mode)
+                for i in range(30):
+                    conn.execute(
+                        "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, "
+                        "model_id, tier, task_archetype, context_after_tokens, tool_error_count, user_correction_flag, usd_equivalent) "
+                        "VALUES ('sub-1', ?, 'acc-1', '2026-12-03T10:00:00Z', '2026-12-03T10:01:00Z', 60, 'gemini-4-argon-low', 'T2', 'debug', 40000, 0, 0, 0.01)",
+                        (i,),
+                    )
+                conn.commit()
+                self.assertEqual(bandit.update_bandit_state(conn, matrix), 0)
+                rec_sub = bandit.recommend_model(conn, "debug", 40_000, matrix, min_tasks=25)
+                self.assertEqual(rec_sub["mode"], "prior")
+
+                # Insert 25 primary tasks with sunset/dominated models + 5 with active model
+                conn.execute(
+                    "INSERT INTO sessions(conversation_id, is_subagent, account_id, last_active_at) "
+                    "VALUES ('main-1', 0, 'acc-1', '2026-12-03T11:00:00Z')"
+                )
+                for i in range(25):
+                    conn.execute(
+                        "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, "
+                        "model_id, tier, task_archetype, context_after_tokens, tool_error_count, user_correction_flag, usd_equivalent) "
+                        "VALUES ('main-1', ?, 'acc-1', '2026-12-03T11:00:00Z', '2026-12-03T11:01:00Z', 60, 'gemini-4-argon-low', 'T2', 'debug', 40000, 0, 0, 0.01)",
+                        (i,),
+                    )
+                for i in range(25, 30):
+                    conn.execute(
+                        "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, "
+                        "model_id, tier, task_archetype, context_after_tokens, tool_error_count, user_correction_flag, usd_equivalent) "
+                        "VALUES ('main-1', ?, 'acc-1', '2026-12-03T11:00:00Z', '2026-12-03T11:01:00Z', 60, 'gemini-4-neon-low', 'T2', 'debug', 40000, 0, 0, 0.08)",
+                        (i,),
+                    )
+                conn.commit()
+                bandit.update_bandit_state(conn, matrix)
+                rec = bandit.recommend_model(
+                    conn, "debug", 40_000, matrix, min_tasks=25, rng_seed=7
+                )
+                self.assertEqual(rec["mode"], "bandit")
+                self.assertEqual(rec["recommended_model_id"], "gemini-4-neon-low")
+                self.assertNotEqual(rec["recommended_model_id"], "gemini-4-argon-low")
+            finally:
+                conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

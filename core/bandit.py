@@ -1,0 +1,484 @@
+from __future__ import annotations
+
+import random
+import sqlite3
+from datetime import datetime, timezone
+
+from core import pricing
+
+LAMBDA_PROFILES: dict[str, float] = {
+    "economic": 0.60,
+    "balanced": 0.35,
+    "max_quality": 0.15,
+}
+
+ARCHETYPE_DEFAULT_TIER: dict[str, str] = {
+    "plan": "T1",
+    "review": "T1",
+    "debug": "T2",
+    "code_edit": "T2",
+    "refactor": "T2",
+    "ops": "T3",
+    "research": "T4",
+    "chat": "T3",
+}
+
+_HALF_LIFE_DAYS = 21.0
+_COLD_START_MIN_SAMPLES = 10
+_COLD_START_PSEUDO_COUNT = 3.0
+
+
+def context_bucket_for_tokens(context_tokens: int) -> str:
+    tokens = max(0, int(context_tokens))
+    if tokens < 60_000:
+        return "small"
+    if tokens < 150_000:
+        return "medium"
+    return "large"
+
+
+def _parse_iso_utc(raw: object) -> datetime | None:
+    if not raw:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _is_model_eligible(model_id: str, matrix: dict[str, object]) -> bool:
+    spec = pricing.resolve_model(model_id, matrix)
+    if spec.status == "sunset":
+        return False
+    if spec.pareto_dominated:
+        return False
+    return True
+
+
+def _active_eligible_models(matrix: dict[str, object]) -> dict[str, pricing.ModelSpec]:
+    models = matrix.get("models")
+    eligible: dict[str, pricing.ModelSpec] = {}
+    if not isinstance(models, dict):
+        return eligible
+    for mid in models:
+        spec = pricing.resolve_model(str(mid), matrix)
+        if spec.status != "sunset" and not spec.pareto_dominated:
+            eligible[spec.model_id] = spec
+    return eligible
+
+
+def _prior_model_for_tier(tier: str, matrix: dict[str, object]) -> tuple[str, str]:
+    resolved_tier = tier if tier in ("T1", "T2", "T3", "T4") else "T2"
+    tiers_cfg = matrix.get("tiers")
+    if isinstance(tiers_cfg, dict):
+        tier_info = tiers_cfg.get(resolved_tier)
+        if isinstance(tier_info, dict):
+            primary = str(tier_info.get("primary") or "").strip().lower()
+            if primary and _is_model_eligible(primary, matrix):
+                return resolved_tier, primary
+            escalation = tier_info.get("escalation")
+            if isinstance(escalation, list):
+                for cand in escalation:
+                    cid = str(cand).strip().lower()
+                    if cid and _is_model_eligible(cid, matrix):
+                        return resolved_tier, cid
+
+    eligible = _active_eligible_models(matrix)
+    for spec in eligible.values():
+        if spec.tier == resolved_tier:
+            return resolved_tier, spec.model_id
+    if eligible:
+        first_spec = next(iter(eligible.values()))
+        return first_spec.tier, first_spec.model_id
+    return resolved_tier, "gemini-4-neon-low"
+
+
+def compute_task_reward(
+    task: dict[str, object],
+    max_cost_ref: float,
+    lam: float,
+) -> tuple[float, float]:
+    """Compute (estimated_success_0_1, pareto_reward) for a single task observation."""
+    tool_errors = max(0, int(task.get("tool_error_count") or 0))
+    user_corrected = bool(int(task.get("user_correction_flag") or 0))
+
+    success = 1.0
+    if user_corrected:
+        success -= 0.45
+    if tool_errors > 0:
+        success -= min(0.45, 0.15 * tool_errors)
+    success = max(0.0, min(1.0, success))
+
+    cost = max(
+        0.0,
+        float(task.get("usd_equivalent") or 0.0)
+        + float(task.get("subagent_usd_equivalent") or 0.0),
+    )
+    norm_cost = min(1.0, cost / max_cost_ref) if max_cost_ref > 0.0 else 0.0
+    pareto_reward = max(0.0, min(1.0, success - float(lam) * norm_cost))
+    return round(success, 6), round(pareto_reward, 6)
+
+
+def update_bandit_state(
+    conn: sqlite3.Connection,
+    matrix: dict[str, object],
+    gamma: float = 0.95,
+) -> int:
+    """Recompute discounted EWMA Beta posteriors in bandit_state (excluding subagent sessions)."""
+    rows = conn.execute(
+        """
+        SELECT
+            t.task_archetype,
+            t.context_after_tokens,
+            t.model_id,
+            t.tier,
+            t.tool_error_count,
+            t.user_correction_flag,
+            t.usd_equivalent,
+            t.subagent_usd_equivalent,
+            t.duration_sec,
+            t.started_at,
+            t.ended_at
+        FROM tasks t
+        LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+        WHERE COALESCE(s.is_subagent, 0) = 0
+        ORDER BY COALESCE(t.ended_at, t.started_at) ASC, t.id ASC
+        """
+    ).fetchall()
+
+    if not rows:
+        conn.execute("DELETE FROM bandit_state")
+        conn.commit()
+        return 0
+
+    parsed_rows: list[tuple[dict[str, object], datetime | None]] = []
+    latest_ts: datetime | None = None
+    for row in rows:
+        item = dict(row)
+        ts = _parse_iso_utc(item.get("ended_at") or item.get("started_at"))
+        if ts is not None and (latest_ts is None or ts > latest_ts):
+            latest_ts = ts
+        parsed_rows.append((item, ts))
+
+    # Group observations chronologically per (task_archetype, context_bucket, tier, model_id).
+    arms: dict[tuple[str, str, str, str], dict[str, float | int]] = {}
+    for item, ts in parsed_rows:
+        model_id = str(item.get("model_id") or "").strip().lower()
+        if not model_id:
+            continue
+        archetype = str(item.get("task_archetype") or "chat").strip().lower() or "chat"
+        bucket = context_bucket_for_tokens(int(item.get("context_after_tokens") or 0))
+        spec = pricing.resolve_model(model_id, matrix)
+        tier = str(item.get("tier") or "").strip().upper()
+        if tier not in ("T1", "T2", "T3", "T4"):
+            tier = spec.tier if spec.tier in ("T1", "T2", "T3", "T4") else "unknown"
+
+        success, _ = compute_task_reward(item, max_cost_ref=1.0, lam=0.0)
+        cost = max(
+            0.0,
+            float(item.get("usd_equivalent") or 0.0)
+            + float(item.get("subagent_usd_equivalent") or 0.0),
+        )
+        duration = max(0.0, float(item.get("duration_sec") or 0.0))
+
+        age_days = 0.0
+        if latest_ts is not None and ts is not None:
+            age_days = max(0.0, (latest_ts - ts).total_seconds() / 86400.0)
+        time_weight = 0.5 ** (age_days / _HALF_LIFE_DAYS)
+
+        key = (archetype, bucket, tier, model_id)
+        state = arms.get(key)
+        if state is None:
+            arms[key] = {
+                "alpha": 1.0 + success * time_weight,
+                "beta": 1.0 + (1.0 - success) * time_weight,
+                "ewma_cost_usd": cost,
+                "ewma_duration_sec": duration,
+                "sample_count": 1,
+            }
+        else:
+            state["alpha"] = (
+                1.0 + (float(state["alpha"]) - 1.0) * gamma + success * time_weight
+            )
+            state["beta"] = (
+                1.0 + (float(state["beta"]) - 1.0) * gamma + (1.0 - success) * time_weight
+            )
+            state["ewma_cost_usd"] = (
+                gamma * float(state["ewma_cost_usd"]) + (1.0 - gamma) * cost
+            )
+            state["ewma_duration_sec"] = (
+                gamma * float(state["ewma_duration_sec"]) + (1.0 - gamma) * duration
+            )
+            state["sample_count"] = int(state["sample_count"]) + 1
+
+    now_iso = _utc_now_iso()
+    conn.execute("DELETE FROM bandit_state")
+    conn.executemany(
+        """
+        INSERT INTO bandit_state(
+            task_archetype, context_bucket, tier, model_id,
+            alpha, beta, ewma_cost_usd, ewma_duration_sec, sample_count, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                arch,
+                bucket,
+                tier,
+                mid,
+                round(float(st["alpha"]), 6),
+                round(float(st["beta"]), 6),
+                round(float(st["ewma_cost_usd"]), 6),
+                round(float(st["ewma_duration_sec"]), 3),
+                int(st["sample_count"]),
+                now_iso,
+            )
+            for (arch, bucket, tier, mid), st in arms.items()
+        ],
+    )
+    conn.commit()
+    return len(arms)
+
+
+def _count_primary_tasks(conn: sqlite3.Connection) -> int:
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS c
+        FROM tasks t
+        LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+        WHERE COALESCE(s.is_subagent, 0) = 0
+        """
+    ).fetchone()
+    return int(row["c"]) if row is not None else 0
+
+
+def _load_arms_for_query(
+    conn: sqlite3.Connection,
+    archetype: str,
+    bucket: str,
+) -> list[dict[str, object]]:
+    rows = conn.execute(
+        """
+        SELECT task_archetype, context_bucket, tier, model_id,
+               alpha, beta, ewma_cost_usd, ewma_duration_sec, sample_count
+        FROM bandit_state
+        WHERE task_archetype = ? AND context_bucket = ?
+        """,
+        (archetype, bucket),
+    ).fetchall()
+    if rows:
+        return [dict(r) for r in rows]
+
+    # Fallback: aggregate across context buckets for the same archetype
+    agg_rows = conn.execute(
+        """
+        SELECT
+            task_archetype,
+            'all' AS context_bucket,
+            tier,
+            model_id,
+            1.0 + SUM(alpha - 1.0) AS alpha,
+            1.0 + SUM(beta - 1.0) AS beta,
+            SUM(ewma_cost_usd * sample_count) / NULLIF(SUM(sample_count), 0) AS ewma_cost_usd,
+            SUM(ewma_duration_sec * sample_count) / NULLIF(SUM(sample_count), 0) AS ewma_duration_sec,
+            SUM(sample_count) AS sample_count
+        FROM bandit_state
+        WHERE task_archetype = ?
+        GROUP BY task_archetype, tier, model_id
+        """,
+        (archetype,),
+    ).fetchall()
+    return [dict(r) for r in agg_rows]
+
+
+def _tier_aggregate_priors(
+    conn: sqlite3.Connection,
+) -> dict[str, tuple[float, float]]:
+    """Return {tier: (mean_success, mean_cost_usd)} across observed bandit_state rows."""
+    rows = conn.execute(
+        """
+        SELECT
+            tier,
+            SUM(alpha - 1.0) AS s_pos,
+            SUM(beta - 1.0) AS s_neg,
+            SUM(ewma_cost_usd * sample_count) / NULLIF(SUM(sample_count), 0) AS avg_cost,
+            SUM(sample_count) AS total_n
+        FROM bandit_state
+        GROUP BY tier
+        """
+    ).fetchall()
+    result: dict[str, tuple[float, float]] = {}
+    for r in rows:
+        tier = str(r["tier"] or "")
+        s_pos = max(0.0, float(r["s_pos"] or 0.0))
+        s_neg = max(0.0, float(r["s_neg"] or 0.0))
+        denom = s_pos + s_neg
+        mean_success = (s_pos / denom) if denom > 0.0 else 0.75
+        avg_cost = max(0.0, float(r["avg_cost"] or 0.0))
+        if tier and int(r["total_n"] or 0) > 0:
+            result[tier] = (mean_success, avg_cost)
+    return result
+
+
+def recommend_model(
+    conn: sqlite3.Connection,
+    task_archetype: str,
+    context_tokens: int,
+    matrix: dict[str, object],
+    lambda_profile: str = "balanced",
+    min_tasks: int = 25,
+    rng_seed: int | None = None,
+) -> dict[str, object]:
+    """Recommend an active non-dominated model using Discounted Thompson Sampling."""
+    archetype = (task_archetype or "code_edit").strip().lower() or "code_edit"
+    bucket = context_bucket_for_tokens(context_tokens)
+    profile = lambda_profile if lambda_profile in LAMBDA_PROFILES else "balanced"
+    lam = LAMBDA_PROFILES[profile]
+    default_tier = ARCHETYPE_DEFAULT_TIER.get(archetype, "T2")
+    total_tasks = _count_primary_tasks(conn)
+
+    if total_tasks < min_tasks:
+        prior_tier, prior_model = _prior_model_for_tier(default_tier, matrix)
+        return {
+            "mode": "prior",
+            "task_archetype": archetype,
+            "context_bucket": bucket,
+            "lambda_profile": profile,
+            "recommended_tier": prior_tier,
+            "recommended_model_id": prior_model,
+            "confidence": 0.0,
+            "evidence_summary": (
+                f"Prior from model-matrix ({total_tasks}/{min_tasks} primary tasks collected)."
+            ),
+            "estimated_savings_pct": 0.0,
+            "cold_start_candidate": None,
+            "observed_tasks": total_tasks,
+            "min_tasks": min_tasks,
+        }
+
+    # Ensure bandit_state is populated if tasks exist but table hasn't been computed yet.
+    state_count_row = conn.execute("SELECT COUNT(*) AS c FROM bandit_state").fetchone()
+    if state_count_row is None or int(state_count_row["c"]) == 0:
+        update_bandit_state(conn, matrix)
+
+    raw_arms = _load_arms_for_query(conn, archetype, bucket)
+    eligible_arms = [
+        arm for arm in raw_arms if _is_model_eligible(str(arm["model_id"]), matrix)
+    ]
+
+    if not eligible_arms:
+        prior_tier, prior_model = _prior_model_for_tier(default_tier, matrix)
+        return {
+            "mode": "prior",
+            "task_archetype": archetype,
+            "context_bucket": bucket,
+            "lambda_profile": profile,
+            "recommended_tier": prior_tier,
+            "recommended_model_id": prior_model,
+            "confidence": 0.0,
+            "evidence_summary": (
+                f"No active eligible observations for {archetype}/{bucket}; using model-matrix prior."
+            ),
+            "estimated_savings_pct": 0.0,
+            "cold_start_candidate": None,
+            "observed_tasks": total_tasks,
+            "min_tasks": min_tasks,
+        }
+
+    max_cost_ref = max(
+        (max(0.0, float(arm.get("ewma_cost_usd") or 0.0)) for arm in eligible_arms),
+        default=0.0,
+    )
+    rng = random.Random(rng_seed)
+
+    scored: list[tuple[float, dict[str, object], float]] = []
+    observed_counts: dict[str, int] = {}
+    for arm in eligible_arms:
+        mid = str(arm["model_id"])
+        alpha = max(0.01, float(arm.get("alpha") or 1.0))
+        beta = max(0.01, float(arm.get("beta") or 1.0))
+        cost = max(0.0, float(arm.get("ewma_cost_usd") or 0.0))
+        sample_n = int(arm.get("sample_count") or 0)
+        observed_counts[mid] = sample_n
+
+        sampled_success = rng.betavariate(alpha, beta)
+        norm_cost = (cost / max_cost_ref) if max_cost_ref > 0.0 else 0.0
+        pareto_score = sampled_success - lam * norm_cost
+        mean_success = alpha / (alpha + beta)
+        scored.append((pareto_score, arm, mean_success))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    _, best_arm, best_mean_success = scored[0]
+    best_model = str(best_arm["model_id"])
+    best_tier = str(best_arm["tier"])
+    best_cost = max(0.0, float(best_arm.get("ewma_cost_usd") or 0.0))
+    best_n = int(best_arm.get("sample_count") or 0)
+
+    if max_cost_ref > 0.0:
+        estimated_savings_pct = round(
+            max(0.0, (max_cost_ref - best_cost) / max_cost_ref * 100.0), 1
+        )
+    else:
+        estimated_savings_pct = 0.0
+
+    confidence = round(min(0.99, best_n / (best_n + 5.0)), 3)
+
+    # Identify a cold-start exploration candidate: active non-dominated model in matrix
+    # with < 10 observations for this archetype/bucket, initialized from its Tier prior (n0 = 3).
+    tier_priors = _tier_aggregate_priors(conn)
+    eligible_catalog = _active_eligible_models(matrix)
+    cold_candidates: list[tuple[float, str]] = []
+    for mid, spec in eligible_catalog.items():
+        if mid == best_model:
+            continue
+        if observed_counts.get(mid, 0) >= _COLD_START_MIN_SAMPLES:
+            continue
+        if spec.tier not in tier_priors and spec.tier != best_tier:
+            continue
+        tier_mean, tier_cost = tier_priors.get(spec.tier, (best_mean_success, best_cost))
+        alpha_cs = 1.0 + tier_mean * _COLD_START_PSEUDO_COUNT
+        beta_cs = 1.0 + (1.0 - tier_mean) * _COLD_START_PSEUDO_COUNT
+        cs_sample = rng.betavariate(alpha_cs, beta_cs)
+        norm_cs_cost = (tier_cost / max_cost_ref) if max_cost_ref > 0.0 else 0.0
+        # Prefer candidates in the winning tier or cheaper tiers
+        tier_bonus = 0.05 if spec.tier == best_tier else 0.0
+        cs_score = cs_sample - lam * norm_cs_cost + tier_bonus
+        cold_candidates.append((cs_score, mid))
+
+    cold_candidates.sort(key=lambda item: item[0], reverse=True)
+    cold_start_candidate = cold_candidates[0][1] if cold_candidates else None
+
+    evidence_summary = (
+        f"Bandit ({profile}, λ={lam:.2f}) picked {best_model} ({best_tier}) "
+        f"for {archetype}/{bucket}: {best_n} tasks, "
+        f"{best_mean_success * 100:.0f}% est. success, "
+        f"EWMA ${best_cost:.3f}/task ({estimated_savings_pct:.1f}% est. savings vs max observed)."
+    )
+
+    return {
+        "mode": "bandit",
+        "task_archetype": archetype,
+        "context_bucket": bucket,
+        "lambda_profile": profile,
+        "recommended_tier": best_tier,
+        "recommended_model_id": best_model,
+        "confidence": confidence,
+        "evidence_summary": evidence_summary,
+        "estimated_savings_pct": estimated_savings_pct,
+        "cold_start_candidate": cold_start_candidate,
+        "observed_tasks": total_tasks,
+        "min_tasks": min_tasks,
+    }

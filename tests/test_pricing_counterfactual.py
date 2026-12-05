@@ -1,6 +1,7 @@
+import tempfile
 import unittest
 from pathlib import Path
-from core import counterfactual, pricing
+from core import counterfactual, db, pricing
 
 
 class TestPricingAndCounterfactual(unittest.TestCase):
@@ -47,6 +48,68 @@ class TestPricingAndCounterfactual(unittest.TestCase):
         health = pricing.check_matrix_health(matrix, today_iso="2027-01-15")
         self.assertTrue(health["ttl_expired"])
         self.assertGreater(health["days_old"], 30)
+
+    def test_claude_and_other_google_models_resolve_tiers_and_aliases(self) -> None:
+        matrix = pricing.load_matrix()
+        cases = [
+            ("claude-sonnet-5-5-medium", "T2", "claude_gpt", True),
+            ("claude-sonnet-5-5-high", "T1", "claude_gpt", True),
+            ("claude-opus-5-5-high", "T1", "claude_gpt", True),
+            ("claude-haiku-4-5-medium", "T3", "claude_gpt", True),
+            ("gemini-3.5-flash-lite", "T4", "gemini", True),
+            ("gemini-3-5-flash-lite", "T4", "gemini", True),
+            ("gemini-3.5-flash", "T3", "gemini", True),
+            ("gemini-3.5-pro", "T2", "gemini", True),
+            ("gemini-3.5-pro-high", "T1", "gemini", True),
+            ("gemini-2.5-flash-lite", "T4", "gemini", True),
+            ("gemini-2.5-pro", "T2", "gemini", True),
+            ("gemini-4-hydrogen-tiered-high", "T3", "gemini", True),
+        ]
+        for mid, exp_tier, exp_pool, exp_priced in cases:
+            spec = pricing.resolve_model(mid, matrix)
+            self.assertEqual(spec.tier, exp_tier, f"tier mismatch for {mid}")
+            self.assertEqual(spec.pool, exp_pool, f"pool mismatch for {mid}")
+            self.assertEqual(spec.priced, exp_priced, f"priced mismatch for {mid}")
+            self.assertGreater(
+                pricing.compute_cost_usd(spec, 100_000, 0, 10_000),
+                0.0,
+                f"cost must be > 0 for {mid}",
+            )
+
+    def test_backfill_task_pricing_recalculates_unknown_tasks(self) -> None:
+        matrix = pricing.load_matrix()
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                conn.execute(
+                    "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, "
+                    "model_id, tier, input_tokens, cache_read_tokens, output_tokens, usd_equivalent) "
+                    "VALUES ('c1', 1, 'acc-1', '2026-12-04T10:00:00Z', '2026-12-04T10:01:00Z', "
+                    "'claude-sonnet-5-5-medium', 'unknown', 100000, 200000, 10000, 0.0)"
+                )
+                conn.execute(
+                    "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, "
+                    "model_id, tier, input_tokens, cache_read_tokens, output_tokens, usd_equivalent) "
+                    "VALUES ('c1', 2, 'acc-1', '2026-12-04T10:02:00Z', '2026-12-04T10:03:00Z', "
+                    "'gemini-3.5-flash-lite', 'unknown', 100000, 0, 10000, 0.0)"
+                )
+                conn.commit()
+                res = db.backfill_task_pricing(conn, matrix)
+                self.assertEqual(res["updated"], 2)
+                rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT model_id, tier, usd_equivalent FROM tasks ORDER BY task_seq"
+                    )
+                ]
+                self.assertEqual(rows[0]["tier"], "T2")
+                self.assertGreater(float(rows[0]["usd_equivalent"]), 0.0)
+                self.assertEqual(rows[1]["tier"], "T4")
+                self.assertGreater(float(rows[1]["usd_equivalent"]), 0.0)
+            finally:
+                conn.close()
 
 
 if __name__ == "__main__":

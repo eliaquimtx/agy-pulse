@@ -62,7 +62,7 @@ def _is_model_eligible(model_id: str, matrix: dict[str, object]) -> bool:
     spec = pricing.resolve_model(model_id, matrix)
     if not spec.priced:
         return False
-    if spec.status != "active":
+    if spec.status not in ("active", "restricted"):
         return False
     if spec.pareto_dominated:
         return False

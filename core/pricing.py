@@ -18,6 +18,8 @@ GENAI_PRICES_URL = (
 _SUPPORTED_PROVIDER_PREFIXES = ("gemini", "claude", "gpt", "o1", "o3", "o4")
 
 _EFFORT_SUFFIX_RE = re.compile(r"-(low|medium|high|xhigh)$", re.IGNORECASE)
+_VERSION_HYPHEN_RE = re.compile(r"(?<=\d)-(?=\d)")
+_NOISE_SEGMENT_RE = re.compile(r"-(?:tiered|thinking|preview)(?=-|$)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -91,27 +93,73 @@ def _infer_pool(model_id: str) -> str:
     return "gemini"
 
 
+def _candidate_model_keys(normalized: str) -> list[str]:
+    """Generate canonical lookup candidates for raw Antigravity model IDs.
+
+    Handles version hyphen/dot variants (claude-sonnet-5-5-medium -> claude-sonnet-5.5-medium)
+    and routing markers like -tiered- (gemini-4-hydrogen-tiered-high -> gemini-4-hydrogen-high).
+    """
+    seen: list[str] = []
+
+    def _add(val: str) -> None:
+        cleaned = re.sub(r"-{2,}", "-", val.strip("-"))
+        if cleaned and cleaned not in seen:
+            seen.append(cleaned)
+
+    _add(normalized)
+    dotted = _VERSION_HYPHEN_RE.sub(".", normalized)
+    _add(dotted)
+    stripped = _NOISE_SEGMENT_RE.sub("", normalized)
+    _add(stripped)
+    _add(_VERSION_HYPHEN_RE.sub(".", stripped))
+    return seen
+
+
+def _spec_from_entry(
+    model_id: str,
+    entry: dict[str, object],
+    effort_override: str | None = None,
+) -> ModelSpec:
+    effort = effort_override or str(entry.get("effort", "unknown"))
+    return ModelSpec(
+        model_id=model_id,
+        display_name=str(entry.get("display_name", model_id)),
+        model_family=str(entry.get("model_family", model_id)),
+        effort=effort,
+        tier=str(entry.get("tier", "unknown")),
+        pool=str(entry.get("pool", _infer_pool(model_id))),
+        input_per_1m=float(entry.get("input_per_1m", 0.0)),
+        cached_per_1m=float(entry.get("cached_per_1m", 0.0)),
+        output_per_1m=float(entry.get("output_per_1m", 0.0)),
+        context_window=int(entry.get("context_window", 1_000_000)),
+        status=str(entry.get("status", "active")),
+        pareto_dominated=bool(entry.get("pareto_dominated", False)),
+        priced=True,
+    )
+
+
 def resolve_model(raw_model_id: str, matrix: dict[str, object]) -> ModelSpec:
     normalized = (raw_model_id or "").strip().lower()
     models = matrix.get("models")
-    if isinstance(models, dict) and normalized in models:
-        entry = models[normalized]
-        if isinstance(entry, dict):
-            return ModelSpec(
-                model_id=normalized,
-                display_name=str(entry.get("display_name", normalized)),
-                model_family=str(entry.get("model_family", normalized)),
-                effort=str(entry.get("effort", "unknown")),
-                tier=str(entry.get("tier", "unknown")),
-                pool=str(entry.get("pool", _infer_pool(normalized))),
-                input_per_1m=float(entry.get("input_per_1m", 0.0)),
-                cached_per_1m=float(entry.get("cached_per_1m", 0.0)),
-                output_per_1m=float(entry.get("output_per_1m", 0.0)),
-                context_window=int(entry.get("context_window", 1_000_000)),
-                status=str(entry.get("status", "active")),
-                pareto_dominated=bool(entry.get("pareto_dominated", False)),
-                priced=True,
-            )
+    if isinstance(models, dict) and normalized:
+        candidates = _candidate_model_keys(normalized)
+        for cand in candidates:
+            entry = models.get(cand)
+            if isinstance(entry, dict):
+                return _spec_from_entry(normalized, entry)
+
+        # Fallback: match by canonical model_family (e.g. claude-haiku-4-5-medium -> claude-haiku-4.5)
+        for cand in candidates:
+            match = _EFFORT_SUFFIX_RE.search(cand)
+            effort = match.group(1).lower() if match else None
+            fam_cand = _EFFORT_SUFFIX_RE.sub("", cand) if match else cand
+            if fam_cand in models and isinstance(models[fam_cand], dict):
+                return _spec_from_entry(normalized, models[fam_cand], effort_override=effort)
+            for entry in models.values():
+                if not isinstance(entry, dict):
+                    continue
+                if str(entry.get("model_family") or "").strip().lower() == fam_cand:
+                    return _spec_from_entry(normalized, entry, effort_override=effort)
 
     match = _EFFORT_SUFFIX_RE.search(normalized)
     effort = match.group(1).lower() if match else "unknown"

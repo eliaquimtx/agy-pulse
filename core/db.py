@@ -362,3 +362,56 @@ def run_90d_rollup(conn: sqlite3.Connection, cutoff_iso: str) -> dict[str, int]:
         "pruned_subagent_tasks": subagent_count,
         "rollup_groups_updated": len(agg_rows),
     }
+
+
+def backfill_task_pricing(
+    conn: sqlite3.Connection,
+    matrix: dict[str, object],
+    baseline_model_id: str = "gemini-4-neon-high",
+) -> dict[str, int]:
+    """Recalculate tier, model_family, effort, usd_equivalent, and savings for unpriced/unknown tasks."""
+    from core import counterfactual, pricing
+
+    rows = conn.execute(
+        """
+        SELECT id, model_id, tier, input_tokens, cache_read_tokens, output_tokens, usd_equivalent, baseline_model_id
+        FROM tasks
+        WHERE tier = 'unknown'
+           OR (usd_equivalent = 0.0 AND (input_tokens + cache_read_tokens + output_tokens) > 0)
+        """
+    ).fetchall()
+
+    updated = 0
+    with conn:
+        for r in rows:
+            spec = pricing.resolve_model(str(r["model_id"] or ""), matrix)
+            if not spec.priced:
+                continue
+            inp = int(r["input_tokens"] or 0)
+            cached = int(r["cache_read_tokens"] or 0)
+            out = int(r["output_tokens"] or 0)
+            usd = pricing.compute_cost_usd(spec, inp, cached, out)
+            base_id = str(r["baseline_model_id"] or "").strip() or baseline_model_id
+            cf = counterfactual.compute_savings(usd, inp, cached, out, base_id, matrix)
+            conn.execute(
+                """
+                UPDATE tasks
+                SET model_family = ?,
+                    effort = ?,
+                    tier = ?,
+                    usd_equivalent = ?,
+                    savings_usd_vs_baseline = ?
+                WHERE id = ?
+                """,
+                (
+                    spec.model_family,
+                    spec.effort,
+                    spec.tier,
+                    round(usd, 6),
+                    round(float(cf["savings_usd"]), 6),
+                    int(r["id"]),
+                ),
+            )
+            updated += 1
+
+    return {"scanned": len(rows), "updated": updated}

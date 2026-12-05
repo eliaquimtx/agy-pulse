@@ -38,10 +38,18 @@ Estes pares gastam mais (ou igual) entregando **menos inteligência** que outro 
 - **`Carbon Low`** (54 pts, \$2,94, 29,9 min) → substituído por **`Neon Medium`** (55 pts, \$1,90, 8,3 min).
 - **`Carbon Medium`** (58 pts, \$6,59, 28,1 min) → substituído por **`Neon High`** (60 pts, \$3,74).
 
-## Pool Restrito de Parceiros & Depreciação (Sunset)
+## Pool Restrito de Parceiros, Outros Modelos Google & Depreciação (Sunset)
 
-- **Claude Opus / Sonnet 5.5 (Anthropic):** operam em **pool semanal separado e muito restrito** no Antigravity (poucos prompts pesados drenam a cota). **Não incluir na rota padrão** — usar apenas sob pedido explícito do usuário em sessão limpa.
-- **Sunset oficial no Antigravity em 30/11/2026 (não usar em novos planos):**
+- **Claude (Anthropic — pool `claude_gpt`, catalogados em Tiers para telemetria/custo):**
+  - **`T1`:** `Claude Opus 5.5` (Low/Med/High/Xhigh — \$15/\$1,50/\$75 por 1M) e `Claude Sonnet 5.5` (High/Xhigh — \$3/\$0,30/\$15 por 1M).
+  - **`T2`:** `Claude Sonnet 5.5` (Low/Medium — \$3/\$0,30/\$15 por 1M).
+  - **`T3`:** `Claude Haiku 4.5` (\$1/\$0,10/\$5 por 1M).
+  - *Nota de cota:* operam em **pool semanal separado e mais restrito** no Antigravity; continuam contabilizados em custo/tier/Bandit quando usados, mas a rota padrão continua priorizando o pool Google Gemini.
+- **Outros modelos Google (catalogados em Tiers para telemetria/custo):**
+  - **`T4`:** `Gemini 3.5 Flash-Lite` / `Gemini 2.5 Flash-Lite` (\$0,10/\$0,01/\$0,40 por 1M).
+  - **`T3`:** `Gemini 3.5 Flash` / `Gemini 2.5 Flash` (\$0,30/\$0,03/\$2,50 por 1M) e `Gemini 3 Flash` (\$0,50/\$0,05/\$3,00).
+  - **`T2` / `T1`:** `Gemini 3.5 Pro` / `Gemini 2.5 Pro` (`T2` padrão, `T1` em `high` — \$1,25/\$0,125/\$10,00) e `Gemini 3 Pro` (`T2` — \$2,00/\$0,20/\$12,00).
+- **Sunset oficial no Antigravity em 30/11/2026 (não usar em novos planos; mantidos precificados apenas para histórico):**
   - **Gemini 4 Argon**
   - **Gemini 3.8 Flash**
   - **Claude Opus 4.6 / Sonnet 4.6**

@@ -58,7 +58,14 @@ class TestPhase2UiIntegration(unittest.TestCase):
             self.assertTrue(rec["evidence_summary"])
             self.assertIn("cold_start_candidate", rec)
             self.assertIn("estimated_savings_pct", rec)
+            self.assertIn("rankings", rec)
+            self.assertGreaterEqual(len(rec["rankings"]), 1)
             self.assertTrue(rec["recommended_model"])
+            if rec["cold_start_candidate"]:
+                self.assertFalse(
+                    str(rec["cold_start_candidate"]).startswith(("gemini-2.", "gemini-3.")),
+                    "cold_start_candidate must not suggest legacy generation",
+                )
 
     def test_dashboard_hud_and_aux_have_bandit_evidence_and_price_sync_modal_without_external_assets(
         self,
@@ -82,11 +89,19 @@ class TestPhase2UiIntegration(unittest.TestCase):
                 f"{name} must include a Bandit evidence container",
             )
 
-        # Dashboard must include genai-prices preview + explicit confirmation apply flow
+        # Dedicated recommendations hub, live quota, and genai-prices modal
+        self.assertIn("recommendations-hub", dash_html)
+        self.assertIn("live-quota-grid", dash_html)
+        self.assertIn("bandit-ranking-body", dash_html)
         self.assertIn("Sincronizar Preços", dash_html)
         self.assertIn("price-sync-modal", dash_html)
         self.assertIn("app_preview_price_sync", dash_html)
         self.assertIn("app_apply_price_sync", dash_html)
+
+        self.assertIn("recommendations-hub", aux_html)
+        self.assertIn("live-quota-grid", aux_html)
+        self.assertIn("panel-rec", hud_html)
+        self.assertIn("hud-live-quota", hud_html)
 
 
 if __name__ == "__main__":

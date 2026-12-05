@@ -170,6 +170,39 @@ class TestBanditRecommendation(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_cost_normalized_per_turn_prevents_large_task_bias(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                matrix = pricing.load_matrix()
+                # 20 multi-turn Neon Low tasks: $2.00 total across 20 turns ($0.10/turn)
+                for i in range(20):
+                    conn.execute(
+                        "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, "
+                        "model_id, tier, task_archetype, context_after_tokens, inference_calls, tool_error_count, user_correction_flag, usd_equivalent) "
+                        "VALUES ('c-t', ?, 'acc-1', '2026-12-03T10:00:00Z', '2026-12-03T10:05:00Z', 300, 'gemini-4-neon-low', 'T2', 'code_edit', 50000, 20, 0, 0, 2.00)",
+                        (i,),
+                    )
+                # 10 single-turn Neon High tasks: $0.80 total across 1 turn ($0.80/turn — 8x pricier per turn!)
+                for i in range(20, 30):
+                    conn.execute(
+                        "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, "
+                        "model_id, tier, task_archetype, context_after_tokens, inference_calls, tool_error_count, user_correction_flag, usd_equivalent) "
+                        "VALUES ('c-t', ?, 'acc-1', '2026-12-03T10:00:00Z', '2026-12-03T10:01:00Z', 60, 'gemini-4-neon-high', 'T1', 'code_edit', 50000, 1, 0, 0, 0.80)",
+                        (i,),
+                    )
+                conn.commit()
+                rec = bandit.recommend_model(
+                    conn, "code_edit", 50_000, matrix, min_tasks=25, rng_seed=42
+                )
+                self.assertEqual(rec["mode"], "bandit")
+                self.assertEqual(rec["recommended_model_id"], "gemini-4-neon-low")
+                self.assertGreater(float(rec["estimated_savings_pct"]), 70.0)
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

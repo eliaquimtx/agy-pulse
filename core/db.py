@@ -415,3 +415,44 @@ def backfill_task_pricing(
             updated += 1
 
     return {"scanned": len(rows), "updated": updated}
+
+
+def backfill_task_archetypes(conn: sqlite3.Connection) -> dict[str, int]:
+    """Reclassify tasks labeled 'chat' using persisted steps_rollup tool history."""
+    from core import transcript
+
+    rows = conn.execute(
+        """
+        SELECT id, conversation_id, task_seq, tool_error_count
+        FROM tasks
+        WHERE task_archetype = 'chat'
+        """
+    ).fetchall()
+
+    updated = 0
+    with conn:
+        for r in rows:
+            tool_rows = conn.execute(
+                """
+                SELECT tool_name, COUNT(*) AS c
+                FROM steps_rollup
+                WHERE conversation_id = ? AND task_seq = ?
+                  AND tool_name IS NOT NULL AND tool_name != ''
+                GROUP BY tool_name
+                """,
+                (str(r["conversation_id"]), int(r["task_seq"])),
+            ).fetchall()
+            if not tool_rows:
+                continue
+            tool_counts = {str(tr["tool_name"]): int(tr["c"]) for tr in tool_rows}
+            new_arch = transcript.classify_archetype(
+                tool_counts, int(r["tool_error_count"] or 0)
+            )
+            if new_arch != "chat":
+                conn.execute(
+                    "UPDATE tasks SET task_archetype = ? WHERE id = ?",
+                    (new_arch, int(r["id"])),
+                )
+                updated += 1
+
+    return {"scanned": len(rows), "updated": updated}

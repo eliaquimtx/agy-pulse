@@ -115,6 +115,11 @@
     .kpi-mini-val { font-size: 15px; font-weight: 900; margin-top: 2px; }
     .task-list { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
     .status-line { font-size: 12px; color: var(--primary); min-height: 16px; }
+    .quota-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+    .quota-acc { padding: 10px 12px; border-radius: 16px; background: var(--card-muted); display: flex; flex-direction: column; gap: 7px; border: 1px solid var(--border); }
+    .quota-acc.active { border-color: var(--primary); }
+    .quota-win { display: flex; flex-direction: column; gap: 3px; font-size: 11px; }
+    .rec-hero { padding: 12px 14px; border-radius: 16px; background: var(--card-muted); border: 1px solid var(--border-strong); display: flex; flex-direction: column; gap: 8px; }
   </style>
 </head>
 <body>
@@ -150,11 +155,63 @@
       </div>
     </section>
 
-    <!-- Multi-Account Timeline & Quota Autonomy -->
-    <section class="glass-card hover-glow card" aria-label="Timeline Multi-Conta">
+    <!-- Dedicated Recommendations Hub (Adaptive Bandit) -->
+    <section id="recommendations-hub" class="glass-card hover-glow card" aria-label="Área de Recomendações">
       <div class="row">
         <div>
-          <span class="meta-label">Timeline Multi-Conta</span>
+          <span class="meta-label">Motor de Recomendações (Bandit Adaptativo)</span>
+          <div style="font-size:12px;color:var(--muted-fg);margin-top:2px;">Escolha arquétipo, tamanho de contexto e perfil λ para comparar modelos com base na sua telemetria real.</div>
+        </div>
+        <span id="bandit-progress-badge" class="badge badge-subtle tabular-nums">0 / 25 tarefas</span>
+      </div>
+      <div class="row">
+        <div class="actions">
+          <select id="rec-archetype" class="select" aria-label="Arquétipo da tarefa">
+            <option value="code_edit">Arquétipo: code_edit</option>
+            <option value="debug">Arquétipo: debug</option>
+            <option value="refactor">Arquétipo: refactor</option>
+            <option value="plan">Arquétipo: plan</option>
+            <option value="research">Arquétipo: research</option>
+            <option value="ops">Arquétipo: ops</option>
+            <option value="chat">Arquétipo: chat</option>
+          </select>
+          <select id="rec-context" class="select" aria-label="Tamanho de contexto">
+            <option value="40000">Contexto: pequeno (&lt;60k)</option>
+            <option value="100000">Contexto: médio (60k–150k)</option>
+            <option value="180000">Contexto: grande (≥150k)</option>
+          </select>
+          <select id="rec-lambda" class="select" aria-label="Perfil de recomendação">
+            <option value="">λ: usar config</option>
+            <option value="economic">λ Econômico (0.60)</option>
+            <option value="balanced">λ Equilibrado (0.35)</option>
+            <option value="max_quality">λ Qualidade Máx (0.15)</option>
+          </select>
+          <button id="btn-run-rec" class="btn btn-primary btn-sm" type="button">Simular Recomendação</button>
+        </div>
+      </div>
+      <div id="bandit-progress-wrap" class="progress-track">
+        <div id="bandit-bar" class="progress-fill" style="width: 0%"></div>
+      </div>
+      <div id="bandit-evidence" class="rec-hero">
+        <div id="bandit-hint" style="font-size:12px;color:var(--muted-fg);">
+          Colete 25 tarefas reais para desbloquear recomendações personalizadas por arquétipo e tamanho de contexto.
+        </div>
+      </div>
+      <div id="bandit-ranking-wrap" style="display:none;overflow-x:auto;">
+        <table class="table">
+          <thead>
+            <tr><th>#</th><th>Modelo</th><th>Tier</th><th>Pool</th><th>Tarefas</th><th>Sucesso</th><th>$/Turno</th></tr>
+          </thead>
+          <tbody id="bandit-ranking-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Multi-Account Timeline & Live Quota -->
+    <section class="glass-card hover-glow card" aria-label="Timeline Multi-Conta e Cotas">
+      <div class="row">
+        <div>
+          <span class="meta-label">Cota Viva &amp; Timeline Multi-Conta</span>
           <div id="autonomy-summary" class="tabular-nums" style="font-size:12px;margin-top:2px;">Autonomia combinada: —</div>
         </div>
         <div class="actions">
@@ -163,13 +220,18 @@
           <button class="btn btn-sm zoom-btn" data-zoom="30d" type="button">30d</button>
         </div>
       </div>
+      <div id="live-quota-grid" class="quota-grid" aria-label="Cota restante por conta e pool"></div>
       <svg id="timeline-svg" class="timeline-svg" viewBox="0 0 800 76" preserveAspectRatio="none" aria-label="Blocos de atividade por conta"></svg>
       <div class="row">
         <div id="account-chips" class="actions"></div>
         <div class="actions">
+          <select id="cal-pool" class="select" aria-label="Pool da cota">
+            <option value="gemini">Pool: Gemini</option>
+            <option value="claude_gpt">Pool: Claude/GPT</option>
+          </select>
           <select id="exhaust-win" class="select" aria-label="Janela esgotada">
-            <option value="5h">Cota 5h acabou</option>
-            <option value="weekly">Cota Semanal acabou</option>
+            <option value="5h">Janela 5h</option>
+            <option value="weekly">Janela Semanal</option>
           </select>
           <button id="btn-exhaust" class="btn btn-accent btn-sm" type="button">Cota acabou → Trocar</button>
           <input id="cal-pct" class="input tabular-nums" type="number" min="0" max="100" value="80" style="width:72px" aria-label="Cota restante %" />
@@ -182,9 +244,10 @@
     <div class="grid-2">
       <section class="glass-card hover-glow card" aria-label="Chat Atual — Contexto">
         <div class="row">
-          <span class="meta-label">Chat Atual — Budget de Contexto</span>
-          <span id="chat-ctx-ratio" class="badge tabular-nums">0k / 256k</span>
+          <span class="meta-label">Chat Atual — Janela &amp; Meta /compact</span>
+          <span id="chat-ctx-ratio" class="badge tabular-nums">0k / 1.0M</span>
         </div>
+        <div id="chat-ctx-sub" class="meta-label tabular-nums">Meta operacional antes de /compact: 150k (alerta) · 256k (limite recomendado)</div>
         <div class="progress-track">
           <div id="chat-ctx-bar" class="progress-fill" style="width: 0%"></div>
         </div>
@@ -246,22 +309,6 @@
     </div>
 
     <div class="grid-2">
-      <!-- Recommendations Panel (Phase 1 -> Phase 2 Bandit) -->
-      <section class="glass-card hover-glow card" aria-label="Recomendações">
-        <div class="row">
-          <span class="meta-label">Motor Adaptativo (Bandit — Fase 2)</span>
-          <span id="bandit-progress-badge" class="badge badge-subtle tabular-nums">0 / 25 tarefas</span>
-        </div>
-        <div id="bandit-progress-wrap" class="progress-track">
-          <div id="bandit-bar" class="progress-fill" style="width: 0%"></div>
-        </div>
-        <div id="bandit-evidence" style="display:flex;flex-direction:column;gap:6px;font-size:12px;">
-          <div id="bandit-hint" style="color:var(--muted-fg);">
-            Colete 25 tarefas reais para desbloquear recomendações personalizadas por arquétipo e tamanho de contexto.
-          </div>
-        </div>
-      </section>
-
       <!-- Settings Panel -->
       <section class="glass-card hover-glow card" aria-label="Configurações">
         <span class="meta-label">Configurações</span>
@@ -437,17 +484,59 @@
         });
 
         const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-        const fmtK = (n) => `${Math.round((Number(n) || 0) / 1000)}k`;
+        const fmtK = (n) => {
+          const val = Number(n) || 0;
+          if (val >= 1000000) return `${(val / 1000000).toFixed(val % 1000000 === 0 ? 0 : 1)}M`;
+          return `${Math.round(val / 1000)}k`;
+        };
+
+        // Render Live Quota per account & pool
+        const qGrid = document.getElementById('live-quota-grid');
+        if (qGrid) {
+          qGrid.innerHTML = '';
+          const liveQ = Array.isArray(state.live_quota) ? state.live_quota : [];
+          liveQ.forEach((accQ) => {
+            const box = document.createElement('div');
+            box.className = `quota-acc${accQ.is_active ? ' active' : ''}`;
+            const wins = Array.isArray(accQ.windows) ? accQ.windows : [];
+            const calibratedWins = wins.filter((w) => w.calibrated);
+            const displayWins = calibratedWins.length
+              ? calibratedWins
+              : wins.filter((w) => w.pool === 'gemini');
+            let rowsHtml = `<div class="row"><strong>${esc(accQ.label)}</strong>${accQ.is_active ? '<span class="badge">Ativa</span>' : '<span class="badge badge-subtle">Standby</span>'}</div>`;
+            displayWins.forEach((w) => {
+              const pLbl = w.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
+              const wLbl = w.window_type === '5h' ? '5h' : 'Semanal';
+              if (!w.calibrated) {
+                rowsHtml += `<div class="quota-win"><div class="row"><span>${pLbl} ${wLbl}</span><span class="meta-label">Sem calibração</span></div><div class="progress-track"><div class="progress-fill" style="width:0%"></div></div></div>`;
+              } else {
+                const rem = Number(w.estimated_remaining_pct ?? w.snapshot_pct ?? 0);
+                const barColor = rem <= 20 ? 'var(--status-danger)' : rem <= 45 ? 'var(--status-warn)' : 'var(--status-ok)';
+                const srcTag = w.source === 'cli_statusline' ? 'CLI' : 'Manual';
+                rowsHtml += `<div class="quota-win"><div class="row"><span>${pLbl} ${wLbl} <span class="meta-label">(${srcTag})</span></span><strong class="tabular-nums">${rem.toFixed(0)}% rest.</strong></div><div class="progress-track"><div class="progress-fill" style="width:${Math.max(0, Math.min(100, rem))}%;background:${barColor}"></div></div></div>`;
+              }
+            });
+            box.innerHTML = rowsHtml;
+            qGrid.appendChild(box);
+          });
+        }
 
         const lc = state.latest_chat || {};
         const lcTotals = lc.totals || {};
+        const lcWindow = lc.model_context_window || 1048576;
         const lcBudget = lc.context_budget_tokens || 256000;
+        const lcCompact = lc.context_compact_target_tokens || 150000;
         const lcCtx = lcTotals.peak_context_tokens || 0;
-        const lcPct = Math.min(100, Math.round((lcCtx / lcBudget) * 100));
-        document.getElementById('chat-ctx-ratio').textContent = `${fmtK(lcCtx)} / ${fmtK(lcBudget)} (${lcPct}%)`;
+        const lcWinPct = Math.min(100, Math.round((lcCtx / lcWindow) * 100));
+        const lcBudgetPct = Math.min(100, Math.round((lcCtx / lcBudget) * 100));
+        document.getElementById('chat-ctx-ratio').textContent = `${fmtK(lcCtx)} / ${fmtK(lcWindow)} janela (${lcWinPct}%)`;
+        const cSub = document.getElementById('chat-ctx-sub');
+        if (cSub) {
+          cSub.textContent = `Meta /compact: ${fmtK(lcCompact)} · Teto operacional: ${fmtK(lcBudget)} (${lcBudgetPct}% da meta)`;
+        }
         const cBar = document.getElementById('chat-ctx-bar');
-        cBar.style.width = `${lcPct}%`;
-        cBar.style.background = lcCtx >= 150000 ? 'var(--status-danger)' : lcCtx >= 120000 ? 'var(--status-warn)' : 'var(--primary)';
+        cBar.style.width = `${lcBudgetPct}%`;
+        cBar.style.background = lcCtx >= lcCompact ? 'var(--status-danger)' : lcCtx >= 120000 ? 'var(--status-warn)' : 'var(--primary)';
         document.getElementById('chat-kpi-compactions').textContent = String((lc.session && lc.session.compaction_count) || 0);
         document.getElementById('chat-kpi-cache').textContent = `${Math.round((lcTotals.avg_cache_hit_ratio || 0) * 100)}%`;
         document.getElementById('chat-kpi-savings').textContent = `$${(Number(lcTotals.total_savings_usd) || 0).toFixed(2)}`;
@@ -505,30 +594,7 @@
         });
 
         const totalTasks = Number(k.total_tasks) || 0;
-        const pct = Math.min(100, Math.round((totalTasks / 25) * 100));
-        const rec = state.recommendation || {};
-        const progWrap = document.getElementById('bandit-progress-wrap');
-        const evEl = document.getElementById('bandit-evidence');
-        const badgeEl = document.getElementById('bandit-progress-badge');
-        if (rec.mode === 'bandit') {
-          if (progWrap) progWrap.style.display = 'none';
-          badgeEl.className = 'badge badge-ok tabular-nums';
-          badgeEl.textContent = `Bandit Ativo • ${Math.round((Number(rec.confidence) || 0) * 100)}% conf.`;
-          const csHtml = rec.cold_start_candidate
-            ? `<div class="meta-label">Exploração (cold-start): <span class="badge badge-accent">${esc(rec.cold_start_candidate)}</span></div>`
-            : '';
-          evEl.innerHTML =
-            `<div class="row"><span><strong>${esc(rec.recommended_model_id || '')}</strong> <span class="badge badge-subtle">${esc(rec.recommended_tier || 'T2')}</span></span>` +
-            `<span class="badge badge-ok tabular-nums">-${(Number(rec.estimated_savings_pct) || 0).toFixed(1)}% custo</span></div>` +
-            `<div style="color:var(--muted-fg);">${esc(rec.evidence_summary || '')}</div>` +
-            csHtml;
-        } else {
-          if (progWrap) progWrap.style.display = '';
-          badgeEl.className = 'badge badge-subtle tabular-nums';
-          badgeEl.textContent = `${totalTasks} / 25 tarefas coletadas`;
-          document.getElementById('bandit-bar').style.width = `${pct}%`;
-          evEl.innerHTML = `<div id="bandit-hint" style="color:var(--muted-fg);">${esc(rec.evidence_summary || 'Colete 25 tarefas reais para desbloquear recomendações personalizadas por arquétipo e tamanho de contexto.')}</div>`;
-        }
+        renderRecommendation(state.recommendation || {}, totalTasks);
 
         const cfg = state.settings || {};
         document.getElementById('set-autoLaunchPopup').checked = Boolean(cfg.autoLaunchPopup);
@@ -536,6 +602,80 @@
         document.getElementById('set-globalHotkey').value = cfg.globalHotkey || 'Ctrl+Alt+P';
         document.getElementById('set-inlineFooterMode').value = cfg.inlineFooterMode || 'alerts_only';
         document.getElementById('set-lambdaProfile').value = cfg.lambdaProfile || 'balanced';
+      }
+
+      function renderRecommendation(rec, totalTasksOverride) {
+        const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        const totalTasks = Number(rec.observed_tasks ?? totalTasksOverride ?? 0);
+        const pct = Math.min(100, Math.round((totalTasks / 25) * 100));
+        const progWrap = document.getElementById('bandit-progress-wrap');
+        const evEl = document.getElementById('bandit-evidence');
+        const badgeEl = document.getElementById('bandit-progress-badge');
+        const rankWrap = document.getElementById('bandit-ranking-wrap');
+        const rankBody = document.getElementById('bandit-ranking-body');
+
+        if (rec.task_archetype) {
+          const selA = document.getElementById('rec-archetype');
+          if (selA && [...selA.options].some((o) => o.value === rec.task_archetype)) {
+            selA.value = rec.task_archetype;
+          }
+        }
+
+        if (rec.mode === 'bandit') {
+          if (progWrap) progWrap.style.display = 'none';
+          badgeEl.className = 'badge badge-ok tabular-nums';
+          badgeEl.textContent = `Bandit Ativo • ${Math.round((Number(rec.confidence) || 0) * 100)}% conf.`;
+          const poolBadge = rec.recommended_pool === 'claude_gpt'
+            ? '<span class="badge badge-warn">Pool Claude (Restrito)</span>'
+            : '<span class="badge badge-subtle">Pool Gemini</span>';
+          const csHtml = rec.cold_start_candidate
+            ? `<div class="meta-label">Sugestão de exploração (cold-start): <span class="badge badge-accent">${esc(rec.cold_start_candidate)}</span></div>`
+            : '';
+          evEl.innerHTML =
+            `<div class="row"><span style="font-size:15px;"><strong>${esc(rec.recommended_model_id || '')}</strong> <span class="badge">${esc(rec.recommended_tier || 'T2')}</span> ${poolBadge}</span>` +
+            `<span class="badge badge-ok tabular-nums">-${(Number(rec.estimated_savings_pct) || 0).toFixed(1)}% custo</span></div>` +
+            `<div style="font-size:12px;color:var(--muted-fg);">${esc(rec.evidence_summary || '')}</div>` +
+            csHtml;
+
+          const rankings = Array.isArray(rec.rankings) ? rec.rankings : [];
+          if (rankWrap && rankBody && rankings.length) {
+            rankWrap.style.display = '';
+            rankBody.innerHTML = '';
+            rankings.slice(0, 5).forEach((r, idx) => {
+              const tr = document.createElement('tr');
+              const pTag = r.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
+              tr.innerHTML = `<td class="tabular-nums">#${idx + 1}</td><td><strong>${esc(r.model_id)}</strong></td><td><span class="badge badge-subtle">${esc(r.tier)}</span></td><td>${pTag}</td><td class="tabular-nums">${Number(r.sample_count) || 0}</td><td class="tabular-nums">${Number(r.success_rate_pct || 0).toFixed(0)}%</td><td class="tabular-nums">$${Number(r.ewma_cost_per_turn_usd || 0).toFixed(3)}</td>`;
+              rankBody.appendChild(tr);
+            });
+          } else if (rankWrap) {
+            rankWrap.style.display = 'none';
+          }
+        } else {
+          if (progWrap) progWrap.style.display = '';
+          badgeEl.className = 'badge badge-subtle tabular-nums';
+          badgeEl.textContent = totalTasks >= 25 ? `Prior (${esc(rec.task_archetype || 'code_edit')})` : `${totalTasks} / 25 tarefas coletadas`;
+          document.getElementById('bandit-bar').style.width = `${pct}%`;
+          evEl.innerHTML =
+            `<div class="row"><span><strong>${esc(rec.recommended_model_id || 'gemini-4-neon-low')}</strong> <span class="badge badge-subtle">${esc(rec.recommended_tier || 'T2')}</span></span><span class="badge badge-subtle">Prior Matriz</span></div>` +
+            `<div id="bandit-hint" style="font-size:12px;color:var(--muted-fg);">${esc(rec.evidence_summary || 'Colete 25 tarefas reais para desbloquear recomendações personalizadas por arquétipo e tamanho de contexto.')}</div>`;
+          if (rankWrap) rankWrap.style.display = 'none';
+        }
+      }
+
+      async function simulateRecommendation() {
+        const archetype = document.getElementById('rec-archetype').value;
+        const contextTokens = Number(document.getElementById('rec-context').value) || 40000;
+        const lambdaProfile = document.getElementById('rec-lambda').value;
+        try {
+          const rec = await callTool('app_get_recommendation', {
+            task_archetype: archetype,
+            context_tokens: contextTokens,
+            lambda_profile: lambdaProfile,
+          });
+          renderRecommendation(rec);
+        } catch {
+          // ignore outside host
+        }
       }
 
       async function loadDashboard() {
@@ -557,6 +697,10 @@
 
       document.getElementById('btn-refresh').addEventListener('click', loadDashboard);
       document.getElementById('btn-popup').addEventListener('click', () => callTool('app_toggle_popup', {}));
+      document.getElementById('btn-run-rec').addEventListener('click', simulateRecommendation);
+      document.getElementById('rec-archetype').addEventListener('change', simulateRecommendation);
+      document.getElementById('rec-context').addEventListener('change', simulateRecommendation);
+      document.getElementById('rec-lambda').addEventListener('change', simulateRecommendation);
       document.getElementById('btn-exhaust').addEventListener('click', async () => {
         if (!lastState || !lastState.accounts || !lastState.accounts.length) return;
         const idx = lastState.accounts.findIndex((a) => a.id === lastState.active_account_id);
@@ -564,7 +708,7 @@
         await callTool('app_switch_account', {
           target_account_id: nextAcc.id,
           exhausted_window: document.getElementById('exhaust-win').value,
-          pool: 'gemini',
+          pool: document.getElementById('cal-pool').value,
         });
         loadDashboard();
       });
@@ -572,7 +716,7 @@
         const pct = Math.max(0, Math.min(100, Number(document.getElementById('cal-pct').value) || 0));
         await callTool('app_calibrate_quota', {
           account_id: (lastState && lastState.active_account_id) || 'acc-1',
-          pool: 'gemini',
+          pool: document.getElementById('cal-pool').value,
           window_type: document.getElementById('exhaust-win').value,
           remaining_fraction: pct / 100,
         });

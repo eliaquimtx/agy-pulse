@@ -26,6 +26,15 @@ ARCHETYPE_DEFAULT_TIER: dict[str, str] = {
 _HALF_LIFE_DAYS = 21.0
 _COLD_START_MIN_SAMPLES = 10
 _COLD_START_PSEUDO_COUNT = 3.0
+_POOL_QUOTA_MULTIPLIER: dict[str, float] = {
+    "gemini": 1.0,
+    "claude_gpt": 1.45,
+}
+_LEGACY_COLD_START_PREFIXES: tuple[str, ...] = (
+    "gemini-2.",
+    "gemini-3.",
+    "gemini-3-",
+)
 
 
 def context_bucket_for_tokens(context_tokens: int) -> str:
@@ -146,6 +155,7 @@ def update_bandit_state(
             t.context_after_tokens,
             t.model_id,
             t.tier,
+            t.inference_calls,
             t.tool_error_count,
             t.user_correction_flag,
             t.usd_equivalent,
@@ -188,12 +198,15 @@ def update_bandit_state(
             tier = spec.tier if spec.tier in ("T1", "T2", "T3", "T4") else "unknown"
 
         success, _ = compute_task_reward(item, max_cost_ref=1.0, lam=0.0)
-        cost = max(
+        raw_cost = max(
             0.0,
             float(item.get("usd_equivalent") or 0.0)
             + float(item.get("subagent_usd_equivalent") or 0.0),
         )
-        duration = max(0.0, float(item.get("duration_sec") or 0.0))
+        # Normalize cost per inference turn so multi-turn tasks don't bias cost comparisons.
+        turns = max(1, int(item.get("inference_calls") or 0))
+        cost = raw_cost / turns
+        duration = max(0.0, float(item.get("duration_sec") or 0.0)) / turns
 
         age_days = 0.0
         if latest_ts is not None and ts is not None:
@@ -382,6 +395,7 @@ def recommend_model(
 
     if total_tasks < min_tasks:
         prior_tier, prior_model = _prior_model_for_tier(default_tier, matrix)
+        prior_spec = pricing.resolve_model(prior_model, matrix)
         return {
             "mode": "prior",
             "task_archetype": archetype,
@@ -389,12 +403,14 @@ def recommend_model(
             "lambda_profile": profile,
             "recommended_tier": prior_tier,
             "recommended_model_id": prior_model,
+            "recommended_pool": prior_spec.pool,
             "confidence": 0.0,
             "evidence_summary": (
                 f"Prior from model-matrix ({total_tasks}/{min_tasks} primary tasks collected)."
             ),
             "estimated_savings_pct": 0.0,
             "cold_start_candidate": None,
+            "rankings": [],
             "observed_tasks": total_tasks,
             "min_tasks": min_tasks,
         }
@@ -410,6 +426,7 @@ def recommend_model(
 
     if not eligible_arms:
         prior_tier, prior_model = _prior_model_for_tier(default_tier, matrix)
+        prior_spec = pricing.resolve_model(prior_model, matrix)
         return {
             "mode": "prior",
             "task_archetype": archetype,
@@ -417,31 +434,41 @@ def recommend_model(
             "lambda_profile": profile,
             "recommended_tier": prior_tier,
             "recommended_model_id": prior_model,
+            "recommended_pool": prior_spec.pool,
             "confidence": 0.0,
             "evidence_summary": (
-                f"No active eligible observations for {archetype}/{bucket}; using model-matrix prior."
+                f"Sem observações elegíveis para {archetype}/{bucket}; usando prior da model-matrix ({prior_model})."
             ),
             "estimated_savings_pct": 0.0,
             "cold_start_candidate": None,
+            "rankings": [],
             "observed_tasks": total_tasks,
             "min_tasks": min_tasks,
         }
 
+    # Factor pool quota scarcity (claude_gpt has a tighter weekly pool than gemini).
+    def _effective_cost(arm: dict[str, object]) -> tuple[float, float, str]:
+        mid = str(arm["model_id"])
+        spec = pricing.resolve_model(mid, matrix)
+        raw_c = max(0.0, float(arm.get("ewma_cost_usd") or 0.0))
+        mult = _POOL_QUOTA_MULTIPLIER.get(spec.pool, 1.0)
+        return raw_c, raw_c * mult, spec.pool
+
     max_cost_ref = max(
-        (max(0.0, float(arm.get("ewma_cost_usd") or 0.0)) for arm in eligible_arms),
+        (_effective_cost(arm)[1] for arm in eligible_arms),
         default=0.0,
     )
     tier_priors = _tier_aggregate_priors(conn)
     rng = random.Random(rng_seed)
 
-    scored: list[tuple[float, dict[str, object], float]] = []
+    scored: list[tuple[float, dict[str, object], float, float, float, str]] = []
     observed_counts: dict[str, int] = {}
     for arm in eligible_arms:
         mid = str(arm["model_id"])
         arm_tier = str(arm.get("tier") or "")
         alpha = max(0.01, float(arm.get("alpha") or 1.0))
         beta = max(0.01, float(arm.get("beta") or 1.0))
-        cost = max(0.0, float(arm.get("ewma_cost_usd") or 0.0))
+        raw_cost, eff_cost, arm_pool = _effective_cost(arm)
         sample_n = int(arm.get("sample_count") or 0)
         observed_counts[mid] = sample_n
 
@@ -452,44 +479,63 @@ def recommend_model(
             beta = beta + (1.0 - tier_mean) * _COLD_START_PSEUDO_COUNT
 
         sampled_success = rng.betavariate(alpha, beta)
-        norm_cost = (cost / max_cost_ref) if max_cost_ref > 0.0 else 0.0
+        norm_cost = (eff_cost / max_cost_ref) if max_cost_ref > 0.0 else 0.0
         pareto_score = sampled_success - lam * norm_cost
         mean_success = alpha / (alpha + beta)
-        scored.append((pareto_score, arm, mean_success))
+        scored.append((pareto_score, arm, mean_success, raw_cost, eff_cost, arm_pool))
 
     scored.sort(key=lambda item: item[0], reverse=True)
-    _, best_arm, best_mean_success = scored[0]
+    _, best_arm, best_mean_success, best_raw_cost, best_eff_cost, best_pool = scored[0]
     best_model = str(best_arm["model_id"])
     best_tier = str(best_arm["tier"])
-    best_cost = max(0.0, float(best_arm.get("ewma_cost_usd") or 0.0))
     best_n = int(best_arm.get("sample_count") or 0)
 
     if max_cost_ref > 0.0:
         estimated_savings_pct = round(
-            max(0.0, (max_cost_ref - best_cost) / max_cost_ref * 100.0), 1
+            max(0.0, (max_cost_ref - best_eff_cost) / max_cost_ref * 100.0), 1
         )
     else:
         estimated_savings_pct = 0.0
 
     confidence = round(min(0.99, best_n / (best_n + 5.0)), 3)
 
-    # Identify a cold-start exploration candidate: active non-dominated model in matrix
-    # with < 10 observations for this archetype/bucket, initialized from its Tier prior (n0 = 3).
+    rankings: list[dict[str, object]] = []
+    for p_score, arm, m_succ, r_cost, e_cost, a_pool in scored[:5]:
+        n_obs = int(arm.get("sample_count") or 0)
+        rankings.append(
+            {
+                "model_id": str(arm["model_id"]),
+                "tier": str(arm["tier"]),
+                "pool": a_pool,
+                "sample_count": n_obs,
+                "success_rate_pct": round(m_succ * 100.0, 1),
+                "ewma_cost_per_turn_usd": round(r_cost, 4),
+                "effective_cost_ratio": round(
+                    (e_cost / max_cost_ref) if max_cost_ref > 0.0 else 0.0, 3
+                ),
+                "score": round(p_score, 4),
+                "confidence": round(min(0.99, n_obs / (n_obs + 5.0)), 3),
+            }
+        )
+
+    # Identify a cold-start exploration candidate: active current-gen non-dominated model
+    # with < 10 observations, initialized from its Tier prior (n0 = 3).
     eligible_catalog = _active_eligible_models(matrix)
     cold_candidates: list[tuple[float, str]] = []
     for mid, spec in eligible_catalog.items():
         if mid == best_model:
             continue
+        if mid.startswith(_LEGACY_COLD_START_PREFIXES):
+            continue
         if observed_counts.get(mid, 0) >= _COLD_START_MIN_SAMPLES:
             continue
         if spec.tier not in tier_priors and spec.tier != best_tier:
             continue
-        tier_mean, tier_cost = tier_priors.get(spec.tier, (best_mean_success, best_cost))
+        tier_mean, tier_cost = tier_priors.get(spec.tier, (best_mean_success, best_raw_cost))
         alpha_cs = 1.0 + tier_mean * _COLD_START_PSEUDO_COUNT
         beta_cs = 1.0 + (1.0 - tier_mean) * _COLD_START_PSEUDO_COUNT
         cs_sample = rng.betavariate(alpha_cs, beta_cs)
         norm_cs_cost = (tier_cost / max_cost_ref) if max_cost_ref > 0.0 else 0.0
-        # Prefer candidates in the winning tier or cheaper tiers
         tier_bonus = 0.05 if spec.tier == best_tier else 0.0
         cs_score = cs_sample - lam * norm_cs_cost + tier_bonus
         cold_candidates.append((cs_score, mid))
@@ -497,11 +543,12 @@ def recommend_model(
     cold_candidates.sort(key=lambda item: item[0], reverse=True)
     cold_start_candidate = cold_candidates[0][1] if cold_candidates else None
 
+    pool_note = " [Pool Claude — cota semanal restrita]" if best_pool == "claude_gpt" else ""
     evidence_summary = (
-        f"Bandit ({profile}, λ={lam:.2f}) picked {best_model} ({best_tier}) "
-        f"for {archetype}/{bucket}: {best_n} tasks, "
-        f"{best_mean_success * 100:.0f}% est. success, "
-        f"EWMA ${best_cost:.3f}/task ({estimated_savings_pct:.1f}% est. savings vs max observed)."
+        f"Bandit ({profile}, λ={lam:.2f}) escolheu {best_model} ({best_tier}){pool_note} "
+        f"para {archetype}/{bucket}: {best_n} tarefas, "
+        f"{best_mean_success * 100:.0f}% sucesso est., "
+        f"EWMA ${best_raw_cost:.3f}/turno ({estimated_savings_pct:.1f}% economia est. vs mais caro)."
     )
 
     return {
@@ -511,10 +558,12 @@ def recommend_model(
         "lambda_profile": profile,
         "recommended_tier": best_tier,
         "recommended_model_id": best_model,
+        "recommended_pool": best_pool,
         "confidence": confidence,
         "evidence_summary": evidence_summary,
         "estimated_savings_pct": estimated_savings_pct,
         "cold_start_candidate": cold_start_candidate,
+        "rankings": rankings,
         "observed_tasks": total_tasks,
         "min_tasks": min_tasks,
     }

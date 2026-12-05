@@ -176,6 +176,7 @@ def get_recommendation(
         "role": str(tier_info.get("role", "")) if isinstance(tier_info, dict) else "",
         "recommended_model": spec.model_id,
         "recommended_model_id": spec.model_id,
+        "recommended_pool": spec.pool,
         "display_name": spec.display_name,
         "escalation": escalation,
         "context_tokens": max(0, int(context_tokens)),
@@ -186,6 +187,7 @@ def get_recommendation(
         "evidence_summary": bandit_rec.get("evidence_summary", ""),
         "estimated_savings_pct": bandit_rec.get("estimated_savings_pct", 0.0),
         "cold_start_candidate": bandit_rec.get("cold_start_candidate"),
+        "rankings": bandit_rec.get("rankings", []),
         "observed_tasks": bandit_rec.get("observed_tasks", 0),
         "min_tasks": bandit_rec.get("min_tasks", 25),
         "pricing_per_1m": {

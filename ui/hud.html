@@ -18,7 +18,7 @@
     .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .expanded { display: none; flex: 1; min-height: 0; flex-direction: column; gap: 8px; }
     body.is-expanded .expanded { display: flex; }
-    .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 4px; border-radius: 16px; background: var(--card-muted); }
+    .tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 4px; border-radius: 16px; background: var(--card-muted); }
     .tab-btn { border: 0; background: transparent; color: var(--muted-fg); font-weight: 800; font-size: 11px; padding: 6px 8px; border-radius: 12px; cursor: pointer; }
     .tab-btn[aria-selected="true"] { background: var(--primary); color: var(--on-colored); }
     .panel { display: none; flex: 1; overflow-y: auto; flex-direction: column; gap: 8px; padding-right: 2px; }
@@ -57,6 +57,7 @@
     <main class="expanded">
       <nav class="tabs" role="tablist" aria-label="Abas do HUD">
         <button class="tab-btn" role="tab" data-tab="chat" aria-selected="true" type="button">Chat</button>
+        <button class="tab-btn" role="tab" data-tab="rec" aria-selected="false" type="button">Recom.</button>
         <button class="tab-btn" role="tab" data-tab="global" aria-selected="false" type="button">Global</button>
         <button class="tab-btn" role="tab" data-tab="config" aria-selected="false" type="button">Config</button>
       </nav>
@@ -104,6 +105,36 @@
         </div>
       </section>
 
+      <!-- TAB: RECOMENDAÇÕES -->
+      <section id="panel-rec" class="panel" role="tabpanel">
+        <div class="glass-card hover-glow card">
+          <div class="row">
+            <span class="meta-label">Motor Adaptativo (Bandit)</span>
+            <span id="hud-bandit-badge" class="badge badge-subtle tabular-nums">Prior</span>
+          </div>
+          <div class="row">
+            <select id="hud-rec-arch" class="select" aria-label="Arquétipo">
+              <option value="code_edit">code_edit</option>
+              <option value="debug">debug</option>
+              <option value="refactor">refactor</option>
+              <option value="plan">plan</option>
+              <option value="research">research</option>
+              <option value="ops">ops</option>
+              <option value="chat">chat</option>
+            </select>
+            <select id="hud-rec-ctx" class="select" aria-label="Contexto">
+              <option value="40000">&lt;60k</option>
+              <option value="100000">60–150k</option>
+              <option value="180000">≥150k</option>
+            </select>
+          </div>
+          <div id="bandit-evidence" style="font-size:11.5px;color:var(--muted-fg);">
+            Coletando tarefas para ativar recomendações adaptativas.
+          </div>
+          <div id="hud-rec-rankings" style="display:flex;flex-direction:column;gap:4px;font-size:11px;"></div>
+        </div>
+      </section>
+
       <!-- TAB: GLOBAL -->
       <section id="panel-global" class="panel" role="tabpanel">
         <div class="glass-card hover-glow card">
@@ -133,23 +164,18 @@
         </div>
 
         <div class="glass-card hover-glow card">
+          <span class="meta-label">Cota Viva (Conta Ativa)</span>
+          <div id="hud-live-quota" style="display:flex;flex-direction:column;gap:6px;font-size:11px;"></div>
           <div class="row">
-            <span class="meta-label">Recomendação (Bandit)</span>
-            <span id="hud-bandit-badge" class="badge badge-subtle tabular-nums">Prior</span>
-          </div>
-          <div id="bandit-evidence" style="font-size:11px;color:var(--muted-fg);">
-            Coletando tarefas para ativar recomendações adaptativas.
-          </div>
-        </div>
-
-        <div class="glass-card hover-glow card">
-          <span class="meta-label">Calibração Rápida de Cota</span>
-          <div class="row">
-            <select id="cal-window" class="select" aria-label="Janela de calibração">
-              <option value="5h">Janela 5h</option>
-              <option value="weekly">Janela Semanal</option>
+            <select id="cal-pool" class="select" aria-label="Pool">
+              <option value="gemini">Gemini</option>
+              <option value="claude_gpt">Claude</option>
             </select>
-            <input id="cal-pct" class="input tabular-nums" type="number" min="0" max="100" value="80" aria-label="Porcentagem restante" />
+            <select id="cal-window" class="select" aria-label="Janela de calibração">
+              <option value="5h">5h</option>
+              <option value="weekly">Sem.</option>
+            </select>
+            <input id="cal-pct" class="input tabular-nums" type="number" min="0" max="100" value="80" style="width:62px" aria-label="Porcentagem restante" />
             <button id="btn-calibrate" class="btn btn-primary btn-sm" type="button">Calibrar</button>
           </div>
         </div>
@@ -227,7 +253,9 @@
       });
 
       function fmtK(tokens) {
-        return `${Math.round((Number(tokens) || 0) / 1000)}k`;
+        const val = Number(tokens) || 0;
+        if (val >= 1000000) return `${(val / 1000000).toFixed(val % 1000000 === 0 ? 0 : 1)}M`;
+        return `${Math.round(val / 1000)}k`;
       }
       function fmtUsd(v) {
         return `$${(Number(v) || 0).toFixed(2)}`;
@@ -281,9 +309,47 @@
         document.getElementById('cfg-lambdaProfile').value = cfg.lambdaProfile || 'balanced';
       }
 
+      let hudUserRec = false;
+
+      function renderHudRec(rec, totalTasksFallback) {
+        const hb = document.getElementById('hud-bandit-badge');
+        const hev = document.getElementById('bandit-evidence');
+        const rWrap = document.getElementById('hud-rec-rankings');
+        if (!hb || !hev) return;
+        if (rec.mode === 'bandit') {
+          hb.className = 'badge badge-ok tabular-nums';
+          hb.textContent = `${rec.recommended_tier || 'T2'} • -${(Number(rec.estimated_savings_pct) || 0).toFixed(0)}%`;
+          hev.textContent = `${rec.recommended_model_id || ''} — ${rec.evidence_summary || ''}`;
+          document.getElementById('pill-model').title = `Recomendado: ${rec.recommended_model_id || ''}`;
+          if (rWrap) {
+            rWrap.innerHTML = '';
+            (rec.rankings || []).slice(0, 3).forEach((r, idx) => {
+              const row = document.createElement('div');
+              row.className = 'row';
+              row.textContent = `#${idx + 1} ${r.model_id} (${r.tier}) · ${Number(r.success_rate_pct || 0).toFixed(0)}% · $${Number(r.ewma_cost_per_turn_usd || 0).toFixed(3)}/t`;
+              rWrap.appendChild(row);
+            });
+          }
+        } else {
+          hb.className = 'badge badge-subtle tabular-nums';
+          hb.textContent = `${Number(rec.observed_tasks || totalTasksFallback || 0)}/25`;
+          hev.textContent = rec.evidence_summary || 'Coletando tarefas para ativar recomendações adaptativas.';
+          if (rWrap) rWrap.innerHTML = '';
+        }
+      }
+
+      async function queryHudRec() {
+        hudUserRec = true;
+        const arch = document.getElementById('hud-rec-arch').value;
+        const ctx = document.getElementById('hud-rec-ctx').value;
+        const rec = await api(`/api/recommendation?task_archetype=${encodeURIComponent(arch)}&context_tokens=${encodeURIComponent(ctx)}`);
+        renderHudRec(rec, 0);
+      }
+
       async function refresh() {
         try {
           const [chat, glob] = await Promise.all([api('/api/chat'), api('/api/global')]);
+          const modelWindow = chat.model_context_window || 1048576;
           const budget = chat.context_budget_tokens || 256000;
           const ctx = (chat.totals && chat.totals.peak_context_tokens) || 0;
           const pct = Math.min(100, Math.round((ctx / budget) * 100));
@@ -291,7 +357,7 @@
           const last = chat.last_task || {};
 
           document.getElementById('pill-model').textContent = last.model_id || 'Agy Pulse';
-          document.getElementById('pill-ctx-txt').textContent = `${fmtK(ctx)} / ${fmtK(budget)}`;
+          document.getElementById('pill-ctx-txt').textContent = `${fmtK(ctx)} / ${fmtK(modelWindow)}`;
           const bar = document.getElementById('pill-ctx-bar');
           bar.style.width = `${pct}%`;
           bar.className = `progress-fill ${zone.cls}`.trim();
@@ -300,7 +366,7 @@
           const zBadge = document.getElementById('chat-zone');
           zBadge.className = `badge ${zone.badge}`;
           zBadge.textContent = zone.label;
-          document.getElementById('chat-ctx').textContent = `${fmtK(ctx)} / ${fmtK(budget)}`;
+          document.getElementById('chat-ctx').textContent = `${fmtK(ctx)} / ${fmtK(modelWindow)}`;
           document.getElementById('chat-cache').textContent = `${Math.round(((chat.totals && chat.totals.avg_cache_hit_ratio) || 0) * 100)}%`;
           document.getElementById('chat-usd').textContent = fmtUsd(chat.totals && chat.totals.total_usd_equivalent);
           document.getElementById('chat-savings').textContent = fmtUsd(chat.totals && chat.totals.total_savings_usd);
@@ -316,19 +382,25 @@
             ? `Autonomia combinada (3 contas): ${Number(comb).toFixed(1)}h`
             : 'Autonomia combinada: aguardando ciclos de cota';
 
-          const rec = glob.recommendation || {};
-          const hb = document.getElementById('hud-bandit-badge');
-          const hev = document.getElementById('bandit-evidence');
-          if (hb && hev) {
-            if (rec.mode === 'bandit') {
-              hb.className = 'badge badge-ok tabular-nums';
-              hb.textContent = `${rec.recommended_tier || 'T2'} • -${(Number(rec.estimated_savings_pct) || 0).toFixed(0)}%`;
-              hev.textContent = `${rec.recommended_model_id || ''} — ${rec.evidence_summary || ''}`;
-              document.getElementById('pill-model').title = `Recomendado: ${rec.recommended_model_id || ''}`;
-            } else {
-              hb.className = 'badge badge-subtle tabular-nums';
-              hb.textContent = `${Number(rec.observed_tasks || k.total_tasks || 0)}/25`;
-              hev.textContent = rec.evidence_summary || 'Coletando tarefas para ativar recomendações adaptativas.';
+          if (!hudUserRec) {
+            renderHudRec(glob.recommendation || {}, k.total_tasks || 0);
+          }
+
+          const hudQ = document.getElementById('hud-live-quota');
+          if (hudQ) {
+            hudQ.innerHTML = '';
+            const activeQ = (glob.live_quota || []).find((q) => q.is_active) || (glob.live_quota || [])[0];
+            if (activeQ && Array.isArray(activeQ.windows)) {
+              const calW = activeQ.windows.filter((w) => w.calibrated);
+              const listW = calW.length ? calW : activeQ.windows.filter((w) => w.pool === 'gemini');
+              listW.forEach((w) => {
+                const wrap = document.createElement('div');
+                const pLbl = w.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
+                const wLbl = w.window_type === '5h' ? '5h' : 'Sem.';
+                const rem = w.calibrated ? Number(w.estimated_remaining_pct ?? w.snapshot_pct ?? 0) : 0;
+                wrap.innerHTML = `<div class="row"><span>${pLbl} ${wLbl}</span><strong class="tabular-nums">${w.calibrated ? `${rem.toFixed(0)}%` : 'Sem calibração'}</strong></div><div class="progress-track"><div class="progress-fill" style="width:${w.calibrated ? Math.max(0, Math.min(100, rem)) : 0}%"></div></div>`;
+                hudQ.appendChild(wrap);
+              });
             }
           }
 
@@ -351,11 +423,14 @@
         refresh();
       });
 
+      document.getElementById('hud-rec-arch').addEventListener('change', () => queryHudRec().catch(() => {}));
+      document.getElementById('hud-rec-ctx').addEventListener('change', () => queryHudRec().catch(() => {}));
+
       document.getElementById('btn-calibrate').addEventListener('click', async () => {
         const pct = Math.max(0, Math.min(100, Number(document.getElementById('cal-pct').value) || 0));
         await api('/api/quota/calibrate', {
           account_id: activeAccountId,
-          pool: 'gemini',
+          pool: document.getElementById('cal-pool').value,
           window_type: document.getElementById('cal-window').value,
           remaining_fraction: pct / 100,
         });

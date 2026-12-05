@@ -86,6 +86,13 @@ def get_chat_state(
             )
         )
 
+        matrix = pricing.load_matrix()
+        last_model_id = str(tasks_rows[-1].get("model_id") or "") if tasks_rows else ""
+        model_spec = pricing.resolve_model(last_model_id, matrix) if last_model_id else None
+        model_context_window = (
+            model_spec.context_window if model_spec is not None and model_spec.priced else 1_048_576
+        )
+
         return {
             "conversation_id": resolved_id,
             "session": session_row,
@@ -105,6 +112,8 @@ def get_chat_state(
                 "avg_cache_hit_ratio": avg_cache_hit,
                 "peak_context_tokens": peak_ctx,
             },
+            "model_context_window": model_context_window,
+            "context_compact_target_tokens": 150_000,
             "context_budget_tokens": int(cfg.get("contextBudgetTokens") or 256_000),
             "settings": cfg,
         }
@@ -279,6 +288,8 @@ def get_global_state(
                 "avg_cache_hit_ratio": 0.0,
                 "peak_context_tokens": 0,
             },
+            "model_context_window": 1_048_576,
+            "context_compact_target_tokens": 150_000,
             "context_budget_tokens": int(cfg.get("contextBudgetTokens") or 256_000),
         }
         if latest_conv_id:
@@ -296,6 +307,11 @@ def get_global_state(
             lt_in = sum(int(t.get("input_tokens") or 0) for t in lt_rows)
             lt_cache = sum(int(t.get("cache_read_tokens") or 0) for t in lt_rows)
             lt_denom = lt_in + lt_cache
+            lt_last_model = str(lt_rows[-1].get("model_id") or "") if lt_rows else ""
+            lt_spec = pricing.resolve_model(lt_last_model, matrix) if lt_last_model else None
+            lt_model_window = (
+                lt_spec.context_window if lt_spec is not None and lt_spec.priced else 1_048_576
+            )
             latest_chat = {
                 "conversation_id": latest_conv_id,
                 "session": dict(ls_row) if ls_row is not None else None,
@@ -319,8 +335,12 @@ def get_global_state(
                     if ls_row is not None
                     else 0,
                 },
+                "model_context_window": lt_model_window,
+                "context_compact_target_tokens": 150_000,
                 "context_budget_tokens": int(cfg.get("contextBudgetTokens") or 256_000),
             }
+
+        live_quota = quota.compute_live_quota_status(conn, acc_list)
 
         rollup_rows = conn.execute(
             """
@@ -367,6 +387,7 @@ def get_global_state(
             },
             "autonomy": autonomy,
             "quota_snapshots": latest_snapshots,
+            "live_quota": live_quota,
             "archetype_matrix": archetype_matrix,
             "monthly_rollups": monthly_rollups,
             "recommendation": recommendation,

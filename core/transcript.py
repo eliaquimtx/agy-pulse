@@ -125,6 +125,33 @@ def classify_archetype(tool_counts: dict[str, int], tool_error_count: int) -> st
     return "chat"
 
 
+_TIER_RANK: dict[str, int] = {"T4": 1, "T3": 2, "T2": 3, "T1": 4}
+_QUICK_CORRECTION_SEC = 45.0
+
+
+def _merge_step_tools(
+    conn: sqlite3.Connection,
+    conversation_id: str,
+    task_seq: int,
+    delta_tool_counts: dict[str, int],
+) -> dict[str, int]:
+    """Combine tool counts from persisted steps_rollup with current delta."""
+    merged = dict(delta_tool_counts)
+    rows = conn.execute(
+        """
+        SELECT tool_name, COUNT(*) AS c
+        FROM steps_rollup
+        WHERE conversation_id = ? AND task_seq = ? AND tool_name IS NOT NULL AND tool_name != ''
+        GROUP BY tool_name
+        """,
+        (conversation_id, task_seq),
+    ).fetchall()
+    for r in rows:
+        name = str(r["tool_name"])
+        merged[name] = max(merged.get(name, 0), int(r["c"]))
+    return merged
+
+
 def extract_subagent_refs(events: list[dict[str, object]]) -> list[tuple[str, str]]:
     refs: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -361,7 +388,33 @@ def ingest_delta(
     inf_to_tool = (
         round(inference_calls / tool_calls_count, 4) if tool_calls_count > 0 else 0.0
     )
-    archetype = classify_archetype(tool_counts, tool_error_count)
+
+    existing_task = conn.execute(
+        "SELECT task_archetype, tool_error_count, tier FROM tasks "
+        "WHERE conversation_id = ? AND task_seq = ?",
+        (conversation_id, task_seq),
+    ).fetchone()
+    cum_tool_errors = tool_error_count + (
+        int(existing_task["tool_error_count"]) if existing_task is not None else 0
+    )
+    merged_tools = _merge_step_tools(conn, conversation_id, task_seq, tool_counts)
+    archetype = classify_archetype(merged_tools, cum_tool_errors)
+    if (
+        archetype == "chat"
+        and existing_task is not None
+        and str(existing_task["task_archetype"] or "chat") != "chat"
+    ):
+        archetype = str(existing_task["task_archetype"])
+
+    # Detect implicit rework/correction without storing prompt text:
+    # 1) Upward tier escalation mid-task after tool errors
+    user_correction_flag = 0
+    if existing_task is not None and cum_tool_errors > 0:
+        prev_rank = _TIER_RANK.get(str(existing_task["tier"] or ""), 0)
+        curr_rank = _TIER_RANK.get(spec.tier, 0)
+        if prev_rank > 0 and curr_rank > prev_rank:
+            user_correction_flag = 1
+
     top_heavy = sorted(
         [{"tool": k, "bytes": v} for k, v in tool_bytes.items()],
         key=lambda x: int(x["bytes"]),
@@ -370,6 +423,31 @@ def ingest_delta(
 
     started_at = timestamps[0] if timestamps else now
     ended_at = (timestamps[-1] if timestamps else now) if finalize_task else None
+
+    # 2) Quick follow-up (< 45s after errors) or upward tier escalation flags previous task
+    if existing_task is None and task_seq > 1:
+        prev_task_row = conn.execute(
+            "SELECT id, ended_at, tier, tool_error_count FROM tasks "
+            "WHERE conversation_id = ? AND task_seq = ?",
+            (conversation_id, task_seq - 1),
+        ).fetchone()
+        if prev_task_row is not None and prev_task_row["ended_at"]:
+            t_prev_end = _parse_iso_ts(str(prev_task_row["ended_at"]))
+            t_curr_start = _parse_iso_ts(started_at)
+            prev_rank = _TIER_RANK.get(str(prev_task_row["tier"] or ""), 0)
+            curr_rank = _TIER_RANK.get(spec.tier, 0)
+            escalated = prev_rank > 0 and curr_rank > prev_rank
+            quick_followup = (
+                t_prev_end is not None
+                and t_curr_start is not None
+                and 0.0 <= (t_curr_start - t_prev_end) <= _QUICK_CORRECTION_SEC
+            )
+            if escalated or (quick_followup and int(prev_task_row["tool_error_count"] or 0) > 0):
+                conn.execute(
+                    "UPDATE tasks SET user_correction_flag = 1 WHERE id = ?",
+                    (int(prev_task_row["id"]),),
+                )
+
     t_start = _parse_iso_ts(started_at)
     t_end = _parse_iso_ts(timestamps[-1] if timestamps else now)
     duration_sec = (
@@ -392,9 +470,10 @@ def ingest_delta(
             task_archetype, inference_calls, tool_calls, tool_error_count,
             inference_to_tool_ratio, usd_equivalent, compaction_epoch,
             context_growth_per_turn, subagent_count, subagent_usd_equivalent,
+            user_correction_flag,
             top_heavy_tools_json, baseline_model_id, savings_usd_vs_baseline,
             project_name, model_matrix_version
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(conversation_id, task_seq) DO UPDATE SET
             ended_at = COALESCE(excluded.ended_at, tasks.ended_at),
             duration_sec = tasks.duration_sec + excluded.duration_sec,
@@ -405,11 +484,22 @@ def ingest_delta(
             input_tokens = tasks.input_tokens + excluded.input_tokens,
             cache_read_tokens = tasks.cache_read_tokens + excluded.cache_read_tokens,
             output_tokens = tasks.output_tokens + excluded.output_tokens,
-            cache_hit_ratio = excluded.cache_hit_ratio,
+            cache_hit_ratio = CASE
+                WHEN (tasks.input_tokens + excluded.input_tokens + tasks.cache_read_tokens + excluded.cache_read_tokens) > 0
+                THEN ROUND(
+                    CAST(tasks.cache_read_tokens + excluded.cache_read_tokens AS REAL)
+                    / (tasks.input_tokens + excluded.input_tokens + tasks.cache_read_tokens + excluded.cache_read_tokens),
+                    4
+                )
+                ELSE tasks.cache_hit_ratio
+            END,
             cache_miss_events = tasks.cache_miss_events + excluded.cache_miss_events,
             context_after_tokens = CASE WHEN excluded.context_after_tokens > 0 THEN excluded.context_after_tokens ELSE tasks.context_after_tokens END,
             context_delta_tokens = tasks.context_delta_tokens + excluded.context_delta_tokens,
-            task_archetype = excluded.task_archetype,
+            task_archetype = CASE
+                WHEN excluded.task_archetype != 'chat' THEN excluded.task_archetype
+                ELSE tasks.task_archetype
+            END,
             inference_calls = tasks.inference_calls + excluded.inference_calls,
             tool_calls = tasks.tool_calls + excluded.tool_calls,
             tool_error_count = tasks.tool_error_count + excluded.tool_error_count,
@@ -419,7 +509,11 @@ def ingest_delta(
             context_growth_per_turn = excluded.context_growth_per_turn,
             subagent_count = tasks.subagent_count + excluded.subagent_count,
             subagent_usd_equivalent = tasks.subagent_usd_equivalent + excluded.subagent_usd_equivalent,
-            top_heavy_tools_json = excluded.top_heavy_tools_json,
+            user_correction_flag = MAX(tasks.user_correction_flag, excluded.user_correction_flag),
+            top_heavy_tools_json = CASE
+                WHEN excluded.top_heavy_tools_json != '[]' THEN excluded.top_heavy_tools_json
+                ELSE tasks.top_heavy_tools_json
+            END,
             savings_usd_vs_baseline = tasks.savings_usd_vs_baseline + excluded.savings_usd_vs_baseline
         """,
         (
@@ -451,6 +545,7 @@ def ingest_delta(
             ctx_growth,
             subagent_count,
             subagent_usd,
+            user_correction_flag,
             json.dumps(top_heavy),
             baseline_model_id,
             cf["savings_usd"],

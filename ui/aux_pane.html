@@ -11,7 +11,12 @@
     .hero { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
     .hero h1 { margin: 0; font-size: 20px; font-weight: 900; letter-spacing: -0.02em; }
     .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-    .filter-bar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 4px; border-radius: 16px; background: var(--card-muted); }
+    .filter-bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 4px; border-radius: 16px; background: var(--card-muted); }
+    .quota-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+    .quota-acc { padding: 8px 10px; border-radius: 14px; background: var(--card-muted); display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); }
+    .quota-acc.active { border-color: var(--primary); }
+    .quota-win { display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
+    .rec-hero { padding: 10px 12px; border-radius: 14px; background: var(--card-muted); border: 1px solid var(--border-strong); display: flex; flex-direction: column; gap: 6px; }
     .filter-btn { border: 0; background: transparent; color: var(--muted-fg); font-weight: 800; font-size: 11px; padding: 6px 8px; border-radius: 12px; cursor: pointer; }
     .filter-btn[aria-pressed="true"] { background: var(--primary); color: var(--on-colored); }
     .section-hidden { display: none !important; }
@@ -52,9 +57,50 @@
 
     <nav class="filter-bar" aria-label="Filtro de visualização">
       <button class="filter-btn" data-view="all" aria-pressed="true" type="button">Tudo</button>
+      <button class="filter-btn" data-view="recommendations" aria-pressed="false" type="button">Recomendações</button>
       <button class="filter-btn" data-view="telemetry" aria-pressed="false" type="button">Telemetria</button>
       <button class="filter-btn" data-view="chat" aria-pressed="false" type="button">Chat Atual</button>
     </nav>
+
+    <!-- Dedicated Recommendations Hub (Adaptive Bandit) -->
+    <section id="recommendations-hub" class="glass-card hover-glow card" data-group="recommendations" aria-label="Área de Recomendações">
+      <div class="row">
+        <span class="meta-label">Recomendações (Bandit Adaptativo)</span>
+        <span id="bandit-progress-badge" class="badge badge-subtle tabular-nums">0 / 25 tarefas</span>
+      </div>
+      <div class="controls-grid">
+        <select id="rec-archetype" class="select" aria-label="Arquétipo">
+          <option value="code_edit">code_edit</option>
+          <option value="debug">debug</option>
+          <option value="refactor">refactor</option>
+          <option value="plan">plan</option>
+          <option value="research">research</option>
+          <option value="ops">ops</option>
+          <option value="chat">chat</option>
+        </select>
+        <select id="rec-context" class="select" aria-label="Contexto">
+          <option value="40000">Ctx &lt;60k</option>
+          <option value="100000">Ctx 60–150k</option>
+          <option value="180000">Ctx ≥150k</option>
+        </select>
+      </div>
+      <div id="bandit-progress-wrap" class="progress-track">
+        <div id="bandit-bar" class="progress-fill" style="width: 0%"></div>
+      </div>
+      <div id="bandit-evidence" class="rec-hero">
+        <div id="bandit-hint" style="font-size:12px;color:var(--muted-fg);">
+          Colete 25 tarefas reais para desbloquear recomendações personalizadas por arquétipo e tamanho de contexto.
+        </div>
+      </div>
+      <div id="bandit-ranking-wrap" class="table-wrap" style="display:none;">
+        <table class="table">
+          <thead>
+            <tr><th>#</th><th>Modelo</th><th>Tier</th><th>Pool</th><th>N</th><th>Suc.</th><th>$/T</th></tr>
+          </thead>
+          <tbody id="bandit-ranking-body"></tbody>
+        </table>
+      </div>
+    </section>
 
     <!-- Global KPIs (synced with Telemetry Dashboard) -->
     <section class="kpi-grid-4" data-group="telemetry" aria-label="KPIs Globais">
@@ -76,11 +122,11 @@
       </div>
     </section>
 
-    <!-- Multi-Account Timeline & Quota Autonomy -->
-    <section class="glass-card hover-glow card" data-group="telemetry" aria-label="Timeline Multi-Conta">
+    <!-- Multi-Account Timeline & Live Quota -->
+    <section class="glass-card hover-glow card" data-group="telemetry" aria-label="Timeline Multi-Conta e Cotas">
       <div class="row">
         <div>
-          <span class="meta-label">Timeline Multi-Conta</span>
+          <span class="meta-label">Cota Viva &amp; Timeline Multi-Conta</span>
           <div id="autonomy-summary" class="tabular-nums" style="font-size:11.5px;margin-top:2px;">Autonomia combinada: —</div>
         </div>
         <div class="actions">
@@ -89,14 +135,19 @@
           <button class="btn btn-sm zoom-btn" data-zoom="30d" type="button">30d</button>
         </div>
       </div>
+      <div id="live-quota-grid" class="quota-grid" aria-label="Cota restante por conta"></div>
       <svg id="timeline-svg" class="timeline-svg" viewBox="0 0 800 72" preserveAspectRatio="none" aria-label="Blocos de atividade por conta"></svg>
       <div class="row">
         <div id="account-chips" class="actions"></div>
       </div>
       <div class="row">
-        <select id="exhaust-win" class="select" style="width:auto;flex:1;min-width:130px;" aria-label="Janela esgotada">
-          <option value="5h">Cota 5h acabou</option>
-          <option value="weekly">Cota Semanal acabou</option>
+        <select id="cal-pool" class="select" style="width:auto;min-width:110px;" aria-label="Pool da cota">
+          <option value="gemini">Pool: Gemini</option>
+          <option value="claude_gpt">Pool: Claude</option>
+        </select>
+        <select id="exhaust-win" class="select" style="width:auto;flex:1;min-width:120px;" aria-label="Janela esgotada">
+          <option value="5h">Janela 5h</option>
+          <option value="weekly">Janela Semanal</option>
         </select>
         <button id="btn-exhaust" class="btn btn-accent btn-sm" type="button">Cota acabou → Trocar</button>
       </div>
@@ -109,9 +160,10 @@
     <!-- Current Chat Context & Tasks -->
     <section class="glass-card hover-glow card" data-group="chat" aria-label="Resumo do contexto">
       <div class="row">
-        <span class="meta-label">Chat Atual — Budget de Contexto</span>
-        <span id="ctx-ratio" class="badge tabular-nums">0k / 256k</span>
+        <span class="meta-label">Chat Atual — Janela &amp; Meta /compact</span>
+        <span id="ctx-ratio" class="badge tabular-nums">0k / 1.0M</span>
       </div>
+      <div id="ctx-sub" class="meta-label tabular-nums">Meta /compact: 150k · Teto operacional: 256k</div>
       <div class="progress-track">
         <div id="ctx-bar" class="progress-fill" style="width: 0%"></div>
       </div>
@@ -175,22 +227,6 @@
       <div id="refresh-models-out" class="status-line"></div>
     </section>
 
-    <!-- Recommendations Panel (Phase 1 -> Phase 2 Bandit) -->
-    <section class="glass-card hover-glow card" data-group="telemetry" aria-label="Recomendações">
-      <div class="row">
-        <span class="meta-label">Motor Adaptativo (Bandit — Fase 2)</span>
-        <span id="bandit-progress-badge" class="badge badge-subtle tabular-nums">0 / 25 tarefas</span>
-      </div>
-      <div id="bandit-progress-wrap" class="progress-track">
-        <div id="bandit-bar" class="progress-fill" style="width: 0%"></div>
-      </div>
-      <div id="bandit-evidence" style="display:flex;flex-direction:column;gap:6px;font-size:12px;">
-        <div id="bandit-hint" style="color:var(--muted-fg);">
-          Colete 25 tarefas reais para desbloquear recomendações personalizadas por arquétipo e tamanho de contexto.
-        </div>
-      </div>
-    </section>
-
     <!-- Settings Panel -->
     <section id="settings-section" class="glass-card hover-glow card" data-group="telemetry" aria-label="Configurações">
       <span class="meta-label">Configurações</span>
@@ -226,7 +262,11 @@
       darkMq.addEventListener('change', (e) => setTheme(e.matches));
 
       const CAT_COLORS = ['var(--primary)', 'var(--accent)', 'var(--status-info)', 'var(--status-ok)', 'var(--status-warn)'];
-      const fmtK = (n) => `${Math.round((Number(n) || 0) / 1000)}k`;
+      const fmtK = (n) => {
+        const val = Number(n) || 0;
+        if (val >= 1000000) return `${(val / 1000000).toFixed(val % 1000000 === 0 ? 0 : 1)}M`;
+        return `${Math.round(val / 1000)}k`;
+      };
       const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
       const params = new URLSearchParams(window.location.search);
       const doFetch = (window.sidecar && window.sidecar.fetch) || fetch;
@@ -355,29 +395,9 @@
         });
 
         const totalTasks = Number(k.total_tasks) || 0;
-        const pct = Math.min(100, Math.round((totalTasks / 25) * 100));
-        const rec = state.recommendation || {};
-        const progWrap = document.getElementById('bandit-progress-wrap');
-        const evEl = document.getElementById('bandit-evidence');
-        const badgeEl = document.getElementById('bandit-progress-badge');
-        if (rec.mode === 'bandit') {
-          if (progWrap) progWrap.style.display = 'none';
-          badgeEl.className = 'badge badge-ok tabular-nums';
-          badgeEl.textContent = `Bandit Ativo • ${Math.round((Number(rec.confidence) || 0) * 100)}% conf.`;
-          const csHtml = rec.cold_start_candidate
-            ? `<div class="meta-label">Exploração (cold-start): <span class="badge badge-accent">${esc(rec.cold_start_candidate)}</span></div>`
-            : '';
-          evEl.innerHTML =
-            `<div class="row"><span><strong>${esc(rec.recommended_model_id || '')}</strong> <span class="badge badge-subtle">${esc(rec.recommended_tier || 'T2')}</span></span>` +
-            `<span class="badge badge-ok tabular-nums">-${(Number(rec.estimated_savings_pct) || 0).toFixed(1)}% custo</span></div>` +
-            `<div style="color:var(--muted-fg);">${esc(rec.evidence_summary || '')}</div>` +
-            csHtml;
-        } else {
-          if (progWrap) progWrap.style.display = '';
-          badgeEl.className = 'badge badge-subtle tabular-nums';
-          badgeEl.textContent = `${totalTasks} / 25 tarefas coletadas`;
-          document.getElementById('bandit-bar').style.width = `${pct}%`;
-          evEl.innerHTML = `<div id="bandit-hint" style="color:var(--muted-fg);">${esc(rec.evidence_summary || 'Colete 25 tarefas reais para desbloquear recomendações personalizadas por arquétipo e tamanho de contexto.')}</div>`;
+        renderLiveQuota(state.live_quota || []);
+        if (!userSimulatedRec) {
+          renderRecommendation(state.recommendation || {}, totalTasks);
         }
 
         const settingsSec = document.getElementById('settings-section');
@@ -393,18 +413,117 @@
         }
       }
 
+      let userSimulatedRec = false;
+
+      function renderLiveQuota(liveQ) {
+        const qGrid = document.getElementById('live-quota-grid');
+        if (!qGrid) return;
+        qGrid.innerHTML = '';
+        (liveQ || []).forEach((accQ) => {
+          const box = document.createElement('div');
+          box.className = `quota-acc${accQ.is_active ? ' active' : ''}`;
+          const wins = Array.isArray(accQ.windows) ? accQ.windows : [];
+          const calWins = wins.filter((w) => w.calibrated);
+          const showWins = calWins.length ? calWins : wins.filter((w) => w.pool === 'gemini');
+          let html = `<div class="row"><strong>${esc(accQ.label)}</strong>${accQ.is_active ? '<span class="badge">Ativa</span>' : ''}</div>`;
+          showWins.forEach((w) => {
+            const pLbl = w.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
+            const wLbl = w.window_type === '5h' ? '5h' : 'Sem.';
+            if (!w.calibrated) {
+              html += `<div class="quota-win"><div class="row"><span>${pLbl} ${wLbl}</span><span class="meta-label">—</span></div><div class="progress-track"><div class="progress-fill" style="width:0%"></div></div></div>`;
+            } else {
+              const rem = Number(w.estimated_remaining_pct ?? w.snapshot_pct ?? 0);
+              const color = rem <= 20 ? 'var(--status-danger)' : rem <= 45 ? 'var(--status-warn)' : 'var(--status-ok)';
+              html += `<div class="quota-win"><div class="row"><span>${pLbl} ${wLbl}</span><strong class="tabular-nums">${rem.toFixed(0)}%</strong></div><div class="progress-track"><div class="progress-fill" style="width:${Math.max(0, Math.min(100, rem))}%;background:${color}"></div></div></div>`;
+            }
+          });
+          box.innerHTML = html;
+          qGrid.appendChild(box);
+        });
+      }
+
+      function renderRecommendation(rec, totalTasksOverride) {
+        const totalTasks = Number(rec.observed_tasks ?? totalTasksOverride ?? 0);
+        const pct = Math.min(100, Math.round((totalTasks / 25) * 100));
+        const progWrap = document.getElementById('bandit-progress-wrap');
+        const evEl = document.getElementById('bandit-evidence');
+        const badgeEl = document.getElementById('bandit-progress-badge');
+        const rankWrap = document.getElementById('bandit-ranking-wrap');
+        const rankBody = document.getElementById('bandit-ranking-body');
+
+        if (rec.task_archetype && !userSimulatedRec) {
+          const selA = document.getElementById('rec-archetype');
+          if (selA && [...selA.options].some((o) => o.value === rec.task_archetype)) {
+            selA.value = rec.task_archetype;
+          }
+        }
+
+        if (rec.mode === 'bandit') {
+          if (progWrap) progWrap.style.display = 'none';
+          badgeEl.className = 'badge badge-ok tabular-nums';
+          badgeEl.textContent = `Bandit • ${Math.round((Number(rec.confidence) || 0) * 100)}%`;
+          const poolTag = rec.recommended_pool === 'claude_gpt'
+            ? '<span class="badge badge-warn">Pool Claude</span>'
+            : '<span class="badge badge-subtle">Pool Gemini</span>';
+          const csHtml = rec.cold_start_candidate
+            ? `<div class="meta-label">Exploração: <span class="badge badge-accent">${esc(rec.cold_start_candidate)}</span></div>`
+            : '';
+          evEl.innerHTML =
+            `<div class="row"><span><strong>${esc(rec.recommended_model_id || '')}</strong> <span class="badge">${esc(rec.recommended_tier || 'T2')}</span> ${poolTag}</span>` +
+            `<span class="badge badge-ok tabular-nums">-${(Number(rec.estimated_savings_pct) || 0).toFixed(1)}%</span></div>` +
+            `<div style="font-size:11.5px;color:var(--muted-fg);">${esc(rec.evidence_summary || '')}</div>` +
+            csHtml;
+          const rankings = Array.isArray(rec.rankings) ? rec.rankings : [];
+          if (rankWrap && rankBody && rankings.length) {
+            rankWrap.style.display = '';
+            rankBody.innerHTML = '';
+            rankings.slice(0, 3).forEach((r, idx) => {
+              const tr = document.createElement('tr');
+              tr.innerHTML = `<td class="tabular-nums">#${idx + 1}</td><td><strong>${esc(r.model_id)}</strong></td><td>${esc(r.tier)}</td><td>${r.pool === 'claude_gpt' ? 'Claude' : 'Gem'}</td><td class="tabular-nums">${Number(r.sample_count) || 0}</td><td class="tabular-nums">${Number(r.success_rate_pct || 0).toFixed(0)}%</td><td class="tabular-nums">$${Number(r.ewma_cost_per_turn_usd || 0).toFixed(3)}</td>`;
+              rankBody.appendChild(tr);
+            });
+          } else if (rankWrap) {
+            rankWrap.style.display = 'none';
+          }
+        } else {
+          if (progWrap) progWrap.style.display = '';
+          badgeEl.className = 'badge badge-subtle tabular-nums';
+          badgeEl.textContent = totalTasks >= 25 ? `Prior` : `${totalTasks} / 25`;
+          document.getElementById('bandit-bar').style.width = `${pct}%`;
+          evEl.innerHTML =
+            `<div class="row"><span><strong>${esc(rec.recommended_model_id || 'gemini-4-neon-low')}</strong> <span class="badge badge-subtle">${esc(rec.recommended_tier || 'T2')}</span></span><span class="badge badge-subtle">Prior</span></div>` +
+            `<div id="bandit-hint" style="font-size:11.5px;color:var(--muted-fg);">${esc(rec.evidence_summary || 'Colete 25 tarefas reais para ativar o Bandit.')}</div>`;
+          if (rankWrap) rankWrap.style.display = 'none';
+        }
+      }
+
+      async function queryRec() {
+        userSimulatedRec = true;
+        const arch = document.getElementById('rec-archetype').value;
+        const ctx = document.getElementById('rec-context').value;
+        const rec = await api(`/api/recommendation?task_archetype=${encodeURIComponent(arch)}&context_tokens=${encodeURIComponent(ctx)}`);
+        renderRecommendation(rec);
+      }
+
       function renderChat(data) {
         const totals = data.totals || {};
         const report = data.contextReport || {};
         const hasReport = typeof report.used_tokens === 'number' && !report.error;
+        const modelWindow = data.model_context_window || report.max_tokens || 1048576;
         const budget = data.context_budget_tokens || 256000;
+        const compactTarget = data.context_compact_target_tokens || 150000;
         const ctx = hasReport ? report.used_tokens : (totals.peak_context_tokens || 0);
+        const winPct = Math.min(100, Math.round((ctx / modelWindow) * 100));
         const pct = Math.min(100, Math.round((ctx / budget) * 100));
 
         document.getElementById('conv-meta').textContent = data.conversation_id
           ? `Chat ${data.conversation_id.slice(0, 8)}… • ${data.active_account ? data.active_account.label : data.active_account_id}${report.model ? ` • ${report.model}` : ''}`
           : 'Telemetria Unificada • 3 Contas';
-        document.getElementById('ctx-ratio').textContent = `${fmtK(ctx)} / ${fmtK(budget)} (${pct}%)`;
+        document.getElementById('ctx-ratio').textContent = `${fmtK(ctx)} / ${fmtK(modelWindow)} janela (${winPct}%)`;
+        const ctxSub = document.getElementById('ctx-sub');
+        if (ctxSub) {
+          ctxSub.textContent = `Meta /compact: ${fmtK(compactTarget)} · Teto operacional: ${fmtK(budget)} (${pct}% da meta)`;
+        }
         const bar = document.getElementById('ctx-bar');
         bar.style.width = `${pct}%`;
         bar.className = `progress-fill ${ctx >= 150000 ? 'danger' : ctx >= 120000 ? 'warn' : ''}`.trim();
@@ -486,8 +605,10 @@
         });
       });
 
-      document.getElementById('btn-refresh').addEventListener('click', () => load().catch(() => {}));
+      document.getElementById('btn-refresh').addEventListener('click', () => { userSimulatedRec = false; load().catch(() => {}); });
       document.getElementById('btn-popup').addEventListener('click', () => api('/api/popup/toggle', {}).catch(() => {}));
+      document.getElementById('rec-archetype').addEventListener('change', () => queryRec().catch(() => {}));
+      document.getElementById('rec-context').addEventListener('change', () => queryRec().catch(() => {}));
 
       document.getElementById('btn-exhaust').addEventListener('click', async () => {
         if (!lastGlobal || !lastGlobal.accounts || !lastGlobal.accounts.length) return;
@@ -496,7 +617,7 @@
         await api('/api/accounts/switch', {
           target_account_id: nextAcc.id,
           exhausted_window: document.getElementById('exhaust-win').value,
-          pool: 'gemini',
+          pool: document.getElementById('cal-pool').value,
         });
         load();
       });
@@ -505,7 +626,7 @@
         const pct = Math.max(0, Math.min(100, Number(document.getElementById('cal-pct').value) || 0));
         await api('/api/quota/calibrate', {
           account_id: (lastGlobal && lastGlobal.active_account_id) || 'acc-1',
-          pool: 'gemini',
+          pool: document.getElementById('cal-pool').value,
           window_type: document.getElementById('exhaust-win').value,
           remaining_fraction: pct / 100,
         });

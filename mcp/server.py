@@ -164,17 +164,41 @@ def get_recommendation(
     }
 
 
-def sync_catalog() -> dict[str, Any]:
-    """Phase 1 catalog status check (full pydantic/genai-prices sync ships in Phase 2)."""
+def sync_catalog(
+    source_url: str = "",
+    raw_payload: dict[str, Any] | list[Any] | None = None,
+) -> dict[str, Any]:
+    """On-demand reviewable diff against pydantic/genai-prices (never mutates model-matrix.json)."""
     matrix = pricing.load_matrix()
     models = matrix.get("models", {})
-    return {
-        "status": "phase1_local_matrix",
-        "synced": False,
-        "model_count": len(models) if isinstance(models, dict) else 0,
-        "model_matrix_health": pricing.check_matrix_health(matrix),
-        "message": "Using local model-matrix.json; on-demand genai-prices sync is scheduled for Phase 2.",
-    }
+    url = (source_url or "").strip() or pricing.GENAI_PRICES_URL
+    try:
+        diff = pricing.fetch_genai_prices_diff(
+            matrix,
+            source_url=url,
+            raw_payload=raw_payload,
+        )
+        return {
+            "status": "preview_ready",
+            "synced": False,
+            "model_count": len(models) if isinstance(models, dict) else 0,
+            "model_matrix_health": pricing.check_matrix_health(matrix),
+            "diff": diff,
+            "message": (
+                f"Reviewable diff ready: {len(diff['added'])} added, "
+                f"{len(diff['price_changes'])} price changes, "
+                f"{diff['unchanged_count']} unchanged. Call app_apply_price_sync to apply."
+            ),
+        }
+    except (urllib.error.URLError, OSError, json.JSONDecodeError, ValueError) as exc:
+        return {
+            "status": "fetch_failed",
+            "synced": False,
+            "model_count": len(models) if isinstance(models, dict) else 0,
+            "model_matrix_health": pricing.check_matrix_health(matrix),
+            "error": str(exc),
+            "message": "Could not fetch genai-prices; local model-matrix.json remains unchanged.",
+        }
 
 
 # --- App-only tools (hidden from LLM context) ---------------------------------
@@ -250,6 +274,59 @@ def app_update_settings(
     settings_path: Path | None = None,
 ) -> dict[str, Any]:
     return queries.handle_update_settings(patch, settings_path=settings_path)
+
+
+def app_get_recommendation(
+    task_archetype: str = "code_edit",
+    context_tokens: int = 0,
+    lambda_profile: str = "",
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.handle_get_recommendation(
+        {
+            "task_archetype": task_archetype,
+            "context_tokens": context_tokens,
+            "lambda_profile": lambda_profile,
+        },
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+
+
+def app_preview_price_sync(
+    source_url: str = "",
+    raw_payload: dict[str, Any] | list[Any] | None = None,
+) -> dict[str, Any]:
+    return queries.handle_preview_price_sync(
+        {
+            "source_url": source_url,
+            "raw_payload": raw_payload,
+        }
+    )
+
+
+def app_apply_price_sync(
+    updates: list[dict[str, Any]],
+    matrix_json_path: str = "",
+) -> dict[str, Any]:
+    return queries.handle_apply_price_sync(
+        {
+            "updates": updates,
+            "matrix_json_path": matrix_json_path,
+        }
+    )
+
+
+def app_run_rollup(
+    cutoff_iso: str = "",
+    days: int = 90,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.handle_run_rollup(
+        {"cutoff_iso": cutoff_iso, "days": days},
+        db_path=db_path,
+    )
 
 
 def app_toggle_popup(runtime_state_path: Path | None = None) -> dict[str, Any]:
@@ -387,6 +464,26 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "meta": APP_ONLY_META,
         "handler": app_start_model_refresh,
     },
+    "app_get_recommendation": {
+        "title": "App Get Recommendation",
+        "meta": APP_ONLY_META,
+        "handler": app_get_recommendation,
+    },
+    "app_preview_price_sync": {
+        "title": "App Preview Price Sync",
+        "meta": APP_ONLY_META,
+        "handler": app_preview_price_sync,
+    },
+    "app_apply_price_sync": {
+        "title": "App Apply Price Sync",
+        "meta": APP_ONLY_META,
+        "handler": app_apply_price_sync,
+    },
+    "app_run_rollup": {
+        "title": "App Run 90-Day Rollup",
+        "meta": APP_ONLY_META,
+        "handler": app_run_rollup,
+    },
 }
 
 
@@ -509,6 +606,30 @@ def build_fastmcp_server() -> Any:
     @server.tool(name="app_start_model_refresh", meta=APP_ONLY_META)
     def _tool_app_start_model_refresh(project_id: str = "") -> dict[str, Any]:
         return app_start_model_refresh(project_id=project_id)
+
+    @server.tool(name="app_get_recommendation", meta=APP_ONLY_META)
+    def _tool_app_get_recommendation(
+        task_archetype: str = "code_edit",
+        context_tokens: int = 0,
+        lambda_profile: str = "",
+    ) -> dict[str, Any]:
+        return app_get_recommendation(
+            task_archetype=task_archetype,
+            context_tokens=context_tokens,
+            lambda_profile=lambda_profile,
+        )
+
+    @server.tool(name="app_preview_price_sync", meta=APP_ONLY_META)
+    def _tool_app_preview_price_sync(source_url: str = "") -> dict[str, Any]:
+        return app_preview_price_sync(source_url=source_url)
+
+    @server.tool(name="app_apply_price_sync", meta=APP_ONLY_META)
+    def _tool_app_apply_price_sync(updates: list[dict[str, Any]]) -> dict[str, Any]:
+        return app_apply_price_sync(updates=updates)
+
+    @server.tool(name="app_run_rollup", meta=APP_ONLY_META)
+    def _tool_app_run_rollup(cutoff_iso: str = "", days: int = 90) -> dict[str, Any]:
+        return app_run_rollup(cutoff_iso=cutoff_iso, days=days)
 
     return server
 

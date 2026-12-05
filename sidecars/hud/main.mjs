@@ -440,6 +440,18 @@ export async function startLoopbackServer(options = {}) {
     async startModelRefresh(body) {
       return startModelRefresh(body?.projectId || body?.project_id || '');
     },
+    async recommendation(body) {
+      return runQuery('recommendation', body || {}, envOverrides);
+    },
+    async previewPriceSync(body) {
+      return runQuery('preview-price-sync', body || {}, envOverrides);
+    },
+    async applyPriceSync(body) {
+      return runQuery('apply-price-sync', body || {}, envOverrides);
+    },
+    async runRollup(body) {
+      return runQuery('run-rollup', body || {}, envOverrides);
+    },
   };
 
   const server = http.createServer(async (req, res) => {
@@ -505,6 +517,41 @@ export async function startLoopbackServer(options = {}) {
       }
       if (method === 'POST' && pathname === '/api/models/refresh') {
         sendJson(res, 200, await handlers.startModelRefresh(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/recommendation') {
+        const archetype = parsed.searchParams.get('taskArchetype')
+          || parsed.searchParams.get('task_archetype')
+          || 'code_edit';
+        const contextTokens = Number(
+          parsed.searchParams.get('contextTokens')
+            || parsed.searchParams.get('context_tokens')
+            || 0,
+        );
+        const lambdaProfile = parsed.searchParams.get('lambdaProfile')
+          || parsed.searchParams.get('lambda_profile')
+          || '';
+        sendJson(
+          res,
+          200,
+          await handlers.recommendation({
+            task_archetype: archetype,
+            context_tokens: Number.isFinite(contextTokens) ? contextTokens : 0,
+            lambda_profile: lambdaProfile,
+          }),
+        );
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/pricing/sync-preview') {
+        sendJson(res, 200, await handlers.previewPriceSync(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/pricing/sync-apply') {
+        sendJson(res, 200, await handlers.applyPriceSync(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/maintenance/rollup') {
+        sendJson(res, 200, await handlers.runRollup(await readJsonBody(req)));
         return;
       }
 
@@ -607,6 +654,10 @@ if (isMain) {
   app.api('/api/settings', async (data) => loopback.handlers.updateSettings(data || {}), 'POST');
   app.api('/api/popup/toggle', async () => loopback.handlers.popupToggle(), 'POST');
   app.api('/api/models/refresh', async (data) => loopback.handlers.startModelRefresh(data || {}), 'POST');
+  app.api('/api/recommendation', async (data) => loopback.handlers.recommendation(data || {}), 'GET');
+  app.api('/api/pricing/sync-preview', async (data) => loopback.handlers.previewPriceSync(data || {}), 'POST');
+  app.api('/api/pricing/sync-apply', async (data) => loopback.handlers.applyPriceSync(data || {}), 'POST');
+  app.api('/api/maintenance/rollup', async (data) => loopback.handlers.runRollup(data || {}), 'POST');
 
   app.run();
   refreshCatalog();

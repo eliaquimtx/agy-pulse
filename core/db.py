@@ -234,3 +234,122 @@ def init_db(db_path: Path | None = None) -> int:
         return current_version
     finally:
         conn.close()
+
+
+def run_90d_rollup(conn: sqlite3.Connection, cutoff_iso: str) -> dict[str, int]:
+    """Idempotently aggregate tasks older than cutoff_iso into monthly_rollups and prune raw rows.
+
+    Subagent sessions (is_subagent = 1) are excluded from monthly_rollups aggregates
+    and pruned from raw tables when older than cutoff_iso.
+    """
+    with conn:
+        old_rows = conn.execute(
+            """
+            SELECT
+                t.id,
+                t.conversation_id,
+                t.task_seq,
+                COALESCE(s.is_subagent, 0) AS is_subagent
+            FROM tasks t
+            LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+            WHERE COALESCE(t.ended_at, t.started_at) < ?
+            """,
+            (cutoff_iso,),
+        ).fetchall()
+
+        if not old_rows:
+            return {
+                "rolled_up_tasks": 0,
+                "pruned_steps": 0,
+                "pruned_subagent_tasks": 0,
+                "rollup_groups_updated": 0,
+            }
+
+        primary_count = sum(1 for r in old_rows if int(r["is_subagent"]) == 0)
+        subagent_count = len(old_rows) - primary_count
+
+        agg_rows = conn.execute(
+            """
+            SELECT
+                substr(COALESCE(t.ended_at, t.started_at), 1, 7) AS month_key,
+                t.account_id,
+                t.model_id,
+                t.task_archetype,
+                COUNT(*) AS task_count,
+                COALESCE(SUM(t.input_tokens), 0) AS total_input_tokens,
+                COALESCE(SUM(t.cache_read_tokens), 0) AS total_cache_read_tokens,
+                COALESCE(SUM(t.output_tokens), 0) AS total_output_tokens,
+                COALESCE(SUM(t.usd_equivalent + t.subagent_usd_equivalent), 0.0) AS total_usd_equivalent,
+                COALESCE(SUM(t.savings_usd_vs_baseline), 0.0) AS total_savings_usd,
+                COALESCE(SUM(t.duration_sec), 0.0) AS total_duration_sec
+            FROM tasks t
+            LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+            WHERE COALESCE(t.ended_at, t.started_at) < ?
+              AND COALESCE(s.is_subagent, 0) = 0
+            GROUP BY month_key, t.account_id, t.model_id, t.task_archetype
+            """,
+            (cutoff_iso,),
+        ).fetchall()
+
+        if agg_rows:
+            conn.executemany(
+                """
+                INSERT INTO monthly_rollups(
+                    month_key, account_id, model_id, task_archetype,
+                    task_count, total_input_tokens, total_cache_read_tokens,
+                    total_output_tokens, total_usd_equivalent,
+                    total_savings_usd, total_duration_sec
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(month_key, account_id, model_id, task_archetype) DO UPDATE SET
+                    task_count = task_count + excluded.task_count,
+                    total_input_tokens = total_input_tokens + excluded.total_input_tokens,
+                    total_cache_read_tokens = total_cache_read_tokens + excluded.total_cache_read_tokens,
+                    total_output_tokens = total_output_tokens + excluded.total_output_tokens,
+                    total_usd_equivalent = total_usd_equivalent + excluded.total_usd_equivalent,
+                    total_savings_usd = total_savings_usd + excluded.total_savings_usd,
+                    total_duration_sec = total_duration_sec + excluded.total_duration_sec
+                """,
+                [
+                    (
+                        str(r["month_key"]),
+                        str(r["account_id"]),
+                        str(r["model_id"]),
+                        str(r["task_archetype"]),
+                        int(r["task_count"]),
+                        int(r["total_input_tokens"]),
+                        int(r["total_cache_read_tokens"]),
+                        int(r["total_output_tokens"]),
+                        round(float(r["total_usd_equivalent"]), 6),
+                        round(float(r["total_savings_usd"]), 6),
+                        round(float(r["total_duration_sec"]), 3),
+                    )
+                    for r in agg_rows
+                ],
+            )
+
+        pruned_steps = 0
+        for r in old_rows:
+            cur = conn.execute(
+                "DELETE FROM steps_rollup WHERE conversation_id = ? AND task_seq = ?",
+                (str(r["conversation_id"]), int(r["task_seq"])),
+            )
+            pruned_steps += max(0, int(cur.rowcount))
+
+        cur_old_steps = conn.execute(
+            "DELETE FROM steps_rollup WHERE ts < ?",
+            (cutoff_iso,),
+        )
+        pruned_steps += max(0, int(cur_old_steps.rowcount))
+
+        conn.execute(
+            "DELETE FROM tasks WHERE COALESCE(ended_at, started_at) < ?",
+            (cutoff_iso,),
+        )
+
+    return {
+        "rolled_up_tasks": primary_count,
+        "pruned_steps": pruned_steps,
+        "pruned_subagent_tasks": subagent_count,
+        "rollup_groups_updated": len(agg_rows),
+    }

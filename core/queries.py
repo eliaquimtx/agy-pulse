@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Ensure plugin root is on sys.path when executed as a standalone script.
@@ -9,7 +10,7 @@ _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
-from core import accounts, db, pricing, quota, settings, transcript
+from core import accounts, bandit, db, pricing, quota, settings, transcript
 
 
 def get_chat_state(
@@ -300,6 +301,28 @@ def get_global_state(
                 "context_budget_tokens": int(cfg.get("contextBudgetTokens") or 256_000),
             }
 
+        rollup_rows = conn.execute(
+            """
+            SELECT month_key, account_id, model_id, task_archetype,
+                   task_count, total_input_tokens, total_cache_read_tokens,
+                   total_output_tokens, total_usd_equivalent,
+                   total_savings_usd, total_duration_sec
+            FROM monthly_rollups
+            ORDER BY month_key DESC, task_count DESC
+            LIMIT 100
+            """
+        ).fetchall()
+        monthly_rollups = [dict(r) for r in rollup_rows]
+
+        lambda_profile = str(cfg.get("lambdaProfile") or "balanced")
+        recommendation = bandit.recommend_model(
+            conn,
+            task_archetype="code_edit",
+            context_tokens=int(latest_chat["totals"]["peak_context_tokens"] or 0),  # type: ignore[index]
+            matrix=matrix,
+            lambda_profile=lambda_profile,
+        )
+
         return {
             "kpis": kpis,
             "accounts": acc_list,
@@ -312,6 +335,8 @@ def get_global_state(
             "autonomy": autonomy,
             "quota_snapshots": latest_snapshots,
             "archetype_matrix": archetype_matrix,
+            "monthly_rollups": monthly_rollups,
+            "recommendation": recommendation,
             "recent_sessions": recent_sessions,
             "latest_chat": latest_chat,
             "model_matrix_health": matrix_health,
@@ -443,6 +468,81 @@ def handle_accounts_list(db_path: Path | None = None) -> dict[str, object]:
         conn.close()
 
 
+def handle_get_recommendation(
+    payload: dict[str, object],
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, object]:
+    db.init_db(db_path)
+    cfg = settings.load_settings(settings_path)
+    matrix = pricing.load_matrix()
+    archetype = str(payload.get("task_archetype") or "code_edit").strip().lower()
+    context_tokens = int(payload.get("context_tokens") or 0)
+    lambda_profile = str(
+        payload.get("lambda_profile") or cfg.get("lambdaProfile") or "balanced"
+    ).strip().lower()
+    min_tasks = int(payload.get("min_tasks") or 25)
+    refresh_state = bool(payload.get("refresh_state", False))
+
+    conn = db.connect(db_path)
+    try:
+        if refresh_state:
+            bandit.update_bandit_state(conn, matrix)
+        return bandit.recommend_model(
+            conn,
+            task_archetype=archetype,
+            context_tokens=context_tokens,
+            matrix=matrix,
+            lambda_profile=lambda_profile,
+            min_tasks=min_tasks,
+        )
+    finally:
+        conn.close()
+
+
+def handle_preview_price_sync(payload: dict[str, object]) -> dict[str, object]:
+    matrix_path_raw = str(payload.get("matrix_json_path") or "").strip()
+    matrix_path = Path(matrix_path_raw) if matrix_path_raw else None
+    matrix = pricing.load_matrix(matrix_json_path=matrix_path)
+    source_url = str(payload.get("source_url") or pricing.GENAI_PRICES_URL).strip()
+    raw_payload = payload.get("raw_payload")
+    return pricing.fetch_genai_prices_diff(
+        matrix,
+        source_url=source_url,
+        raw_payload=raw_payload if isinstance(raw_payload, (dict, list)) else None,
+    )
+
+
+def handle_apply_price_sync(payload: dict[str, object]) -> dict[str, object]:
+    updates = payload.get("updates")
+    if not isinstance(updates, list):
+        raise ValueError("updates must be a list of price update objects")
+    matrix_path_raw = str(payload.get("matrix_json_path") or "").strip()
+    target_path = (
+        Path(matrix_path_raw) if matrix_path_raw else pricing._default_matrix_path()
+    )
+    return pricing.apply_price_updates(target_path, updates)
+
+
+def handle_run_rollup(
+    payload: dict[str, object],
+    db_path: Path | None = None,
+) -> dict[str, object]:
+    db.init_db(db_path)
+    cutoff_iso = str(payload.get("cutoff_iso") or "").strip()
+    if not cutoff_iso:
+        days = max(1, int(payload.get("days") or 90))
+        cutoff_dt = datetime.now(timezone.utc) - timedelta(days=days)
+        cutoff_iso = cutoff_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    conn = db.connect(db_path)
+    try:
+        result = db.run_90d_rollup(conn, cutoff_iso)
+        return {"cutoff_iso": cutoff_iso, **result}
+    finally:
+        conn.close()
+
+
 def _parse_cli_payload(argv: list[str]) -> dict[str, object]:
     if len(argv) < 3:
         return {}
@@ -481,6 +581,14 @@ def main(argv: list[str] | None = None) -> int:
             out = handle_update_settings(payload)
         elif cmd == "accounts-list":
             out = handle_accounts_list()
+        elif cmd == "recommendation":
+            out = handle_get_recommendation(payload)
+        elif cmd == "preview-price-sync":
+            out = handle_preview_price_sync(payload)
+        elif cmd == "apply-price-sync":
+            out = handle_apply_price_sync(payload)
+        elif cmd == "run-rollup":
+            out = handle_run_rollup(payload)
         else:
             raise ValueError(f"Unknown command: {cmd}")
     except Exception as exc:

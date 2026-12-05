@@ -133,6 +133,16 @@
         </div>
 
         <div class="glass-card hover-glow card">
+          <div class="row">
+            <span class="meta-label">Recomendação (Bandit)</span>
+            <span id="hud-bandit-badge" class="badge badge-subtle tabular-nums">Prior</span>
+          </div>
+          <div id="bandit-evidence" style="font-size:11px;color:var(--muted-fg);">
+            Coletando tarefas para ativar recomendações adaptativas.
+          </div>
+        </div>
+
+        <div class="glass-card hover-glow card">
           <span class="meta-label">Calibração Rápida de Cota</span>
           <div class="row">
             <select id="cal-window" class="select" aria-label="Janela de calibração">
@@ -305,6 +315,22 @@
           document.getElementById('global-autonomy').textContent = comb
             ? `Autonomia combinada (3 contas): ${Number(comb).toFixed(1)}h`
             : 'Autonomia combinada: aguardando ciclos de cota';
+
+          const rec = glob.recommendation || {};
+          const hb = document.getElementById('hud-bandit-badge');
+          const hev = document.getElementById('bandit-evidence');
+          if (hb && hev) {
+            if (rec.mode === 'bandit') {
+              hb.className = 'badge badge-ok tabular-nums';
+              hb.textContent = `${rec.recommended_tier || 'T2'} • -${(Number(rec.estimated_savings_pct) || 0).toFixed(0)}%`;
+              hev.textContent = `${rec.recommended_model_id || ''} — ${rec.evidence_summary || ''}`;
+              document.getElementById('pill-model').title = `Recomendado: ${rec.recommended_model_id || ''}`;
+            } else {
+              hb.className = 'badge badge-subtle tabular-nums';
+              hb.textContent = `${Number(rec.observed_tasks || k.total_tasks || 0)}/25`;
+              hev.textContent = rec.evidence_summary || 'Coletando tarefas para ativar recomendações adaptativas.';
+            }
+          }
 
           renderAccounts(glob.accounts, glob.active_account_id);
           populateSettings(glob.settings);

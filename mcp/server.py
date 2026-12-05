@@ -122,21 +122,43 @@ def get_recommendation(
     task_archetype: str = "code_edit",
     tier: str = "",
     context_tokens: int = 0,
+    lambda_profile: str = "",
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Deterministic Phase 1 recommendation from model-matrix.json (upgraded to Bandit in Phase 2)."""
+    """Adaptive Phase 2 recommendation using Discounted Thompson Sampling with model-matrix prior fallback."""
     matrix = pricing.load_matrix()
     tiers_cfg = matrix.get("tiers", {})
-    archetype = (task_archetype or "code_edit").strip().lower()
-    resolved_tier = (tier or "").strip().upper() or _ARCHETYPE_DEFAULT_TIER.get(
-        archetype, "T2"
-    )
-    if resolved_tier not in ("T1", "T2", "T3", "T4"):
-        resolved_tier = "T2"
+    archetype = (task_archetype or "code_edit").strip().lower() or "code_edit"
+    pinned_tier = (tier or "").strip().upper()
 
-    tier_info = tiers_cfg.get(resolved_tier, {}) if isinstance(tiers_cfg, dict) else {}
-    primary_id = str(
-        tier_info.get("primary") if isinstance(tier_info, dict) else ""
-    ) or "gemini-4-neon-low"
+    bandit_rec = queries.handle_get_recommendation(
+        {
+            "task_archetype": archetype,
+            "context_tokens": max(0, int(context_tokens)),
+            "lambda_profile": lambda_profile,
+        },
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+
+    if pinned_tier in ("T1", "T2", "T3", "T4") and db_path is None:
+        resolved_tier = pinned_tier
+        tier_info = tiers_cfg.get(resolved_tier, {}) if isinstance(tiers_cfg, dict) else {}
+        primary_id = str(
+            tier_info.get("primary") if isinstance(tier_info, dict) else ""
+        ) or str(bandit_rec["recommended_model_id"])
+        mode = "prior"
+        source = "model-matrix"
+    else:
+        resolved_tier = str(bandit_rec.get("recommended_tier") or _ARCHETYPE_DEFAULT_TIER.get(archetype, "T2"))
+        if resolved_tier not in ("T1", "T2", "T3", "T4"):
+            resolved_tier = _ARCHETYPE_DEFAULT_TIER.get(archetype, "T2")
+        tier_info = tiers_cfg.get(resolved_tier, {}) if isinstance(tiers_cfg, dict) else {}
+        primary_id = str(bandit_rec.get("recommended_model_id") or "gemini-4-neon-low")
+        mode = str(bandit_rec.get("mode") or "prior")
+        source = "bandit" if mode == "bandit" else "model-matrix"
+
     escalation = (
         list(tier_info.get("escalation", []))
         if isinstance(tier_info, dict) and isinstance(tier_info.get("escalation"), list)
@@ -145,16 +167,27 @@ def get_recommendation(
     spec = pricing.resolve_model(primary_id, matrix)
 
     return {
-        "source": "model-matrix",
-        "phase": 1,
+        "source": source,
+        "phase": 2,
+        "mode": mode,
         "task_archetype": archetype,
         "tier": resolved_tier,
+        "recommended_tier": resolved_tier,
         "role": str(tier_info.get("role", "")) if isinstance(tier_info, dict) else "",
         "recommended_model": spec.model_id,
+        "recommended_model_id": spec.model_id,
         "display_name": spec.display_name,
         "escalation": escalation,
         "context_tokens": max(0, int(context_tokens)),
+        "context_bucket": bandit_rec.get("context_bucket", "small"),
         "context_window": spec.context_window,
+        "lambda_profile": bandit_rec.get("lambda_profile", "balanced"),
+        "confidence": bandit_rec.get("confidence", 0.0),
+        "evidence_summary": bandit_rec.get("evidence_summary", ""),
+        "estimated_savings_pct": bandit_rec.get("estimated_savings_pct", 0.0),
+        "cold_start_candidate": bandit_rec.get("cold_start_candidate"),
+        "observed_tasks": bandit_rec.get("observed_tasks", 0),
+        "min_tasks": bandit_rec.get("min_tasks", 25),
         "pricing_per_1m": {
             "input": spec.input_per_1m,
             "cached": spec.cached_per_1m,

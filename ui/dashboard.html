@@ -239,6 +239,7 @@
         <div id="tiers-list" style="display:flex;flex-direction:column;gap:6px;font-size:12px;"></div>
         <div class="row">
           <button id="btn-refresh-models" class="btn btn-accent btn-sm" type="button">Pesquisar modelos novos (--refresh-models)</button>
+          <button id="btn-sync-prices" class="btn btn-sm" type="button">Sincronizar Preços (genai-prices)</button>
         </div>
         <div id="refresh-models-out" class="status-line"></div>
       </section>
@@ -251,11 +252,13 @@
           <span class="meta-label">Motor Adaptativo (Bandit — Fase 2)</span>
           <span id="bandit-progress-badge" class="badge badge-subtle tabular-nums">0 / 25 tarefas</span>
         </div>
-        <div class="progress-track">
+        <div id="bandit-progress-wrap" class="progress-track">
           <div id="bandit-bar" class="progress-fill" style="width: 0%"></div>
         </div>
-        <div id="bandit-hint" style="font-size:12px;color:var(--muted-fg);">
-          Colete 25 tarefas reais para desbloquear recomendações personalizadas por arquétipo e tamanho de contexto.
+        <div id="bandit-evidence" style="display:flex;flex-direction:column;gap:6px;font-size:12px;">
+          <div id="bandit-hint" style="color:var(--muted-fg);">
+            Colete 25 tarefas reais para desbloquear recomendações personalizadas por arquétipo e tamanho de contexto.
+          </div>
         </div>
       </section>
 
@@ -286,6 +289,21 @@
       </section>
     </div>
   </div>
+
+  <!-- Reviewable genai-prices Sync Preview Modal -->
+  <dialog id="price-sync-modal" class="glass-card" style="max-width:560px;width:92%;padding:18px;color:var(--foreground);" aria-label="Prévia de Sincronização genai-prices">
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="row">
+        <span class="meta-label">Prévia de Sincronização (genai-prices)</span>
+        <span id="price-sync-summary" class="badge badge-subtle tabular-nums">—</span>
+      </div>
+      <div id="price-sync-diff-list" style="max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;font-size:12px;"></div>
+      <div class="row" style="justify-content:flex-end;">
+        <button id="btn-cancel-price-sync" class="btn btn-sm" type="button">Cancelar</button>
+        <button id="btn-confirm-price-sync" class="btn btn-primary btn-sm" type="button" disabled>Confirmar e Aplicar</button>
+      </div>
+    </div>
+  </dialog>
 
   <script>
     (function () {
@@ -488,8 +506,29 @@
 
         const totalTasks = Number(k.total_tasks) || 0;
         const pct = Math.min(100, Math.round((totalTasks / 25) * 100));
-        document.getElementById('bandit-progress-badge').textContent = `${totalTasks} / 25 tarefas coletadas`;
-        document.getElementById('bandit-bar').style.width = `${pct}%`;
+        const rec = state.recommendation || {};
+        const progWrap = document.getElementById('bandit-progress-wrap');
+        const evEl = document.getElementById('bandit-evidence');
+        const badgeEl = document.getElementById('bandit-progress-badge');
+        if (rec.mode === 'bandit') {
+          if (progWrap) progWrap.style.display = 'none';
+          badgeEl.className = 'badge badge-ok tabular-nums';
+          badgeEl.textContent = `Bandit Ativo • ${Math.round((Number(rec.confidence) || 0) * 100)}% conf.`;
+          const csHtml = rec.cold_start_candidate
+            ? `<div class="meta-label">Exploração (cold-start): <span class="badge badge-accent">${esc(rec.cold_start_candidate)}</span></div>`
+            : '';
+          evEl.innerHTML =
+            `<div class="row"><span><strong>${esc(rec.recommended_model_id || '')}</strong> <span class="badge badge-subtle">${esc(rec.recommended_tier || 'T2')}</span></span>` +
+            `<span class="badge badge-ok tabular-nums">-${(Number(rec.estimated_savings_pct) || 0).toFixed(1)}% custo</span></div>` +
+            `<div style="color:var(--muted-fg);">${esc(rec.evidence_summary || '')}</div>` +
+            csHtml;
+        } else {
+          if (progWrap) progWrap.style.display = '';
+          badgeEl.className = 'badge badge-subtle tabular-nums';
+          badgeEl.textContent = `${totalTasks} / 25 tarefas coletadas`;
+          document.getElementById('bandit-bar').style.width = `${pct}%`;
+          evEl.innerHTML = `<div id="bandit-hint" style="color:var(--muted-fg);">${esc(rec.evidence_summary || 'Colete 25 tarefas reais para desbloquear recomendações personalizadas por arquétipo e tamanho de contexto.')}</div>`;
+        }
 
         const cfg = state.settings || {};
         document.getElementById('set-autoLaunchPopup').checked = Boolean(cfg.autoLaunchPopup);
@@ -544,6 +583,57 @@
         document.getElementById('refresh-models-out').textContent = out.started
           ? `Conversa iniciada (${out.conversationId || 'ok'}).`
           : (out.fallbackPrompt || 'Execute --refresh-models no chat.');
+      });
+
+      let pendingPriceUpdates = [];
+      const priceModal = document.getElementById('price-sync-modal');
+      const priceDiffList = document.getElementById('price-sync-diff-list');
+      const priceSummary = document.getElementById('price-sync-summary');
+      const btnConfirmSync = document.getElementById('btn-confirm-price-sync');
+
+      document.getElementById('btn-sync-prices').addEventListener('click', async () => {
+        const outEl = document.getElementById('refresh-models-out');
+        outEl.textContent = 'Buscando diff em pydantic/genai-prices...';
+        try {
+          const diff = await callTool('app_preview_price_sync', {});
+          const added = Array.isArray(diff.added) ? diff.added : [];
+          const changed = Array.isArray(diff.price_changes) ? diff.price_changes : [];
+          pendingPriceUpdates = [...added, ...changed];
+          priceSummary.textContent = `+${added.length} novos • ${changed.length} alterações • ${Number(diff.unchanged_count) || 0} iguais`;
+          priceDiffList.innerHTML = '';
+          if (!pendingPriceUpdates.length) {
+            priceDiffList.innerHTML = '<div class="meta-label">Nenhuma alteração pendente na model-matrix.json.</div>';
+          } else {
+            const escLocal = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            pendingPriceUpdates.slice(0, 40).forEach((item) => {
+              const row = document.createElement('div');
+              row.className = 'row';
+              const tag = item.action === 'add' ? 'NOVO' : 'PREÇO';
+              row.innerHTML = `<span><span class="badge badge-subtle">${tag}</span> <strong>${escLocal(item.model_id)}</strong></span><span class="tabular-nums">$${Number(item.input_per_1m || 0).toFixed(2)} / $${Number(item.output_per_1m || 0).toFixed(2)}</span>`;
+              priceDiffList.appendChild(row);
+            });
+          }
+          btnConfirmSync.disabled = pendingPriceUpdates.length === 0;
+          outEl.textContent = '';
+          if (priceModal && typeof priceModal.showModal === 'function') priceModal.showModal();
+        } catch (err) {
+          outEl.textContent = `Falha ao buscar genai-prices: ${err.message || err}`;
+        }
+      });
+
+      document.getElementById('btn-cancel-price-sync').addEventListener('click', () => {
+        pendingPriceUpdates = [];
+        if (priceModal && typeof priceModal.close === 'function') priceModal.close();
+      });
+
+      btnConfirmSync.addEventListener('click', async () => {
+        if (!pendingPriceUpdates.length) return;
+        const applied = await callTool('app_apply_price_sync', { updates: pendingPriceUpdates });
+        pendingPriceUpdates = [];
+        if (priceModal && typeof priceModal.close === 'function') priceModal.close();
+        document.getElementById('refresh-models-out').textContent =
+          `Aplicado: ${applied.applied_count || 0} modelos (${applied.added_count || 0} novos, ${applied.updated_count || 0} atualizados).`;
+        loadDashboard();
       });
       document.getElementById('btn-save-settings').addEventListener('click', async () => {
         await callTool('app_update_settings', {

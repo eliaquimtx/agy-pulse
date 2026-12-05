@@ -181,11 +181,13 @@
         <span class="meta-label">Motor Adaptativo (Bandit — Fase 2)</span>
         <span id="bandit-progress-badge" class="badge badge-subtle tabular-nums">0 / 25 tarefas</span>
       </div>
-      <div class="progress-track">
+      <div id="bandit-progress-wrap" class="progress-track">
         <div id="bandit-bar" class="progress-fill" style="width: 0%"></div>
       </div>
-      <div id="bandit-hint" style="font-size:12px;color:var(--muted-fg);">
-        Colete 25 tarefas reais para desbloquear recomendações personalizadas por arquétipo e tamanho de contexto.
+      <div id="bandit-evidence" style="display:flex;flex-direction:column;gap:6px;font-size:12px;">
+        <div id="bandit-hint" style="color:var(--muted-fg);">
+          Colete 25 tarefas reais para desbloquear recomendações personalizadas por arquétipo e tamanho de contexto.
+        </div>
       </div>
     </section>
 
@@ -354,8 +356,29 @@
 
         const totalTasks = Number(k.total_tasks) || 0;
         const pct = Math.min(100, Math.round((totalTasks / 25) * 100));
-        document.getElementById('bandit-progress-badge').textContent = `${totalTasks} / 25 tarefas coletadas`;
-        document.getElementById('bandit-bar').style.width = `${pct}%`;
+        const rec = state.recommendation || {};
+        const progWrap = document.getElementById('bandit-progress-wrap');
+        const evEl = document.getElementById('bandit-evidence');
+        const badgeEl = document.getElementById('bandit-progress-badge');
+        if (rec.mode === 'bandit') {
+          if (progWrap) progWrap.style.display = 'none';
+          badgeEl.className = 'badge badge-ok tabular-nums';
+          badgeEl.textContent = `Bandit Ativo • ${Math.round((Number(rec.confidence) || 0) * 100)}% conf.`;
+          const csHtml = rec.cold_start_candidate
+            ? `<div class="meta-label">Exploração (cold-start): <span class="badge badge-accent">${esc(rec.cold_start_candidate)}</span></div>`
+            : '';
+          evEl.innerHTML =
+            `<div class="row"><span><strong>${esc(rec.recommended_model_id || '')}</strong> <span class="badge badge-subtle">${esc(rec.recommended_tier || 'T2')}</span></span>` +
+            `<span class="badge badge-ok tabular-nums">-${(Number(rec.estimated_savings_pct) || 0).toFixed(1)}% custo</span></div>` +
+            `<div style="color:var(--muted-fg);">${esc(rec.evidence_summary || '')}</div>` +
+            csHtml;
+        } else {
+          if (progWrap) progWrap.style.display = '';
+          badgeEl.className = 'badge badge-subtle tabular-nums';
+          badgeEl.textContent = `${totalTasks} / 25 tarefas coletadas`;
+          document.getElementById('bandit-bar').style.width = `${pct}%`;
+          evEl.innerHTML = `<div id="bandit-hint" style="color:var(--muted-fg);">${esc(rec.evidence_summary || 'Colete 25 tarefas reais para desbloquear recomendações personalizadas por arquétipo e tamanho de contexto.')}</div>`;
+        }
 
         const settingsSec = document.getElementById('settings-section');
         const userEditing = settingsSec && settingsSec.contains(document.activeElement);

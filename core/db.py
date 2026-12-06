@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     root_task_seq INTEGER NOT NULL DEFAULT 0,
     checklist_step_id INTEGER,
     checklist_step_title TEXT NOT NULL DEFAULT '',
+    execution_mode TEXT NOT NULL DEFAULT 'single',
+    orchestrator_profile TEXT NOT NULL DEFAULT '',
     model_matrix_version TEXT,
     extra_json TEXT NOT NULL DEFAULT '{}',
     UNIQUE(conversation_id, task_seq)
@@ -99,7 +101,10 @@ CREATE TABLE IF NOT EXISTS steps_rollup (
     cache_miss INTEGER NOT NULL DEFAULT 0,
     tool_name TEXT,
     tool_error INTEGER NOT NULL DEFAULT 0,
-    latency_ms REAL NOT NULL DEFAULT 0.0
+    latency_ms REAL NOT NULL DEFAULT 0.0,
+    step_usd REAL NOT NULL DEFAULT 0.0,
+    pool TEXT NOT NULL DEFAULT '',
+    account_id TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS account_events (
@@ -221,6 +226,8 @@ CREATE INDEX IF NOT EXISTS idx_tasks_conv_seq ON tasks(conversation_id, task_seq
 CREATE INDEX IF NOT EXISTS idx_tasks_conv_root ON tasks(conversation_id, root_task_seq);
 CREATE INDEX IF NOT EXISTS idx_tasks_account_started ON tasks(account_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_steps_conv_step ON steps_rollup(conversation_id, step_index);
+CREATE INDEX IF NOT EXISTS idx_steps_conv_task ON steps_rollup(conversation_id, task_seq);
+CREATE INDEX IF NOT EXISTS idx_steps_ts_pool ON steps_rollup(ts, pool);
 CREATE INDEX IF NOT EXISTS idx_account_events_ts ON account_events(ts);
 CREATE INDEX IF NOT EXISTS idx_quota_snapshots_acc_pool ON quota_snapshots(account_id, pool, window_type, ts);
 CREATE INDEX IF NOT EXISTS idx_checklist_steps_conv_root ON checklist_steps(conversation_id, root_task_seq, step_order);
@@ -298,6 +305,11 @@ def init_db(db_path: Path | None = None) -> int:
             conn.execute("ALTER TABLE tasks ADD COLUMN checklist_step_title TEXT NOT NULL DEFAULT ''")
         if "task_category" not in task_cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN task_category TEXT NOT NULL DEFAULT ''")
+        if "execution_mode" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'single'")
+        if "orchestrator_profile" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN orchestrator_profile TEXT NOT NULL DEFAULT ''")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_exec_mode ON tasks(execution_mode)")
 
         existing_tables = {
             str(r["name"])
@@ -384,6 +396,19 @@ def init_db(db_path: Path | None = None) -> int:
             conn.execute("ALTER TABLE quota_snapshots ADD COLUMN rate_after_pct_per_usd REAL")
         if "auto_adjusted" not in snap_cols:
             conn.execute("ALTER TABLE quota_snapshots ADD COLUMN auto_adjusted INTEGER NOT NULL DEFAULT 0")
+
+        step_cols = {
+            str(r["name"])
+            for r in conn.execute("PRAGMA table_info(steps_rollup)").fetchall()
+        }
+        if "step_usd" not in step_cols:
+            conn.execute("ALTER TABLE steps_rollup ADD COLUMN step_usd REAL NOT NULL DEFAULT 0.0")
+        if "pool" not in step_cols:
+            conn.execute("ALTER TABLE steps_rollup ADD COLUMN pool TEXT NOT NULL DEFAULT ''")
+        if "account_id" not in step_cols:
+            conn.execute("ALTER TABLE steps_rollup ADD COLUMN account_id TEXT NOT NULL DEFAULT ''")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_steps_conv_task ON steps_rollup(conversation_id, task_seq)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_steps_ts_pool ON steps_rollup(ts, pool)")
 
         acc_count = conn.execute("SELECT COUNT(*) AS c FROM accounts").fetchone()["c"]
         if acc_count == 0:

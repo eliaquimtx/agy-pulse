@@ -225,27 +225,159 @@ def _has_snapshot_inference_cols(conn: sqlite3.Connection) -> bool:
     return "inferred_remaining_fraction" in cols and "auto_adjusted" in cols
 
 
-def _estimate_window_consumption(
+def _has_steps_pricing_cols(conn: sqlite3.Connection) -> bool:
+    try:
+        cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(steps_rollup)").fetchall()}
+        return "step_usd" in cols and "pool" in cols
+    except sqlite3.OperationalError:
+        return False
+
+
+def _pool_sql_expr(alias: str, has_pool_col: bool = False) -> str:
+    if has_pool_col:
+        return (
+            f"CASE WHEN COALESCE({alias}.pool, '') != '' THEN LOWER(TRIM({alias}.pool)) "
+            f"WHEN LOWER({alias}.model_id) LIKE '%claude%' OR LOWER({alias}.model_id) LIKE '%gpt%' THEN 'claude_gpt' "
+            f"ELSE 'gemini' END"
+        )
+    return (
+        f"CASE WHEN LOWER({alias}.model_id) LIKE '%claude%' OR LOWER({alias}.model_id) LIKE '%gpt%' "
+        f"THEN 'claude_gpt' ELSE 'gemini' END"
+    )
+
+
+def _query_interval_spend_by_model(
     conn: sqlite3.Connection,
     account_id: str,
     pool: str,
-    window_type: str,
     since_ts: str,
     until_ts: str | None = None,
-) -> dict[str, object]:
-    """Compute USD spent and inferred % drop since a snapshot using per-model rates when calibrated."""
-    pool_filter = (
-        "(LOWER(t.model_id) LIKE '%claude%' OR LOWER(t.model_id) LIKE '%gpt%')"
-        if pool == "claude_gpt"
-        else "(LOWER(t.model_id) NOT LIKE '%claude%' AND LOWER(t.model_id) NOT LIKE '%gpt%')"
-    )
-    params: list[object] = [account_id, since_ts]
-    upper_clause = ""
-    if until_ts:
-        upper_clause = "AND COALESCE(t.ended_at, t.started_at) <= ?"
-        params.append(until_ts)
+) -> tuple[dict[str, dict[str, object]], str | None]:
+    """Compute per-model USD spend in (since_ts, until_ts] using step-level timestamps when available.
 
-    rows = conn.execute(
+    Eliminates boundary straddling on long-running/concurrent tasks and enables exact cross-pool
+    attribution for Orchestrators (e.g., Claude Planner + Gemini Executor inside the same task).
+    Falls back cleanly to task-level attribution for tasks that have no steps_rollup rows.
+    """
+    has_step_cols = _has_steps_pricing_cols(conn)
+    by_model: dict[str, dict[str, object]] = {}
+    last_ts_seen: str | None = None
+
+    def _accum(mid: str, usd: float, task_cnt: int, lts: str | None) -> None:
+        nonlocal last_ts_seen
+        if lts and (last_ts_seen is None or lts > last_ts_seen):
+            last_ts_seen = lts
+        if not mid and usd <= 0.0:
+            return
+        entry = by_model.setdefault(mid, {"usd": 0.0, "tasks": 0, "steps": 0})
+        entry["usd"] = float(entry["usd"]) + usd
+        entry["tasks"] = int(entry["tasks"]) + task_cnt
+
+    # 1) Step-level attribution from steps_rollup (exact step timestamp & model pool)
+    if has_step_cols:
+        step_pool_expr = _pool_sql_expr("sr", has_pool_col=True)
+        step_params: list[object] = [account_id, since_ts]
+        step_upper = ""
+        if until_ts:
+            step_upper = "AND sr.ts <= ?"
+            step_params.append(until_ts)
+        step_params.append(pool)
+
+        try:
+            s_rows = conn.execute(
+                f"""
+                SELECT
+                    LOWER(TRIM(sr.model_id)) AS mid,
+                    COUNT(DISTINCT sr.conversation_id || ':' || sr.task_seq) AS task_cnt,
+                    COUNT(*) AS step_cnt,
+                    COALESCE(SUM(sr.step_usd), 0.0) AS usd,
+                    MAX(sr.ts) AS last_ts
+                FROM steps_rollup sr
+                LEFT JOIN tasks t
+                    ON t.conversation_id = sr.conversation_id AND t.task_seq = sr.task_seq
+                LEFT JOIN sessions s
+                    ON s.conversation_id = sr.conversation_id
+                WHERE COALESCE(s.is_subagent, 0) = 0
+                  AND COALESCE(NULLIF(sr.account_id, ''), t.account_id, s.account_id, 'acc-1') = ?
+                  AND sr.ts > ?
+                  {step_upper}
+                  AND ({step_pool_expr}) = ?
+                  AND sr.step_usd > 0.0
+                GROUP BY LOWER(TRIM(sr.model_id))
+                """,
+                step_params,
+            ).fetchall()
+            for r in s_rows:
+                mid = str(r["mid"] or "")
+                u = float(r["usd"] or 0.0)
+                tc = int(r["task_cnt"] or 0)
+                sc = int(r["step_cnt"] or 0)
+                lts = str(r["last_ts"] or "")
+                _accum(mid, u, tc, lts or None)
+                if mid in by_model:
+                    by_model[mid]["steps"] = int(by_model[mid]["steps"]) + sc
+
+            # Also include subagent_usd_equivalent for tasks that had priced steps in this interval
+            sub_params: list[object] = [account_id, since_ts]
+            sub_upper = ""
+            if until_ts:
+                sub_upper = "AND COALESCE(t.ended_at, t.started_at) <= ?"
+                sub_params.append(until_ts)
+            task_pool_expr = _pool_sql_expr("t", has_pool_col=False)
+            sub_params.append(pool)
+            sub_rows = conn.execute(
+                f"""
+                SELECT
+                    LOWER(TRIM(t.model_id)) AS mid,
+                    COALESCE(SUM(COALESCE(t.subagent_usd_equivalent, 0.0)), 0.0) AS sub_usd,
+                    MAX(COALESCE(t.ended_at, t.started_at)) AS last_ts
+                FROM tasks t
+                LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+                WHERE COALESCE(s.is_subagent, 0) = 0
+                  AND t.account_id = ?
+                  AND COALESCE(t.ended_at, t.started_at) > ?
+                  {sub_upper}
+                  AND ({task_pool_expr}) = ?
+                  AND COALESCE(t.subagent_usd_equivalent, 0.0) > 0.0
+                  AND EXISTS (
+                      SELECT 1 FROM steps_rollup sr
+                      WHERE sr.conversation_id = t.conversation_id
+                        AND sr.task_seq = t.task_seq
+                        AND sr.step_usd > 0.0
+                  )
+                GROUP BY LOWER(TRIM(t.model_id))
+                """,
+                sub_params,
+            ).fetchall()
+            for r in sub_rows:
+                u = float(r["sub_usd"] or 0.0)
+                if u > 0.0:
+                    _accum(str(r["mid"] or ""), u, 0, str(r["last_ts"] or "") or None)
+        except sqlite3.OperationalError:
+            has_step_cols = False
+
+    # 2) Fallback: task-level attribution for tasks WITHOUT priced steps_rollup rows
+    # (preserves 100% compatibility with historical rows before backfill & unit tests)
+    task_pool_expr = _pool_sql_expr("t", has_pool_col=False)
+    t_params: list[object] = [account_id, since_ts]
+    t_upper = ""
+    if until_ts:
+        t_upper = "AND COALESCE(t.ended_at, t.started_at) <= ?"
+        t_params.append(until_ts)
+    t_params.append(pool)
+    no_priced_steps_clause = (
+        """
+        AND NOT EXISTS (
+            SELECT 1 FROM steps_rollup sr
+            WHERE sr.conversation_id = t.conversation_id
+              AND sr.task_seq = t.task_seq
+              AND sr.step_usd > 0.0
+        )
+        """
+        if has_step_cols
+        else ""
+    )
+    t_rows = conn.execute(
         f"""
         SELECT
             LOWER(TRIM(t.model_id)) AS mid,
@@ -257,12 +389,36 @@ def _estimate_window_consumption(
         WHERE COALESCE(s.is_subagent, 0) = 0
           AND t.account_id = ?
           AND COALESCE(t.ended_at, t.started_at) > ?
-          {upper_clause}
-          AND {pool_filter}
+          {t_upper}
+          AND ({task_pool_expr}) = ?
+          {no_priced_steps_clause}
         GROUP BY LOWER(TRIM(t.model_id))
         """,
-        params,
+        t_params,
     ).fetchall()
+    for r in t_rows:
+        _accum(
+            str(r["mid"] or ""),
+            float(r["usd"] or 0.0),
+            int(r["task_cnt"] or 0),
+            str(r["last_ts"] or "") or None,
+        )
+
+    return by_model, last_ts_seen
+
+
+def _estimate_window_consumption(
+    conn: sqlite3.Connection,
+    account_id: str,
+    pool: str,
+    window_type: str,
+    since_ts: str,
+    until_ts: str | None = None,
+) -> dict[str, object]:
+    """Compute USD spent and inferred % drop since a snapshot using step-level per-model rates."""
+    by_model, last_task_ts = _query_interval_spend_by_model(
+        conn, account_id, pool, since_ts, until_ts=until_ts
+    )
 
     pool_rate, pool_src = _resolve_burn_rate(conn, account_id, pool, window_type)
     model_rates = estimate_model_burn_rates(conn, account_id, pool, window_type)
@@ -270,15 +426,10 @@ def _estimate_window_consumption(
     total_usd = 0.0
     total_tasks = 0
     est_drop_pct = 0.0
-    last_task_ts: str | None = None
     used_model_rate = False
-    for r in rows:
-        mid = str(r["mid"] or "")
-        u = float(r["usd"] or 0.0)
-        c = int(r["task_cnt"] or 0)
-        lts = str(r["last_ts"] or "")
-        if lts and (last_task_ts is None or lts > last_task_ts):
-            last_task_ts = lts
+    for mid, info in by_model.items():
+        u = float(info.get("usd") or 0.0)
+        c = int(info.get("tasks") or 0)
         total_usd += u
         total_tasks += c
         if mid in model_rates and model_rates[mid].get("source") == "calibrated_model":
@@ -486,23 +637,14 @@ def _collect_calibration_intervals(
             run_id += 1
             continue
         pct_drop = max(0.0, (prev_rem - curr_rem) * 100.0)
-        rows = conn.execute(
-            f"""
-            SELECT
-                LOWER(TRIM(t.model_id)) AS mid,
-                COALESCE(SUM(t.usd_equivalent + COALESCE(t.subagent_usd_equivalent, 0.0)), 0.0) AS usd
-            FROM tasks t
-            LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
-            WHERE COALESCE(s.is_subagent, 0) = 0
-              AND t.account_id = ?
-              AND COALESCE(t.ended_at, t.started_at) > ?
-              AND COALESCE(t.ended_at, t.started_at) <= ?
-              AND {pool_filter}
-            GROUP BY LOWER(TRIM(t.model_id))
-            """,
-            (account_id, prev_ts, curr_ts),
-        ).fetchall()
-        by_model = {str(r["mid"]): float(r["usd"] or 0.0) for r in rows if r["mid"] and float(r["usd"] or 0.0) > 0.0}
+        by_model_raw, _ = _query_interval_spend_by_model(
+            conn, account_id, pool, prev_ts, until_ts=curr_ts
+        )
+        by_model = {
+            mid: float(info["usd"])
+            for mid, info in by_model_raw.items()
+            if mid and float(info.get("usd") or 0.0) > 0.0
+        }
         interval_usd = sum(by_model.values())
         if interval_usd <= 0.001:
             # Break the contiguous run so untracked drops / manual typo corrections aren't attributed to the next tiny task
@@ -1690,3 +1832,286 @@ def get_calibration_history(
     entries.reverse()
     combined = live_entries + entries
     return combined[: max(1, int(limit))]
+
+
+_CONCURRENCY_CATEGORY_PRIORITY: dict[str, float] = {
+    "plan_design": 1.00,
+    "debug_fix": 0.95,
+    "db_schema": 0.90,
+    "backend_logic": 0.85,
+    "ui_frontend": 0.80,
+    "research_explore": 0.55,
+    "test_verify": 0.45,
+    "docs_config": 0.35,
+    "git_release": 0.35,
+    # Archetype fallbacks
+    "planning": 0.95,
+    "plan": 0.95,
+    "review": 0.90,
+    "debug": 0.90,
+    "refactor": 0.85,
+    "code_edit": 0.78,
+    "research": 0.55,
+    "ops": 0.40,
+    "chat": 0.40,
+}
+
+
+def compute_pool_concurrency(
+    conn: sqlite3.Connection,
+    account_id: str,
+    *,
+    window_minutes: int = 15,
+    now_iso: str | None = None,
+    priority_chat_ids: set[str] | None = None,
+) -> dict[str, object]:
+    """Measure concurrent independent primary chats and active subagents/workers per pool,
+    projecting combined pool velocity (%/h), in-flight quota reservation, Time-To-Exhaustion (TTE),
+    and marginal priority actions across active chats.
+    """
+    now_dt = _parse_iso(now_iso) if now_iso else datetime.now(timezone.utc)
+    if now_dt is None:
+        now_dt = datetime.now(timezone.utc)
+    cutoff_recent = (now_dt - timedelta(minutes=max(5, int(window_minutes)))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cutoff_inflight = (now_dt - timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_str = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    prio_set = priority_chat_ids or set()
+
+    # Discover active primary chats & active subagent workers across both pools
+    try:
+        recent_rows = conn.execute(
+            """
+            SELECT
+                t.conversation_id,
+                COALESCE(s.is_subagent, 0) AS is_subagent,
+                COALESCE(NULLIF(s.chat_title, ''), NULLIF(s.repo_name, ''), NULLIF(s.project_name, ''), '') AS chat_name,
+                t.model_id,
+                t.tier,
+                COALESCE(NULLIF(t.task_category, ''), t.task_archetype, 'chat') AS cat_key,
+                t.started_at,
+                t.ended_at,
+                t.usd_equivalent,
+                t.context_after_tokens
+            FROM tasks t
+            LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+            WHERE t.account_id = ?
+              AND (
+                  COALESCE(t.ended_at, t.started_at) >= ?
+                  OR (t.ended_at IS NULL AND t.started_at >= ?)
+              )
+            ORDER BY COALESCE(t.ended_at, t.started_at) DESC, t.task_seq DESC
+            """,
+            (account_id, cutoff_recent, cutoff_inflight),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        recent_rows = []
+
+    # Latest active task per conversation_id
+    latest_by_conv: dict[str, dict[str, object]] = {}
+    inflight_convs: set[str] = set()
+    for r in recent_rows:
+        cid = str(r["conversation_id"] or "")
+        if not cid:
+            continue
+        if r["ended_at"] is None:
+            inflight_convs.add(cid)
+        if cid in latest_by_conv:
+            continue
+        mid = str(r["model_id"] or "")
+        low = mid.lower()
+        pool = "claude_gpt" if ("claude" in low or "gpt" in low) else "gemini"
+        latest_by_conv[cid] = {
+            "conversation_id": cid,
+            "is_subagent": bool(int(r["is_subagent"] or 0)),
+            "chat_label": str(r["chat_name"] or "").strip() or f"Chat {cid[:8]}",
+            "chat_short_id": cid[:8],
+            "model_id": mid,
+            "tier": str(r["tier"] or "unknown"),
+            "pool": pool,
+            "category": str(r["cat_key"] or "chat").lower(),
+            "in_flight": cid in inflight_convs,
+            "last_ts": str(r["ended_at"] or r["started_at"] or ""),
+            "last_usd": float(r["usd_equivalent"] or 0.0),
+            "context_tokens": int(r["context_after_tokens"] or 0),
+        }
+
+    # Build per-pool concurrency & pacing telemetry
+    pools_out: dict[str, dict[str, object]] = {}
+    for pool in ("gemini", "claude_gpt"):
+        primaries = [
+            c for c in latest_by_conv.values()
+            if c["pool"] == pool and not c["is_subagent"]
+        ]
+        workers = [
+            c for c in latest_by_conv.values()
+            if c["pool"] == pool and c["is_subagent"]
+        ]
+        n_primary = len(primaries)
+        n_workers = len(workers)
+        n_eff = round(n_primary + 0.5 * n_workers, 2)
+
+        # Recent spend in window_minutes using step-level attribution
+        cons_recent = _estimate_window_consumption(
+            conn, account_id, pool, "5h", cutoff_recent, until_ts=now_str
+        )
+        recent_usd = float(cons_recent["usd"])
+        recent_drop_pct = float(cons_recent["est_drop_pct"])
+        eff_rate = float(cons_recent["effective_rate"])
+        velocity_pct_per_hour = round(recent_drop_pct * (60.0 / max(5.0, float(window_minutes))), 2)
+
+        # Estimate in-flight quota reservation for open tasks (ended_at IS NULL)
+        inflight_count = sum(1 for c in primaries if c["in_flight"])
+        avg_inflight_usd = (
+            sum(max(0.08, float(c["last_usd"])) for c in primaries if c["in_flight"]) / inflight_count
+            if inflight_count > 0
+            else 0.0
+        )
+        inflight_reserved_pct = round(
+            min(15.0, inflight_count * avg_inflight_usd * eff_rate * 0.5), 2
+        )
+
+        # Current 5h quota remaining & reset_time (directly from latest snapshot + step consumption)
+        snap_row = conn.execute(
+            """
+            SELECT ts, remaining_fraction, reset_time
+            FROM quota_snapshots
+            WHERE account_id = ? AND pool = ? AND window_type = '5h'
+            ORDER BY ts DESC, id DESC LIMIT 1
+            """,
+            (account_id, pool),
+        ).fetchone()
+        rem_pct: float | None = None
+        reset_time: str | None = None
+        if snap_row is not None:
+            snap_ts = str(snap_row["ts"] or "")
+            snap_rem_pct = float(snap_row["remaining_fraction"]) * 100.0
+            reset_time = str(snap_row["reset_time"] or "") or None
+            cons_since_snap = _estimate_window_consumption(
+                conn, account_id, pool, "5h", snap_ts, until_ts=now_str
+            )
+            rem_pct = round(max(0.0, min(100.0, snap_rem_pct - float(cons_since_snap["est_drop_pct"]))), 1)
+        time_to_reset_min: int | None = None
+        if reset_time:
+            rt_dt = _parse_iso(reset_time)
+            if rt_dt is not None:
+                secs_left = (rt_dt - now_dt).total_seconds()
+                if secs_left > 0:
+                    time_to_reset_min = int(round(secs_left / 60.0))
+
+        eff_rem_pct = (
+            round(max(0.0, rem_pct - inflight_reserved_pct), 1)
+            if rem_pct is not None
+            else None
+        )
+
+        tte_min: int | None = None
+        rho_conc: float | None = None
+        if eff_rem_pct is not None and velocity_pct_per_hour > 0.1:
+            tte_min = int(round((eff_rem_pct / velocity_pct_per_hour) * 60.0))
+            if time_to_reset_min is not None and time_to_reset_min > 0:
+                rho_conc = round(time_to_reset_min / max(1.0, float(tte_min)), 2)
+
+        # Classify concurrency pressure status
+        if eff_rem_pct is not None and eff_rem_pct <= 10.0:
+            status = "critical"
+        elif rho_conc is not None and rho_conc >= 1.35:
+            status = "critical"
+        elif rho_conc is not None and rho_conc >= 1.05:
+            status = "pressure"
+        elif n_primary >= 2 or (rho_conc is not None and rho_conc >= 0.85):
+            status = "elevated"
+        else:
+            status = "calm"
+
+        # Rank active chats by marginal priority & assign differentiated actions
+        chat_items: list[dict[str, object]] = []
+        for ch in primaries:
+            cid = str(ch["conversation_id"])
+            cat = str(ch["category"])
+            base_prio = _CONCURRENCY_CATEGORY_PRIORITY.get(cat, 0.65)
+            is_pinned_prio = cid in prio_set
+            prio_score = round(1.25 if is_pinned_prio else base_prio, 2)
+            tier = str(ch["tier"])
+            under_pressure = status in ("pressure", "critical") or (
+                n_primary >= 2 and eff_rem_pct is not None and eff_rem_pct < 35.0
+            )
+            if under_pressure:
+                if prio_score >= 0.80:
+                    action = (
+                        "Manter (prioritário)"
+                        if tier in ("T1", "T2")
+                        else "Manter / Orchestrator"
+                    )
+                    action_tone = "ok"
+                elif tier in ("T1", "T2"):
+                    action = "Rebaixar p/ T3 (Hydrogen)"
+                    action_tone = "warn"
+                else:
+                    action = "Manter econômico (T3)"
+                    action_tone = "ok"
+            else:
+                action = "Alinhado"
+                action_tone = "subtle"
+
+            chat_items.append(
+                {
+                    **ch,
+                    "priority_score": prio_score,
+                    "is_priority_pinned": is_pinned_prio,
+                    "recommended_action": action,
+                    "action_tone": action_tone,
+                }
+            )
+        chat_items.sort(key=lambda x: (float(x["priority_score"]), str(x["last_ts"])), reverse=True)
+
+        pools_out[pool] = {
+            "pool": pool,
+            "active_primary_count": n_primary,
+            "active_worker_count": n_workers,
+            "effective_streams": n_eff,
+            "inflight_count": inflight_count,
+            "inflight_reserved_pct": inflight_reserved_pct,
+            "recent_usd_15m": round(recent_usd, 4),
+            "recent_drop_pct_15m": round(recent_drop_pct, 2),
+            "velocity_pct_per_hour": velocity_pct_per_hour,
+            "rem_5h_pct": rem_pct,
+            "effective_rem_5h_pct": eff_rem_pct,
+            "time_to_reset_min": time_to_reset_min,
+            "tte_min": tte_min,
+            "rho_conc": rho_conc,
+            "status": status,
+            "active_chats": chat_items,
+        }
+
+    # Cross-pool spillover hint
+    gem = pools_out["gemini"]
+    cla = pools_out["claude_gpt"]
+    spillover_hint: str | None = None
+    gem_pressured = gem["status"] in ("pressure", "critical") or (
+        gem["rem_5h_pct"] is not None and float(gem["rem_5h_pct"]) < 25.0
+    )
+    cla_pressured = cla["status"] in ("pressure", "critical") or (
+        cla["rem_5h_pct"] is not None and float(cla["rem_5h_pct"]) < 25.0
+    )
+    cla_free = cla["rem_5h_pct"] is None or float(cla["rem_5h_pct"]) >= 50.0
+    gem_free = gem["rem_5h_pct"] is None or float(gem["rem_5h_pct"]) >= 50.0
+    if gem_pressured and cla_free and not cla_pressured:
+        spillover_hint = (
+            "Pool Gemini sob pressão concorrente enquanto Claude/GPT tem folga: "
+            "considere mover tarefas críticas para Claude ou usar Orchestrator Cross-Pool."
+        )
+    elif cla_pressured and gem_free and not gem_pressured:
+        spillover_hint = (
+            "Pool Claude/GPT sob pressão enquanto Gemini tem folga: "
+            "prefira Gemini 4 Neon/Hydrogen nos chats paralelos."
+        )
+
+    return {
+        "ts": now_str,
+        "account_id": account_id,
+        "window_minutes": window_minutes,
+        "total_active_primary": int(gem["active_primary_count"]) + int(cla["active_primary_count"]),
+        "total_active_workers": int(gem["active_worker_count"]) + int(cla["active_worker_count"]),
+        "pools": pools_out,
+        "spillover_hint": spillover_hint,
+    }

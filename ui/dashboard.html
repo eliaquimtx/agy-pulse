@@ -274,6 +274,19 @@
         <div id="live-quota-grid" class="quota-grid" aria-label="Cota restante por conta e pool"></div>
       </section>
 
+      <!-- Pool Concurrency & Pacing Monitor (Phase A) -->
+      <section id="pool-concurrency-card" class="glass-card hover-glow card" aria-label="Concorrência e Ritmo do Pool" style="display:none;">
+        <div class="row">
+          <div>
+            <span class="meta-label">Concorrência &amp; Ritmo do Pool (Últimos 15 min)</span>
+            <div id="pool-conc-summary" class="tabular-nums" style="font-size:12px;margin-top:2px;">—</div>
+          </div>
+          <span id="pool-conc-badge" class="badge badge-subtle">Calmo</span>
+        </div>
+        <div id="pool-conc-grid" class="quota-grid" style="margin-top:8px;"></div>
+        <div id="pool-conc-spillover" class="meta-label" style="display:none;margin-top:8px;padding:6px 10px;border-radius:6px;background:rgba(59,130,246,0.12);color:var(--fg);"></div>
+      </section>
+
       <!-- Latest / Active Chat Context & Task Deltas -->
       <div class="grid-2">
         <section class="glass-card hover-glow card" aria-label="Chat Atual — Contexto">
@@ -394,6 +407,23 @@
             <tbody id="bandit-ranking-body"></tbody>
           </table>
         </div>
+      </section>
+
+      <!-- Pareto Frontier Chart: Individual vs Orchestrator vs Swarm (Phase C) -->
+      <section id="pareto-frontier-card" class="glass-card hover-glow card" aria-label="Fronteira de Pareto" style="display:none;">
+        <div class="row">
+          <div>
+            <span class="meta-label">Fronteira de Pareto — Individual vs. Orchestrator vs. Swarm</span>
+            <div id="pareto-subtitle" class="meta-label" style="margin-top:2px;">Custo (% cota 5h) vs. Taxa de Acerto Estimada (%) · Passe o mouse nos pontos</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;font-size:11px;">
+            <span><span style="color:var(--accent-primary);">●</span> Individual</span>
+            <span><span style="color:#f59e0b;">◆</span> Orchestrator</span>
+            <span><span style="color:#a855f7;">▲</span> Swarm</span>
+          </div>
+        </div>
+        <svg id="pareto-svg" viewBox="0 0 640 220" style="width:100%;height:210px;display:block;margin-top:6px;"></svg>
+        <div id="pareto-orch-summary" class="meta-label" style="margin-top:6px;display:none;"></div>
       </section>
     </section>
 
@@ -1016,6 +1046,94 @@
             `<div id="bandit-hint" style="font-size:12px;color:var(--muted-fg);">${esc(rec.evidence_summary || 'Colete 25 tarefas reais para desbloquear recomendações personalizadas.')}</div>`;
           if (rankWrap) rankWrap.style.display = 'none';
         }
+        renderParetoFrontier(rec);
+      }
+
+      function renderParetoFrontier(rec) {
+        const card = document.getElementById('pareto-frontier-card');
+        const svg = document.getElementById('pareto-svg');
+        if (!card || !svg) return;
+        const pts = Array.isArray(rec?.pareto_points) ? rec.pareto_points : [];
+        if (pts.length < 2) {
+          card.style.display = 'none';
+          return;
+        }
+        card.style.display = '';
+        const useQuota = pts.some((p) => Number(p.cost_quota_5h_pct || 0) > 0);
+        const costOf = (p) => useQuota ? Number(p.cost_quota_5h_pct || 0) : Number(p.cost_usd || 0);
+        const maxCost = Math.max(0.1, ...pts.map(costOf)) * 1.15;
+        const minSucc = Math.max(0, Math.min(...pts.map((p) => Number(p.success_rate_pct || 0))) - 10);
+        const maxSucc = Math.min(100, Math.max(...pts.map((p) => Number(p.success_rate_pct || 0))) + 6);
+        const padL = 48, padR = 24, padT = 18, padB = 34;
+        const W = 640, H = 220;
+        const plotW = W - padL - padR;
+        const plotH = H - padT - padB;
+        const xOf = (c) => padL + (c / Math.max(0.01, maxCost)) * plotW;
+        const yOf = (s) => padT + plotH - ((s - minSucc) / Math.max(1, maxSucc - minSucc)) * plotH;
+
+        let out = '';
+        // Grid & axes
+        for (let i = 0; i <= 4; i++) {
+          const gy = padT + (plotH * i) / 4;
+          const valY = maxSucc - ((maxSucc - minSucc) * i) / 4;
+          out += `<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${W - padR}" y2="${gy.toFixed(1)}" stroke="currentColor" opacity="0.10" />`;
+          out += `<text x="${padL - 6}" y="${(gy + 3).toFixed(1)}" text-anchor="end" font-size="10" fill="currentColor" opacity="0.65">${valY.toFixed(0)}%</text>`;
+        }
+        for (let i = 0; i <= 4; i++) {
+          const gx = padL + (plotW * i) / 4;
+          const valX = (maxCost * i) / 4;
+          out += `<line x1="${gx.toFixed(1)}" y1="${padT}" x2="${gx.toFixed(1)}" y2="${H - padB}" stroke="currentColor" opacity="0.08" />`;
+          out += `<text x="${gx.toFixed(1)}" y="${H - 14}" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.65">${useQuota ? `${valX.toFixed(1)}%` : `$${valX.toFixed(2)}`}</text>`;
+        }
+        out += `<text x="${padL + plotW / 2}" y="${H - 2}" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.7">${useQuota ? 'Custo (% Cota 5h / unidade)' : 'Custo Equivalente (USD / unidade)'}</text>`;
+
+        // Dashed Pareto frontier line
+        const front = pts.filter((p) => p.is_pareto_optimal).sort((a, b) => costOf(a) - costOf(b));
+        if (front.length >= 2) {
+          const d = front.map((p, idx) => `${idx === 0 ? 'M' : 'L'}${xOf(costOf(p)).toFixed(1)},${yOf(Number(p.success_rate_pct || 0)).toFixed(1)}`).join(' ');
+          out += `<path d="${d}" fill="none" stroke="var(--accent-primary)" stroke-width="2" stroke-dasharray="5 4" opacity="0.85" />`;
+        }
+
+        // Plot points
+        pts.forEach((p) => {
+          const cx = xOf(costOf(p));
+          const cy = yOf(Number(p.success_rate_pct || 0));
+          const kind = String(p.arm_kind || 'single');
+          const color = kind === 'orchestrator' ? '#f59e0b' : (kind === 'swarm' ? '#a855f7' : 'var(--accent-primary)');
+          const op = p.is_pareto_optimal ? '1' : '0.55';
+          const lbl = String(p.display_label || p.model_id || '');
+          const costLbl = useQuota ? `${Number(p.cost_quota_5h_pct || 0).toFixed(2)}% cota 5h` : `$${Number(p.cost_usd || 0).toFixed(2)}`;
+          const tip = `${lbl} · ${Number(p.success_rate_pct || 0).toFixed(1)}% acerto · ${costLbl}${p.is_cross_pool ? ' · Cross-Pool' : ''}${p.is_warm_start ? ' · Estimativa Empirical Bayes' : ` · N=${p.direct_samples || 0}`}${p.is_pareto_optimal ? ' ★ Pareto-Ótimo' : ''}`;
+          if (kind === 'orchestrator') {
+            const ptsD = `${cx.toFixed(1)},${(cy - 7).toFixed(1)} ${(cx + 7).toFixed(1)},${cy.toFixed(1)} ${cx.toFixed(1)},${(cy + 7).toFixed(1)} ${(cx - 7).toFixed(1)},${cy.toFixed(1)}`;
+            out += `<polygon points="${ptsD}" fill="${color}" opacity="${op}" stroke="#fff" stroke-width="${p.is_pareto_optimal ? '1.5' : '0.6'}"><title>${esc(tip)}</title></polygon>`;
+          } else if (kind === 'swarm') {
+            const ptsT = `${cx.toFixed(1)},${(cy - 7).toFixed(1)} ${(cx + 7).toFixed(1)},${(cy + 6).toFixed(1)} ${(cx - 7).toFixed(1)},${(cy + 6).toFixed(1)}`;
+            out += `<polygon points="${ptsT}" fill="${color}" opacity="${op}" stroke="#fff" stroke-width="${p.is_pareto_optimal ? '1.5' : '0.6'}"><title>${esc(tip)}</title></polygon>`;
+          } else {
+            out += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${p.is_pareto_optimal ? '6' : '4.5'}" fill="${color}" opacity="${op}" stroke="#fff" stroke-width="${p.is_pareto_optimal ? '1.5' : '0.6'}"><title>${esc(tip)}</title></circle>`;
+          }
+          if (p.is_pareto_optimal) {
+            const shortLbl = lbl.replace('Orchestrator ', '◆ ').replace('gemini-4-', 'g4-').slice(0, 26);
+            out += `<text x="${(cx + 8).toFixed(1)}" y="${(cy + 3).toFixed(1)}" font-size="9.5" fill="currentColor" opacity="0.88">${esc(shortLbl)}</text>`;
+          }
+        });
+        svg.innerHTML = out;
+
+        // Real Orchestrator summary from hierarchical_guide
+        const sumEl = document.getElementById('pareto-orch-summary');
+        const orchSum = lastGlobalState?.hierarchical_guide?.orchestrator_summary;
+        if (sumEl && orchSum && Array.isArray(orchSum.profiles) && orchSum.profiles.length > 0) {
+          sumEl.style.display = '';
+          const netSav = Number(orchSum.total_orch_net_savings_usd || 0);
+          const tax = Number(orchSum.total_dual_cache_tax_usd || 0);
+          const topP = orchSum.profiles[0];
+          sumEl.textContent =
+            `Histórico real de Orquestradores: ${orchSum.counts?.orchestrator || 0} tarefa(s) Orchestrator (${topP.label}) · ` +
+            `Economia líquida vs. Planner puro: ${netSav >= 0 ? '+' : ''}$${netSav.toFixed(2)} (imposto 2º cache: $${tax.toFixed(2)}).`;
+        } else if (sumEl) {
+          sumEl.style.display = 'none';
+        }
       }
 
       async function simulateRecommendation(overrideArch) {
@@ -1174,6 +1292,75 @@
         document.getElementById('autonomy-summary').textContent = comb
           ? `Autonomia combinada (3 contas): ${Number(comb).toFixed(1)}h por ciclo`
           : 'Autonomia combinada: registre ou aguarde fechamento de ciclos de cota';
+
+        // Pool Concurrency & TTE Pacing Card (Phase A)
+        const conc = state.pool_concurrency;
+        const concCard = document.getElementById('pool-concurrency-card');
+        if (conc && concCard) {
+          const totalPrim = Number(conc.total_active_primary || 0);
+          const totalWork = Number(conc.total_active_workers || 0);
+          const poolsMap = conc.pools || {};
+          const gemP = poolsMap.gemini || {};
+          const claP = poolsMap.claude_gpt || {};
+          const showConc = totalPrim > 0 || totalWork > 0 || (gemP.velocity_pct_per_hour || 0) > 0 || (claP.velocity_pct_per_hour || 0) > 0;
+          if (showConc) {
+            concCard.style.display = '';
+            document.getElementById('pool-conc-summary').textContent =
+              `${totalPrim} chat(s) primário(s) ativo(s)${totalWork > 0 ? ` + ${totalWork} subagente(s)` : ''}`;
+            const worst = ['critical', 'pressure', 'elevated', 'calm'].find((st) => gemP.status === st || claP.status === st) || 'calm';
+            const stMap = { critical: ['Crítico', 'badge-danger'], pressure: ['Pressão', 'badge-warn'], elevated: ['Elevado', 'badge-warn'], calm: ['Calmo', 'badge-ok'] };
+            const [stLbl, stCls] = stMap[worst] || stMap.calm;
+            const cBadge = document.getElementById('pool-conc-badge');
+            cBadge.className = `badge ${stCls}`;
+            cBadge.textContent = stLbl;
+
+            const fmtDur = (m) => {
+              if (m == null) return '—';
+              const h = Math.floor(m / 60);
+              const rm = Math.round(m % 60);
+              return h > 0 ? `${h}h${String(rm).padStart(2, '0')}m` : `${rm}m`;
+            };
+            const cGrid = document.getElementById('pool-conc-grid');
+            cGrid.innerHTML = ['gemini', 'claude_gpt'].map((pKey) => {
+              const p = poolsMap[pKey];
+              if (!p) return '';
+              if (!p.active_primary_count && !p.active_worker_count && !(p.velocity_pct_per_hour > 0)) return '';
+              const pName = pKey === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
+              const [pLbl, pCls] = stMap[p.status] || stMap.calm;
+              const velTxt = `${Number(p.velocity_pct_per_hour || 0).toFixed(1)}%/h`;
+              const tteTxt = p.tte_min != null ? `Esgota ~${fmtDur(p.tte_min)}` : 'TTE —';
+              const rstTxt = p.time_to_reset_min != null ? `Reset ${fmtDur(p.time_to_reset_min)}` : 'Reset —';
+              const rhoTxt = p.rho_conc != null ? ` · ρ=${Number(p.rho_conc).toFixed(2)}×` : '';
+              const chatsHtml = (p.active_chats || []).slice(0, 4).map((ch) => {
+                const aCls = ch.action_tone === 'warn' ? 'badge-warn' : (ch.action_tone === 'ok' ? 'badge-ok' : 'badge-subtle');
+                return `<div class="row" style="font-size:11px;margin-top:4px;gap:6px;">
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:56%;" title="${esc(ch.chat_label)} (${esc(ch.model_id)})">
+                    ${ch.in_flight ? '● ' : ''}${esc(ch.chat_label)} <span class="meta-label">(${esc(ch.category)})</span>
+                  </span>
+                  <span class="badge ${aCls}" style="font-size:10px;padding:1px 6px;white-space:nowrap;">${esc(ch.recommended_action)}</span>
+                </div>`;
+              }).join('');
+              return `<div class="quota-acc">
+                <div class="row">
+                  <strong>${pName} · ${p.active_primary_count || 0} chat(s)${p.active_worker_count ? ` + ${p.active_worker_count} sub` : ''}</strong>
+                  <span class="badge ${pCls}" style="font-size:10px;">${pLbl}</span>
+                </div>
+                <div class="meta-label tabular-nums" style="margin-top:3px;">Ritmo: <strong>${velTxt}</strong> · ${tteTxt} · ${rstTxt}${rhoTxt}</div>
+                ${chatsHtml}
+              </div>`;
+            }).join('');
+
+            const spEl = document.getElementById('pool-conc-spillover');
+            if (conc.spillover_hint) {
+              spEl.style.display = '';
+              spEl.textContent = `⇄ ${conc.spillover_hint}`;
+            } else {
+              spEl.style.display = 'none';
+            }
+          } else {
+            concCard.style.display = 'none';
+          }
+        }
 
         // Live Quota Grid
         const qGrid = document.getElementById('live-quota-grid');

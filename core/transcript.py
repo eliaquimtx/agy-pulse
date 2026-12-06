@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
-from core import counterfactual, pricing, quota, taxonomy
+from core import counterfactual, orchestration, pricing, quota, taxonomy
 
 
 def _utc_now_iso() -> str:
@@ -611,6 +611,14 @@ def ingest_delta(
         saw_test_cmd = False
         seg_prompt_preview = ""
         seg_checklist_updates: list[tuple[list[dict[str, str]], str]] = []
+        seg_step_records: list[dict[str, object]] = []
+        seg_system_hints: list[str] = []
+        last_ctx_by_model: dict[str, int] = {}
+        seen_models_seg: set[str] = set()
+        if prev_model:
+            seen_models_seg.add(prev_model)
+            if prev_context > 0:
+                last_ctx_by_model[prev_model] = prev_context
 
         for ev in seg_events:
             ev_ts = str(ev.get("created_at") or now)
@@ -620,6 +628,10 @@ def ingest_delta(
 
             if ev_type == "USER_INPUT" and not seg_prompt_preview:
                 seg_prompt_preview = sanitize_prompt_preview(str(ev.get("content") or ""))
+            if ev_type in ("SYSTEM_MESSAGE", "USER_INPUT"):
+                raw_hint = str(ev.get("content") or "")
+                if raw_hint and any(k in raw_hint.lower() for k in ("[swarm]", "sender=", "recorded on the board", "/teamwork")):
+                    seg_system_hints.append(raw_hint[:400])
 
             if ev.get("is_error") or ev.get("error"):
                 tool_error_count += 1
@@ -655,12 +667,24 @@ def ingest_delta(
 
                 cache_miss = 0
                 if prev_model and model_id and model_id != prev_model:
-                    cache_miss = 1
-                    cache_miss_events += 1
-                elif prev_context > 0 and ctx < int(prev_context * 0.6):
+                    # Dual-KV-cache aware (Orchestrator): returning to a warm model with cache_read > 0 is NOT a cache miss
+                    if model_id in seen_models_seg and cache_r > 0:
+                        cache_miss = 0
+                    elif cache_r == 0 and inp >= 5_000:
+                        cache_miss = 1
+                        cache_miss_events += 1
+                elif prev_model == model_id and last_ctx_by_model.get(model_id, 0) > 0 and ctx < int(last_ctx_by_model[model_id] * 0.6):
                     cache_miss = 1
                     cache_miss_events += 1
                     compaction_count += 1
+                elif not prev_model and prev_context > 0 and ctx < int(prev_context * 0.6):
+                    cache_miss = 1
+                    cache_miss_events += 1
+                    compaction_count += 1
+                if model_id:
+                    seen_models_seg.add(model_id)
+                    if ctx > 0:
+                        last_ctx_by_model[model_id] = ctx
 
                 if context_before == 0 and ctx > 0:
                     context_before = ctx
@@ -675,10 +699,12 @@ def ingest_delta(
 
                 raw_tcs = ev.get("tool_calls")
                 first_tool: str | None = None
+                step_tool_names: list[str] = []
                 if isinstance(raw_tcs, list):
                     for tc in raw_tcs:
                         if isinstance(tc, dict):
                             tname = str(tc.get("name") or "unknown")
+                            step_tool_names.append(tname)
                             if first_tool is None:
                                 first_tool = tname
                             tool_calls_count += 1
@@ -704,8 +730,9 @@ def ingest_delta(
                     INSERT INTO steps_rollup(
                         conversation_id, task_seq, step_index, ts, model_id,
                         input_tokens, cache_read_tokens, output_tokens, context_tokens,
-                        cache_miss, tool_name, tool_error, latency_ms
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0.0)
+                        cache_miss, tool_name, tool_error, latency_ms,
+                        step_usd, pool, account_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0.0, ?, ?, ?)
                     """,
                     (
                         conversation_id,
@@ -719,7 +746,20 @@ def ingest_delta(
                         ctx,
                         cache_miss,
                         first_tool,
+                        round(step_usd, 6),
+                        step_spec.pool,
+                        account_id,
                     ),
+                )
+                seg_step_records.append(
+                    {
+                        "model_id": model_id,
+                        "input_tokens": inp,
+                        "cache_read_tokens": cache_r,
+                        "output_tokens": out,
+                        "step_usd": round(step_usd, 6),
+                        "tool_names": step_tool_names,
+                    }
                 )
                 prev_model = model_id
                 prev_context = ctx
@@ -834,6 +874,29 @@ def ingest_delta(
         if final_committed and final_exec_outcome == "unknown":
             final_exec_outcome = "pass"
 
+        # Classify execution mode (single | orchestrator | swarm | workflow | teamwork) & cost decomposition
+        orch_info = orchestration.classify_execution_from_steps(
+            seg_step_records,
+            tool_counts,
+            matrix=matrix,
+            system_hints="\n".join(seg_system_hints),
+            prompt_preview=seg_prompt_preview,
+        )
+        seg_exec_mode = str(orch_info.get("execution_mode") or "single")
+        seg_orch_profile = str(orch_info.get("orchestrator_profile") or "")
+        if seg_exec_mode == "swarm" and orch_info.get("swarm_parent_conversation_id"):
+            sw_parent = str(orch_info["swarm_parent_conversation_id"])
+            if sw_parent and sw_parent != conversation_id:
+                conn.execute(
+                    """
+                    UPDATE sessions
+                    SET is_subagent = 1,
+                        parent_conversation_id = COALESCE(NULLIF(parent_conversation_id, ''), ?)
+                    WHERE conversation_id = ?
+                    """,
+                    (sw_parent, conversation_id),
+                )
+
         merged_extra: dict[str, object] = {
             **existing_extra,
             "quota_pct_weekly_delta": q_deltas["pct_weekly"],
@@ -843,6 +906,8 @@ def ingest_delta(
             "committed": final_committed,
             "pool": spec.pool,
         }
+        if seg_exec_mode != "single":
+            merged_extra["orchestration"] = orch_info
         cum_tool_errors = tool_error_count + (
             int(existing_task["tool_error_count"]) if existing_task is not None else 0
         )
@@ -921,8 +986,9 @@ def ingest_delta(
                 top_heavy_tools_json, baseline_model_id, savings_usd_vs_baseline,
                 project_name, prompt_preview, root_task_seq,
                 checklist_step_id, checklist_step_title,
+                execution_mode, orchestrator_profile,
                 model_matrix_version, extra_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(conversation_id, task_seq) DO UPDATE SET
                 ended_at = COALESCE(excluded.ended_at, tasks.ended_at),
                 duration_sec = ROUND(tasks.duration_sec + excluded.duration_sec, 2),
@@ -979,6 +1045,14 @@ def ingest_delta(
                     WHEN excluded.checklist_step_title != '' THEN excluded.checklist_step_title
                     ELSE tasks.checklist_step_title
                 END,
+                execution_mode = CASE
+                    WHEN excluded.execution_mode != 'single' THEN excluded.execution_mode
+                    ELSE tasks.execution_mode
+                END,
+                orchestrator_profile = CASE
+                    WHEN excluded.orchestrator_profile != '' THEN excluded.orchestrator_profile
+                    ELSE tasks.orchestrator_profile
+                END,
                 extra_json = excluded.extra_json
             """,
             (
@@ -1021,6 +1095,8 @@ def ingest_delta(
                 root_task_seq,
                 seg_checklist_step_id,
                 seg_checklist_step_title,
+                seg_exec_mode,
+                seg_orch_profile,
                 str(matrix.get("last_verified") or ""),
                 json.dumps(merged_extra),
             ),

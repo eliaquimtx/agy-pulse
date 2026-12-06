@@ -117,16 +117,62 @@ def extract_prompt_features(prompt_text: str) -> dict[str, object]:
     }
 
 
+_MAX_STORED_ADVISORIES = 20
+
+
+def _read_raw_advisory_store(target: Path) -> dict[str, object]:
+    if not target.exists():
+        return {"version": 2, "latest_conversation_id": "", "by_conversation": {}}
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {"version": 2, "latest_conversation_id": "", "by_conversation": {}}
+        if isinstance(data.get("by_conversation"), dict):
+            return data
+        # Migrate legacy flat single-advisory dict into per-conversation map
+        legacy_cid = str(data.get("conversation_id") or "_default")
+        return {
+            "version": 2,
+            "latest_conversation_id": legacy_cid,
+            "by_conversation": {legacy_cid: data},
+        }
+    except (OSError, json.JSONDecodeError):
+        return {"version": 2, "latest_conversation_id": "", "by_conversation": {}}
+
+
 def save_live_advisory(
     advisory: dict[str, object],
     advisory_path: Path | None = None,
 ) -> None:
+    """Persist live advisory partitioned by conversation_id so concurrent chats never overwrite each other."""
     target = get_advisory_path(advisory_path)
     target.parent.mkdir(parents=True, exist_ok=True)
+    store = _read_raw_advisory_store(target)
+    by_conv_raw = store.get("by_conversation")
+    by_conv: dict[str, dict[str, object]] = (
+        dict(by_conv_raw) if isinstance(by_conv_raw, dict) else {}
+    )
+    cid = str(advisory.get("conversation_id") or "").strip() or "_default"
+    by_conv[cid] = dict(advisory)
+
+    # Prune to most recent _MAX_STORED_ADVISORIES conversations by timestamp
+    if len(by_conv) > _MAX_STORED_ADVISORIES:
+        ordered = sorted(
+            by_conv.items(),
+            key=lambda kv: str(kv[1].get("ts") or "") if isinstance(kv[1], dict) else "",
+            reverse=True,
+        )
+        by_conv = dict(ordered[:_MAX_STORED_ADVISORIES])
+
+    payload = {
+        "version": 2,
+        "latest_conversation_id": cid,
+        "by_conversation": by_conv,
+    }
     fd, tmp_name = tempfile.mkstemp(prefix=".advisory-", suffix=".tmp", dir=str(target.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(advisory, fh, ensure_ascii=False)
+            json.dump(payload, fh, ensure_ascii=False)
         os.replace(tmp_name, target)
     except Exception:
         try:
@@ -136,15 +182,49 @@ def save_live_advisory(
         raise
 
 
-def load_live_advisory(advisory_path: Path | None = None) -> dict[str, object] | None:
+def load_live_advisory(
+    advisory_path: Path | None = None,
+    conversation_id: str | None = None,
+) -> dict[str, object] | None:
+    """Load the live advisory for a specific conversation_id (or the latest updated chat if omitted)."""
     target = get_advisory_path(advisory_path)
     if not target.exists():
         return None
-    try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
-    except (OSError, json.JSONDecodeError):
+    store = _read_raw_advisory_store(target)
+    by_conv = store.get("by_conversation")
+    if not isinstance(by_conv, dict) or not by_conv:
         return None
+    if conversation_id:
+        entry = by_conv.get(str(conversation_id).strip())
+        return dict(entry) if isinstance(entry, dict) else None
+    latest_cid = str(store.get("latest_conversation_id") or "")
+    if latest_cid and isinstance(by_conv.get(latest_cid), dict):
+        return dict(by_conv[latest_cid])  # type: ignore[arg-type]
+    # Fallback to most recent entry
+    ordered = sorted(
+        (v for v in by_conv.values() if isinstance(v, dict)),
+        key=lambda item: str(item.get("ts") or ""),
+        reverse=True,
+    )
+    return dict(ordered[0]) if ordered else None
+
+
+def load_all_live_advisories(
+    advisory_path: Path | None = None,
+) -> dict[str, dict[str, object]]:
+    """Return the full per-conversation map of stored live advisories."""
+    target = get_advisory_path(advisory_path)
+    if not target.exists():
+        return {}
+    store = _read_raw_advisory_store(target)
+    by_conv = store.get("by_conversation")
+    if not isinstance(by_conv, dict):
+        return {}
+    return {
+        str(k): dict(v)
+        for k, v in by_conv.items()
+        if isinstance(v, dict)
+    }
 
 
 def evaluate_live_advisory(
@@ -485,6 +565,42 @@ def evaluate_step_advisory(
     active_acc = str(settings_cfg.get("activeAccountId") or "acc-1")
     quota_est = quota.estimate_task_quota_deltas(conn, active_acc, rec_spec.pool, max(0.05, rec_unit_usd or 0.25))
 
+    # Concurrency-aware Orchestrator / Cross-Pool / Anti-Swarm advisory (Phase C)
+    conc_state = quota.compute_pool_concurrency(conn, active_acc)
+    curr_pool_conc = (conc_state.get("pools") or {}).get(curr_spec.pool) or {}  # type: ignore[union-attr]
+    rho_conc = curr_pool_conc.get("rho_conc")
+    rem_5h = curr_pool_conc.get("rem_5h_pct")
+    pool_status = str(curr_pool_conc.get("status") or "calm")
+    spillover_hint = conc_state.get("spillover_hint")
+
+    swarm_status = "safe"
+    swarm_note = ""
+    if pool_status in ("pressure", "critical") or (rho_conc is not None and float(rho_conc) >= 0.85) or (rem_5h is not None and float(rem_5h) < 35.0):
+        swarm_status = "avoid"
+        swarm_note = "Evite /swarm agora: pool sob pressão ou cota 5h < 35% (multiplicador de K streams + overhead de coordenação)."
+    elif int(curr_pool_conc.get("active_primary_count") or 0) >= 2:
+        swarm_status = "caution"
+        swarm_note = "Atenção ao /swarm: já existem múltiplos chats concorrentes neste pool."
+
+    orchestrator_hint: str | None = None
+    if (
+        rem_steps >= 3
+        and step_cat in ("backend_logic", "ui_frontend", "db_schema", "debug_fix")
+        and context_tokens < 150_000
+        and curr_spec.tier in ("T1", "T2")
+        and (pool_status in ("pressure", "critical") or spillover_hint)
+    ):
+        if spillover_hint:
+            orchestrator_hint = (
+                "Sugestão Cross-Pool: use Orchestrator (Claude Opus/Sonnet + Gemini Hydrogen) "
+                "para aliviar o pool congestionado mantendo planejamento forte."
+            )
+        else:
+            orchestrator_hint = (
+                "Sugestão Orchestrator: com vários passos restantes sob pressão de cota, "
+                "use Orchestrator (Neon High + Hydrogen Low) para reduzir queima ~25-40%."
+            )
+
     return {
         "ts": _utc_now_iso(),
         "conversation_id": conversation_id,
@@ -514,4 +630,7 @@ def evaluate_step_advisory(
         "quota_5h_per_025usd_pct": quota_est["pct_5h"],
         "kv_breakeven": kv,
         "explainability": rec.get("explainability"),
+        "orchestrator_hint": orchestrator_hint,
+        "swarm_advisory": {"status": swarm_status, "note": swarm_note},
+        "spillover_hint": spillover_hint,
     }

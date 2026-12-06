@@ -205,10 +205,15 @@ def get_chat_state(
             except Exception:
                 step_advisory = None
 
+        chat_live_advisory = intent.load_live_advisory(conversation_id=resolved_id) if resolved_id else None
+        pool_concurrency = quota.compute_pool_concurrency(conn, active_acc_id)
+
         return {
             "conversation_id": resolved_id,
             "chat_meta": chat_meta,
             "step_advisory": step_advisory,
+            "live_advisory": chat_live_advisory,
+            "pool_concurrency": pool_concurrency,
             "session": session_row,
             "active_account_id": active_acc_id,
             "active_account": active_acc,
@@ -515,7 +520,13 @@ def get_global_state(
             "claude_gpt": quota.estimate_model_burn_rates(conn, active_acc_id, "claude_gpt", "5h"),
         }
         pending_quota_anomaly = quota.detect_post_exhaustion_anomaly(conn, active_acc_id)
-        live_advisory = intent.load_live_advisory()
+        pool_concurrency = quota.compute_pool_concurrency(conn, active_acc_id)
+        target_adv_cid = str(latest_chat.get("conversation_id") or "").strip() or None
+        live_advisory = (
+            intent.load_live_advisory(conversation_id=target_adv_cid)
+            or intent.load_live_advisory()
+        )
+        live_advisories_by_chat = intent.load_all_live_advisories()
 
         rollup_rows = conn.execute(
             """
@@ -610,7 +621,9 @@ def get_global_state(
             "inference_accuracy_summary": inference_accuracy_summary,
             "model_burn_rates": model_burn_rates,
             "pending_quota_anomaly": pending_quota_anomaly,
+            "pool_concurrency": pool_concurrency,
             "live_advisory": live_advisory,
+            "live_advisories_by_chat": live_advisories_by_chat,
             "archetype_matrix": archetype_matrix,
             "archetype_guide": archetype_guide,
             "hierarchical_guide": hierarchical_guide,

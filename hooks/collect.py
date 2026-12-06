@@ -117,7 +117,7 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
                 curr_model = str(summary.get("model_id") or "")
                 ctx_now = int(summary.get("context_after_tokens") or 0)
                 if curr_model:
-                    prev_adv = intent.load_live_advisory()
+                    prev_adv = intent.load_live_advisory(conversation_id=conv_id)
                     step_adv = intent.evaluate_step_advisory(
                         conn=conn,
                         matrix=matrix,

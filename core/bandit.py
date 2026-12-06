@@ -6,7 +6,7 @@ import random
 import sqlite3
 from datetime import datetime, timezone
 
-from core import pricing, quota, taxonomy
+from core import orchestration, pricing, quota, taxonomy
 
 LAMBDA_PROFILES: dict[str, float] = {
     "economic": 0.60,
@@ -70,6 +70,18 @@ def _utc_now_iso() -> str:
 
 
 def _is_model_eligible(model_id: str, matrix: dict[str, object]) -> bool:
+    parsed = orchestration.parse_composite_arm(model_id)
+    if parsed is not None:
+        if parsed["kind"] == "orchestrator":
+            p_spec = pricing.resolve_model(parsed["planner"], matrix)
+            e_spec = pricing.resolve_model(parsed["executor"], matrix)
+            return bool(
+                p_spec.priced
+                and e_spec.priced
+                and p_spec.status in ("active", "restricted")
+                and e_spec.status in ("active", "restricted")
+            )
+        return parsed["kind"] == "swarm"
     spec = pricing.resolve_model(model_id, matrix)
     if not spec.priced:
         return False
@@ -399,6 +411,8 @@ def update_bandit_state(
             t.duration_sec,
             t.started_at,
             t.ended_at,
+            t.execution_mode,
+            t.orchestrator_profile,
             t.extra_json
         FROM tasks t
         LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
@@ -672,6 +686,26 @@ def _update_hierarchy_state(
                 steps_in_unit=1.0,
                 turns_in_unit=float(turns),
             )
+            # Composite arm (Phase C): record Orchestrator / Swarm arm alongside individual model
+            exec_mode = str(item.get("execution_mode") or "single").strip().lower()
+            orch_prof = str(item.get("orchestrator_profile") or "").strip().lower()
+            if exec_mode in ("orchestrator", "swarm") and orchestration.is_composite_arm(orch_prof):
+                comp_tier = "ORCH" if exec_mode == "orchestrator" else "SWARM"
+                _accumulate(
+                    "archetype",
+                    archetype,
+                    bkt,
+                    orch_prof,
+                    comp_tier,
+                    success,
+                    obs_w,
+                    raw_cost,
+                    q_pct,
+                    is_direct_vote=(rating_src == "direct"),
+                    is_inherited_vote=(rating_src in ("checklist", "prompt")),
+                    steps_in_unit=1.0,
+                    turns_in_unit=float(turns),
+                )
 
         conv_id = str(item.get("conversation_id") or "")
         tseq = int(item.get("task_seq") or 0)
@@ -741,6 +775,30 @@ def _update_hierarchy_state(
             steps_in_unit=1.0,
             turns_in_unit=float(len(entries)),
         )
+        # Composite arm accumulation at L2 (step_category)
+        comp_profiles = [
+            str(it.get("orchestrator_profile") or "").strip().lower()
+            for it, *_ in entries
+            if orchestration.is_composite_arm(str(it.get("orchestrator_profile") or ""))
+        ]
+        if comp_profiles:
+            dom_comp = max(set(comp_profiles), key=comp_profiles.count)
+            comp_tier = "ORCH" if dom_comp.startswith("orch:") else "SWARM"
+            _accumulate(
+                "step_category",
+                step_cat,
+                "all",
+                dom_comp,
+                comp_tier,
+                unit_success,
+                obs_w,
+                total_usd,
+                total_q,
+                is_direct_vote=is_dir,
+                is_inherited_vote=is_inh,
+                steps_in_unit=1.0,
+                turns_in_unit=float(len(entries)),
+            )
 
     # Level 1: whole root task categories (aggregated per (conversation_id, root_task_seq))
     for (conv_id, rseq), entries in sorted(
@@ -802,6 +860,30 @@ def _update_hierarchy_state(
             steps_in_unit=float(max(1, len(distinct_steps))),
             turns_in_unit=float(len(entries)),
         )
+        # Composite arm accumulation at L1 (task_category)
+        comp_profiles_l1 = [
+            str(it.get("orchestrator_profile") or "").strip().lower()
+            for it, *_ in entries
+            if orchestration.is_composite_arm(str(it.get("orchestrator_profile") or ""))
+        ]
+        if comp_profiles_l1:
+            dom_comp_l1 = max(set(comp_profiles_l1), key=comp_profiles_l1.count)
+            comp_tier_l1 = "ORCH" if dom_comp_l1.startswith("orch:") else "SWARM"
+            _accumulate(
+                "task_category",
+                t_cat,
+                "all",
+                dom_comp_l1,
+                comp_tier_l1,
+                unit_success,
+                obs_w,
+                total_usd,
+                total_q,
+                is_direct_vote=is_dir,
+                is_inherited_vote=False,
+                steps_in_unit=float(max(1, len(distinct_steps))),
+                turns_in_unit=float(len(entries)),
+            )
 
     conn.execute("DELETE FROM bandit_hierarchy_state")
     conn.executemany(
@@ -1139,6 +1221,9 @@ def recommend_model(
         pacer = compute_bwk_pacer(
             rem_pct=pool_bwk.get("rem_pct"),  # type: ignore[arg-type]
             reset_time=pool_bwk.get("reset_time"),  # type: ignore[arg-type]
+            concurrency_n=int(pool_bwk.get("concurrency_n") or 1),
+            velocity_pct_per_hour=pool_bwk.get("velocity_pct_per_hour"),  # type: ignore[arg-type]
+            inflight_reserved_pct=float(pool_bwk.get("inflight_reserved_pct") or 0.0),
         )
         lam_eff = lam * float(pacer["pressure"])
 
@@ -1353,6 +1438,19 @@ def _active_bwk_state_by_pool(
                                 "reset_time": w.get("reset_time"),
                                 "snapshot_ts": w.get("snapshot_ts"),
                             }
+        conc = quota.compute_pool_concurrency(conn, active_acc_id)
+        conc_pools = conc.get("pools") if isinstance(conc, dict) else {}
+        if isinstance(conc_pools, dict):
+            for p_name in ("gemini", "claude_gpt"):
+                cp = conc_pools.get(p_name)
+                if isinstance(cp, dict):
+                    entry = state.setdefault(p_name, {})
+                    entry["concurrency_n"] = int(cp.get("active_primary_count") or 0)
+                    entry["effective_streams"] = float(cp.get("effective_streams") or 0.0)
+                    entry["velocity_pct_per_hour"] = float(cp.get("velocity_pct_per_hour") or 0.0)
+                    entry["inflight_reserved_pct"] = float(cp.get("inflight_reserved_pct") or 0.0)
+                    entry["tte_min"] = cp.get("tte_min")
+                    entry["rho_conc"] = cp.get("rho_conc")
     except Exception:
         pass
     return active_acc_id, state
@@ -1363,16 +1461,24 @@ def compute_bwk_pacer(
     reset_time: str | None = None,
     now_dt: datetime | None = None,
     window_hours: float = 5.0,
+    *,
+    concurrency_n: int = 1,
+    velocity_pct_per_hour: float | None = None,
+    inflight_reserved_pct: float = 0.0,
 ) -> dict[str, object]:
-    """Primal-Dual BwK pacer (ParetoBandit 2026 style) factoring remaining 5h quota vs time-to-reset.
+    """Primal-Dual BwK pacer (Balseiro et al. / ParetoBandit style) factoring remaining 5h quota,
+    time-to-reset, concurrent independent chats (N_pool), in-flight reservation, and projected TTE.
 
-    - R = rem_pct / 100 in [0, 1]
+    - R_eff = max(0, rem_pct - inflight_reserved_pct) / 100
     - T = fraction of 5h window remaining in [0, 1]
-    - pace_ratio p = (1 - R) / max(0.15, 1 - T)
-    - When T < 0.15 and R >= 0.20 (surplus near reset), relaxes pressure (< 1.0x) to avoid wasting expiring quota.
-    - When burning faster than sustainable pace (p > 1.0), raises pressure up to 3.0x.
-    - Falls back smoothly to remaining-quota pressure when reset_time is unavailable.
+    - pace_ratio p = (1 - R_eff) / max(0.15, 1 - T)
+    - When velocity_pct_per_hour > 0: TTE = (R_eff * 100) / velocity_pct_per_hour, rho_conc = T_reset / TTE
+    - Effective pace = max(pace_ratio, rho_conc), amplifying shadow price under multi-chat saturation.
     """
+    n_conc = max(1, int(concurrency_n or 1))
+    vel = float(velocity_pct_per_hour) if (velocity_pct_per_hour is not None and float(velocity_pct_per_hour) > 0.0) else None
+    inflight = max(0.0, float(inflight_reserved_pct or 0.0))
+
     if rem_pct is None:
         return {
             "pressure": 1.0,
@@ -1381,42 +1487,68 @@ def compute_bwk_pacer(
             "time_rem_fraction": None,
             "pace_ratio": None,
             "pacer_mode": "uncalibrated",
+            "concurrency_n": n_conc,
+            "velocity_pct_per_hour": vel,
+            "tte_min": None,
+            "rho_conc": None,
+            "inflight_reserved_pct": round(inflight, 2),
         }
 
-    r_clamped = max(0.0, min(1.0, float(rem_pct) / 100.0))
+    raw_rem = max(0.0, min(100.0, float(rem_pct)))
+    eff_rem_pct = max(0.0, raw_rem - inflight)
+    r_clamped = eff_rem_pct / 100.0
     now_utc = now_dt or datetime.now(timezone.utc)
     reset_dt = _parse_iso_utc(reset_time) if reset_time else None
     win_sec = max(300.0, float(window_hours) * 3600.0)
+
+    tte_min: int | None = None
+    if vel is not None and vel > 0.1:
+        tte_min = int(round((eff_rem_pct / vel) * 60.0))
 
     if reset_dt is not None:
         secs_left = (reset_dt - now_utc).total_seconds()
         if secs_left <= 0.0:
             return {
                 "pressure": 1.0,
-                "rem_pct": round(r_clamped * 100.0, 1),
+                "rem_pct": round(raw_rem, 1),
                 "time_to_reset_min": 0,
                 "time_rem_fraction": 0.0,
                 "pace_ratio": 0.0,
                 "pacer_mode": "window_reset",
+                "concurrency_n": n_conc,
+                "velocity_pct_per_hour": round(vel, 2) if vel is not None else None,
+                "tte_min": tte_min,
+                "rho_conc": None,
+                "inflight_reserved_pct": round(inflight, 2),
             }
         t_rem = max(0.0, min(1.0, secs_left / win_sec))
         elapsed_frac = max(0.15, 1.0 - t_rem)
         pace_ratio = (1.0 - r_clamped) / elapsed_frac
         mins_left = int(round(secs_left / 60.0))
 
-        if t_rem < 0.15 and r_clamped >= 0.20:
+        rho_conc: float | None = None
+        if tte_min is not None and mins_left > 0:
+            rho_conc = round(mins_left / max(1.0, float(tte_min)), 2)
+
+        eff_pace = max(pace_ratio, rho_conc) if rho_conc is not None else pace_ratio
+        conc_boost = 1.0 + 0.12 * min(3, n_conc - 1) if (n_conc >= 2 and eff_pace > 1.0) else 1.0
+
+        if t_rem < 0.15 and r_clamped >= 0.20 and (rho_conc is None or rho_conc < 1.0):
             # Surplus quota about to expire: relax shadow price to unlock stronger models.
             relax = 0.35 * min(1.0, r_clamped / 0.40)
             pressure = max(0.65, 1.0 - relax)
             mode = "surplus_near_reset"
         elif r_clamped <= 0.10:
-            pressure = min(3.0, max(2.2, 1.0 + 0.85 * pace_ratio))
+            pressure = min(3.5, max(2.2, (1.0 + 0.85 * eff_pace) * conc_boost))
             mode = "critical"
-        elif pace_ratio > 1.05:
-            pressure = min(3.0, 1.0 + 0.65 * (pace_ratio - 1.0))
+        elif rho_conc is not None and rho_conc > 1.05 and n_conc >= 2:
+            pressure = min(3.5, (1.0 + 0.70 * (eff_pace - 1.0)) * conc_boost)
+            mode = "concurrent_pressure"
+        elif eff_pace > 1.05:
+            pressure = min(3.0, 1.0 + 0.65 * (eff_pace - 1.0))
             mode = "ahead_of_pace"
         elif r_clamped < 0.35:
-            pressure = 1.0 + 0.50 * ((0.35 - r_clamped) / 0.35)
+            pressure = min(3.0, (1.0 + 0.50 * ((0.35 - r_clamped) / 0.35)) * conc_boost)
             mode = "caution"
         else:
             pressure = 1.0
@@ -1424,28 +1556,61 @@ def compute_bwk_pacer(
 
         return {
             "pressure": round(pressure, 3),
-            "rem_pct": round(r_clamped * 100.0, 1),
+            "rem_pct": round(raw_rem, 1),
             "time_to_reset_min": mins_left,
             "time_rem_fraction": round(t_rem, 3),
             "pace_ratio": round(pace_ratio, 2),
             "pacer_mode": mode,
+            "concurrency_n": n_conc,
+            "velocity_pct_per_hour": round(vel, 2) if vel is not None else None,
+            "tte_min": tte_min,
+            "rho_conc": rho_conc,
+            "inflight_reserved_pct": round(inflight, 2),
         }
 
     # Fallback when reset_time is not recorded: smooth scarcity curve below 80% remaining
+    conc_boost = 1.0 + 0.10 * min(3, n_conc - 1) if n_conc >= 2 else 1.0
     if r_clamped < 0.80:
-        pressure = 1.0 + 1.5 * ((0.80 - r_clamped) / 0.80)
-        mode = "quota_only"
+        pressure = min(3.2, (1.0 + 1.5 * ((0.80 - r_clamped) / 0.80)) * conc_boost)
+        mode = "concurrent_pressure" if n_conc >= 2 else "quota_only"
     else:
         pressure = 1.0
         mode = "quota_only"
     return {
         "pressure": round(pressure, 3),
-        "rem_pct": round(r_clamped * 100.0, 1),
+        "rem_pct": round(raw_rem, 1),
         "time_to_reset_min": None,
         "time_rem_fraction": None,
         "pace_ratio": None,
         "pacer_mode": mode,
+        "concurrency_n": n_conc,
+        "velocity_pct_per_hour": round(vel, 2) if vel is not None else None,
+        "tte_min": tte_min,
+        "rho_conc": None,
+        "inflight_reserved_pct": round(inflight, 2),
     }
+
+
+def compute_concurrent_bwk_pacer(
+    rem_pct: float | None,
+    reset_time: str | None = None,
+    *,
+    concurrency_n: int = 1,
+    velocity_pct_per_hour: float | None = None,
+    inflight_reserved_pct: float = 0.0,
+    now_dt: datetime | None = None,
+    window_hours: float = 5.0,
+) -> dict[str, object]:
+    """Explicit alias for concurrent BwK pacing with TTE and in-flight quota reservation."""
+    return compute_bwk_pacer(
+        rem_pct=rem_pct,
+        reset_time=reset_time,
+        now_dt=now_dt,
+        window_hours=window_hours,
+        concurrency_n=concurrency_n,
+        velocity_pct_per_hour=velocity_pct_per_hour,
+        inflight_reserved_pct=inflight_reserved_pct,
+    )
 
 
 def _active_bwk_rem_by_pool(conn: sqlite3.Connection) -> tuple[str, dict[str, float | None]]:
@@ -1521,13 +1686,22 @@ def recommend_hierarchical(
             parent_label = f"Arquétipo {default_arch}"
 
     grandparent_arms = _load_hierarchy_arms(conn, "archetype", default_arch, "all")
-    candidate_ids = sorted(
-        {
-            mid
-            for mid in (set(direct_arms.keys()) | set(parent_arms.keys()) | set(grandparent_arms.keys()))
-            if _is_model_eligible(mid, matrix)
-        }
-    )
+    candidate_set = {
+        mid
+        for mid in (set(direct_arms.keys()) | set(parent_arms.keys()) | set(grandparent_arms.keys()))
+        if _is_model_eligible(mid, matrix)
+    }
+    # Phase C: Inject canonical Orchestrator composite arms for Empirical Bayes warm-start
+    # on multi-step categories so Orchestrators compete directly on the Pareto frontier
+    _MULTISTEP_CATS = {"backend_logic", "ui_frontend", "db_schema", "debug_fix", "code_edit", "refactor"}
+    if key in _MULTISTEP_CATS:
+        for warm_orch in (
+            "orch:gemini-4-neon-high+gemini-4-hydrogen-low",
+            "orch:claude-opus-5.5+gemini-4-hydrogen-low",
+        ):
+            if _is_model_eligible(warm_orch, matrix):
+                candidate_set.add(warm_orch)
+    candidate_ids = sorted(candidate_set)
 
     if total_tasks < min_tasks or not candidate_ids:
         prior_tier, prior_model = _prior_model_for_tier(default_tier, matrix)
@@ -1576,30 +1750,106 @@ def recommend_hierarchical(
     tier_priors = _tier_aggregate_priors(conn)
 
     # Pre-calculate effective quota per unit across candidates to normalize BwK penalty
+    # Supports single models, same-pool Orchestrators, and cross-pool Orchestrators!
     raw_costs: dict[str, tuple[float, float, str, dict[str, object]]] = {}
+    arm_meta_map: dict[str, dict[str, object]] = {}
+    all_single_arms = {**grandparent_arms, **parent_arms, **direct_arms}
     for mid in candidate_ids:
         d_arm = direct_arms.get(mid)
         p_arm = parent_arms.get(mid) or grandparent_arms.get(mid)
-        spec = pricing.resolve_model(mid, matrix)
-        unit_usd = (
-            float(d_arm["ewma_cost_usd"])
-            if (d_arm and float(d_arm.get("ewma_cost_usd") or 0.0) > 0.0)
-            else float(p_arm.get("ewma_cost_usd") or 0.0) if p_arm else 0.0
-        )
-        q_info = quota.estimate_task_quota_deltas(conn, active_acc_id, spec.pool, unit_usd, model_id=mid)
-        q_pct = float(q_info.get("pct_5h") or 0.0)
-        if q_pct <= 0.0 and d_arm:
-            q_pct = float(d_arm.get("ewma_quota_5h_pct") or 0.0)
-        mult = _POOL_QUOTA_MULTIPLIER.get(spec.pool, 1.0)
-        eff_q = (q_pct if q_pct > 0.0 else unit_usd) * mult
-        raw_costs[mid] = (unit_usd, eff_q, spec.pool, q_info)
+        comp = orchestration.parse_composite_arm(mid)
+        if comp is not None and comp["kind"] == "orchestrator":
+            p_spec = pricing.resolve_model(comp["planner"], matrix)
+            e_spec = pricing.resolve_model(comp["executor"], matrix)
+            is_cross = p_spec.pool != e_spec.pool
+            obs_usd = (
+                float(d_arm["ewma_cost_usd"])
+                if (d_arm and float(d_arm.get("ewma_cost_usd") or 0.0) > 0.0)
+                else (float(p_arm.get("ewma_cost_usd") or 0.0) if p_arm else 0.0)
+            )
+            if obs_usd <= 0.0:
+                # Empirical Bayes warm-start cost: 30% Planner + 70% Executor + dual KV-cache tax
+                p_ref = all_single_arms.get(p_spec.model_id)
+                e_ref = all_single_arms.get(e_spec.model_id)
+                p_usd_ref = float(p_ref.get("ewma_cost_usd") or 0.0) if p_ref else 0.0
+                if p_usd_ref <= 0.0:
+                    p_usd_ref = max(0.05, float(p_spec.input_per_1m) * 0.05 + float(p_spec.output_per_1m) * 0.01)
+                e_usd_ref = float(e_ref.get("ewma_cost_usd") or 0.0) if e_ref else 0.0
+                if e_usd_ref <= 0.0:
+                    ratio = max(0.12, float(e_spec.input_per_1m) / max(0.01, float(p_spec.input_per_1m)))
+                    e_usd_ref = p_usd_ref * ratio
+                ctx_warm = max(10_000, min(80_000, int(context_tokens or 30_000)))
+                dual_tax = (ctx_warm / 1_000_000.0) * max(0.0, float(e_spec.input_per_1m) - float(e_spec.cached_per_1m))
+                unit_usd = round(0.30 * p_usd_ref + 0.70 * e_usd_ref + dual_tax, 4)
+            else:
+                unit_usd = obs_usd
+            # Cross-pool quota calculation: 30% planner pool + 70% executor pool
+            q_p = quota.estimate_task_quota_deltas(conn, active_acc_id, p_spec.pool, unit_usd * 0.30, model_id=p_spec.model_id)
+            q_e = quota.estimate_task_quota_deltas(conn, active_acc_id, e_spec.pool, unit_usd * 0.70, model_id=e_spec.model_id)
+            q_pct = round(float(q_p.get("pct_5h") or 0.0) + float(q_e.get("pct_5h") or 0.0), 4)
+            if q_pct <= 0.0 and d_arm:
+                q_pct = float(d_arm.get("ewma_quota_5h_pct") or 0.0)
+            eff_q = (
+                float(q_p.get("pct_5h") or 0.0) * _POOL_QUOTA_MULTIPLIER.get(p_spec.pool, 1.0)
+                + float(q_e.get("pct_5h") or 0.0) * _POOL_QUOTA_MULTIPLIER.get(e_spec.pool, 1.0)
+            )
+            if eff_q <= 0.0:
+                eff_q = unit_usd
+            q_info = {**q_e, "pct_5h": q_pct, "planner_pct_5h": float(q_p.get("pct_5h") or 0.0), "executor_pct_5h": float(q_e.get("pct_5h") or 0.0)}
+            raw_costs[mid] = (unit_usd, eff_q, e_spec.pool, q_info)
+            arm_meta_map[mid] = {
+                "arm_kind": "orchestrator",
+                "tier": "ORCH",
+                "display_label": orchestration.format_orchestrator_label(mid),
+                "planner_id": p_spec.model_id,
+                "executor_id": e_spec.model_id,
+                "planner_pool": p_spec.pool,
+                "executor_pool": e_spec.pool,
+                "is_cross_pool": is_cross,
+            }
+        elif comp is not None and comp["kind"] == "swarm":
+            unit_usd = (
+                float(d_arm["ewma_cost_usd"])
+                if (d_arm and float(d_arm.get("ewma_cost_usd") or 0.0) > 0.0)
+                else (float(p_arm.get("ewma_cost_usd") or 0.0) if p_arm else 1.50)
+            )
+            q_info = quota.estimate_task_quota_deltas(conn, active_acc_id, "gemini", unit_usd)
+            q_pct = float(q_info.get("pct_5h") or 0.0)
+            raw_costs[mid] = (unit_usd, q_pct if q_pct > 0.0 else unit_usd, "gemini", q_info)
+            arm_meta_map[mid] = {
+                "arm_kind": "swarm",
+                "tier": "SWARM",
+                "display_label": orchestration.format_orchestrator_label(mid),
+                "is_cross_pool": False,
+            }
+        else:
+            spec = pricing.resolve_model(mid, matrix)
+            unit_usd = (
+                float(d_arm["ewma_cost_usd"])
+                if (d_arm and float(d_arm.get("ewma_cost_usd") or 0.0) > 0.0)
+                else float(p_arm.get("ewma_cost_usd") or 0.0) if p_arm else 0.0
+            )
+            q_info = quota.estimate_task_quota_deltas(conn, active_acc_id, spec.pool, unit_usd, model_id=mid)
+            q_pct = float(q_info.get("pct_5h") or 0.0)
+            if q_pct <= 0.0 and d_arm:
+                q_pct = float(d_arm.get("ewma_quota_5h_pct") or 0.0)
+            mult = _POOL_QUOTA_MULTIPLIER.get(spec.pool, 1.0)
+            eff_q = (q_pct if q_pct > 0.0 else unit_usd) * mult
+            raw_costs[mid] = (unit_usd, eff_q, spec.pool, q_info)
+            arm_meta_map[mid] = {
+                "arm_kind": "single",
+                "tier": spec.tier if spec.tier in ("T1", "T2", "T3", "T4") else "T2",
+                "display_label": mid,
+                "is_cross_pool": False,
+            }
 
     quota_scale_ref = max(2.0, max((v[1] for v in raw_costs.values()), default=0.0))
 
     scored_rows: list[dict[str, object]] = []
     for mid in candidate_ids:
-        spec = pricing.resolve_model(mid, matrix)
-        arm_tier = spec.tier if spec.tier in ("T1", "T2", "T3", "T4") else "T2"
+        a_meta = arm_meta_map[mid]
+        arm_kind = str(a_meta["arm_kind"])
+        arm_tier = str(a_meta["tier"])
         d_arm = direct_arms.get(mid)
         p_arm = parent_arms.get(mid)
         gp_arm = grandparent_arms.get(mid)
@@ -1620,6 +1870,18 @@ def recommend_hierarchical(
             ga, gb = float(gp_arm["alpha"]), float(gp_arm["beta"])
             mu_parent = ga / max(0.01, ga + gb)
             used_parent_src = f"Arquétipo {default_arch}"
+        elif arm_kind == "orchestrator":
+            # Empirical Bayes warm-start: inherit ~96% of Planner's observed reliability
+            pl_id = str(a_meta.get("planner_id") or "")
+            pl_arm = all_single_arms.get(pl_id)
+            if pl_arm and int(pl_arm.get("n_samples") or 0) > 0:
+                pla, plb = float(pl_arm["alpha"]), float(pl_arm["beta"])
+                mu_parent = max(0.55, min(0.96, 0.96 * (pla / max(0.01, pla + plb))))
+                used_parent_src = f"Warm-start Planner ({pl_id})"
+            else:
+                tp_a, tp_b = tier_priors.get("T1", (4.0, 1.0))
+                mu_parent = 0.96 * (tp_a / max(0.01, tp_a + tp_b))
+                used_parent_src = "Prior Orchestrator (Empirical Bayes)"
         else:
             tp_a, tp_b = tier_priors.get(arm_tier, (2.0, 1.0))
             mu_parent = tp_a / max(0.01, tp_a + tp_b)
@@ -1638,13 +1900,38 @@ def recommend_hierarchical(
 
         unit_usd, eff_q, arm_pool, q_info = raw_costs[mid]
         q_pct = float(q_info.get("pct_5h") or 0.0)
-        pool_bwk = bwk_state_by_pool.get(arm_pool) or {}
-        pacer = compute_bwk_pacer(
-            rem_pct=pool_bwk.get("rem_pct"),  # type: ignore[arg-type]
-            reset_time=pool_bwk.get("reset_time"),  # type: ignore[arg-type]
-        )
+        if arm_kind == "orchestrator" and bool(a_meta.get("is_cross_pool")):
+            p_pool = str(a_meta.get("planner_pool") or "claude_gpt")
+            e_pool = str(a_meta.get("executor_pool") or "gemini")
+            p_bwk = bwk_state_by_pool.get(p_pool) or {}
+            e_bwk = bwk_state_by_pool.get(e_pool) or {}
+            p_pacer = compute_bwk_pacer(
+                rem_pct=p_bwk.get("rem_pct"),  # type: ignore[arg-type]
+                reset_time=p_bwk.get("reset_time"),  # type: ignore[arg-type]
+                concurrency_n=int(p_bwk.get("concurrency_n") or 1),
+                velocity_pct_per_hour=p_bwk.get("velocity_pct_per_hour"),  # type: ignore[arg-type]
+                inflight_reserved_pct=float(p_bwk.get("inflight_reserved_pct") or 0.0),
+            )
+            e_pacer = compute_bwk_pacer(
+                rem_pct=e_bwk.get("rem_pct"),  # type: ignore[arg-type]
+                reset_time=e_bwk.get("reset_time"),  # type: ignore[arg-type]
+                concurrency_n=int(e_bwk.get("concurrency_n") or 1),
+                velocity_pct_per_hour=e_bwk.get("velocity_pct_per_hour"),  # type: ignore[arg-type]
+                inflight_reserved_pct=float(e_bwk.get("inflight_reserved_pct") or 0.0),
+            )
+            bwk_pressure = round(0.30 * float(p_pacer["pressure"]) + 0.70 * float(e_pacer["pressure"]), 3)
+            pacer = e_pacer
+        else:
+            pool_bwk = bwk_state_by_pool.get(arm_pool) or {}
+            pacer = compute_bwk_pacer(
+                rem_pct=pool_bwk.get("rem_pct"),  # type: ignore[arg-type]
+                reset_time=pool_bwk.get("reset_time"),  # type: ignore[arg-type]
+                concurrency_n=int(pool_bwk.get("concurrency_n") or 1),
+                velocity_pct_per_hour=pool_bwk.get("velocity_pct_per_hour"),  # type: ignore[arg-type]
+                inflight_reserved_pct=float(pool_bwk.get("inflight_reserved_pct") or 0.0),
+            )
+            bwk_pressure = float(pacer["pressure"])
         rem_b = pacer["rem_pct"]
-        bwk_pressure = float(pacer["pressure"])
         lam_eff = lam * bwk_pressure
         norm_cost = eff_q / quota_scale_ref
         score = conservative_success - lam_eff * norm_cost
@@ -1656,6 +1943,9 @@ def recommend_hierarchical(
         scored_rows.append(
             {
                 "model_id": mid,
+                "display_label": str(a_meta["display_label"]),
+                "arm_kind": arm_kind,
+                "is_cross_pool": bool(a_meta.get("is_cross_pool", False)),
                 "tier": arm_tier,
                 "pool": arm_pool,
                 "score": round(score, 4),
@@ -1680,8 +1970,12 @@ def recommend_hierarchical(
                 "avg_steps_per_unit": round(avg_steps, 1),
                 "avg_turns_per_unit": round(avg_turns, 1),
                 "has_direct": 1 if d_n >= 2 else 0,
+                "is_warm_start": d_n == 0 and arm_kind == "orchestrator",
             }
         )
+
+    # Mark Pareto-optimal arms (Cost X = quota_5h_per_unit_pct or unit_usd; Quality Y = success_rate_pct)
+    compute_pareto_frontier(scored_rows)
 
     scored_rows.sort(key=lambda r: (int(r["has_direct"]), float(r["score"])), reverse=True)
     best = scored_rows[0]
@@ -1759,7 +2053,25 @@ def recommend_hierarchical(
         "avg_steps_per_unit": best["avg_steps_per_unit"],
         "avg_turns_per_unit": best["avg_turns_per_unit"],
         "evidence_summary": evidence_summary,
-        "rankings": scored_rows[:6],
+        "rankings": scored_rows[:8],
+        "pareto_points": [
+            {
+                "model_id": r["model_id"],
+                "display_label": r["display_label"],
+                "arm_kind": r["arm_kind"],
+                "tier": r["tier"],
+                "pool": r["pool"],
+                "is_cross_pool": r["is_cross_pool"],
+                "is_pareto_optimal": r["is_pareto_optimal"],
+                "is_warm_start": r.get("is_warm_start", False),
+                "cost_quota_5h_pct": r["quota_5h_per_unit_pct"],
+                "cost_usd": r["unit_usd"],
+                "success_rate_pct": r["success_rate_pct"],
+                "direct_samples": r["direct_samples"],
+                "score": r["score"],
+            }
+            for r in scored_rows[:12]
+        ],
         "explainability": {
             "scope_level": level,
             "scope_key": key,
@@ -1784,13 +2096,103 @@ def recommend_hierarchical(
     }
 
 
+def compute_pareto_frontier(scored_rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Mark each candidate arm with `is_pareto_optimal` (minimizing cost, maximizing success_rate_pct)
+    and return the Pareto-optimal subset ordered by ascending cost.
+    """
+    for r in scored_rows:
+        r["is_pareto_optimal"] = False
+    if not scored_rows:
+        return []
+
+    def _cost(r: dict[str, object]) -> float:
+        q = float(r.get("quota_5h_per_unit_pct") or 0.0)
+        return q if q > 0.0 else float(r.get("unit_usd") or 0.0)
+
+    def _qual(r: dict[str, object]) -> float:
+        return float(r.get("success_rate_pct") or 0.0)
+
+    frontier: list[dict[str, object]] = []
+    for i, a in enumerate(scored_rows):
+        ca, qa = _cost(a), _qual(a)
+        dominated = False
+        for j, b in enumerate(scored_rows):
+            if i == j:
+                continue
+            cb, qb = _cost(b), _qual(b)
+            if cb <= ca and qb >= qa and (cb < ca or qb > qa):
+                dominated = True
+                break
+        if not dominated:
+            a["is_pareto_optimal"] = True
+            frontier.append(a)
+    frontier.sort(key=_cost)
+    return frontier
+
+
+def _compute_orchestrator_summary(conn: sqlite3.Connection) -> dict[str, object]:
+    """Summarize observed Orchestrator / Swarm / Workflow usage and net counterfactual savings."""
+    try:
+        rows = conn.execute(
+            """
+            SELECT execution_mode, orchestrator_profile, usd_equivalent, extra_json
+            FROM tasks t
+            LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+            WHERE COALESCE(s.is_subagent, 0) = 0
+            """
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {"counts": {}, "profiles": [], "total_orch_net_savings_usd": 0.0, "total_dual_cache_tax_usd": 0.0}
+
+    counts: dict[str, int] = {}
+    prof_stats: dict[str, dict[str, object]] = {}
+    total_net_sav = 0.0
+    total_cache_tax = 0.0
+    for r in rows:
+        mode = str(r["execution_mode"] or "single")
+        counts[mode] = counts.get(mode, 0) + 1
+        prof = str(r["orchestrator_profile"] or "")
+        if mode != "single" and prof:
+            ps = prof_stats.setdefault(
+                prof,
+                {
+                    "profile": prof,
+                    "label": orchestration.format_orchestrator_label(prof),
+                    "mode": mode,
+                    "tasks": 0,
+                    "total_usd": 0.0,
+                    "net_savings_usd": 0.0,
+                    "dual_cache_tax_usd": 0.0,
+                },
+            )
+            ps["tasks"] = int(ps["tasks"]) + 1
+            ps["total_usd"] = round(float(ps["total_usd"]) + float(r["usd_equivalent"] or 0.0), 4)
+            ex = _parse_extra(r["extra_json"])
+            orch = ex.get("orchestration") if isinstance(ex.get("orchestration"), dict) else {}
+            if isinstance(orch, dict):
+                ns = float(orch.get("orchestrator_net_savings_usd") or 0.0)
+                dt = float(orch.get("dual_cache_tax_usd") or 0.0)
+                total_net_sav += ns
+                total_cache_tax += dt
+                ps["net_savings_usd"] = round(float(ps["net_savings_usd"]) + ns, 4)
+                ps["dual_cache_tax_usd"] = round(float(ps["dual_cache_tax_usd"]) + dt, 4)
+
+    profiles = sorted(prof_stats.values(), key=lambda x: int(x["tasks"]), reverse=True)
+    return {
+        "counts": counts,
+        "profiles": profiles[:8],
+        "total_orch_net_savings_usd": round(total_net_sav, 4),
+        "total_dual_cache_tax_usd": round(total_cache_tax, 4),
+    }
+
+
 def build_hierarchical_guide(
     conn: sqlite3.Connection,
     matrix: dict[str, object],
     lambda_profile: str = "balanced",
     context_tokens: int = 0,
 ) -> dict[str, object]:
-    """Build 3-level recommendation summaries for the Recomendações tab."""
+    """Build 3-level recommendation summaries + Pareto frontier + Orchestrator summary for Recomendações tab."""
     task_guide = [
         recommend_hierarchical(
             conn, matrix, scope_level="task_category", scope_key=cat,
@@ -1820,4 +2222,5 @@ def build_hierarchical_guide(
         "step_categories": step_guide,
         "archetypes": arch_guide,
         "category_meta": taxonomy.CATEGORY_META,
+        "orchestrator_summary": _compute_orchestrator_summary(conn),
     }

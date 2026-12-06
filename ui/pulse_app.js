@@ -767,13 +767,40 @@
 
     let lastGlobal = null;
     let lastChat = null;
-    const PIN_STORAGE_KEY = `agy_pulse_pinned_chat_${surface}`;
-    let pinnedConvId = '';
-    try {
-      pinnedConvId = String(window.sessionStorage.getItem(PIN_STORAGE_KEY) || '').trim();
-    } catch {
-      pinnedConvId = '';
+    function readRawHostCid() {
+      try {
+        const sc = window.sidecar;
+        const scCid = (sc && (sc.conversationId || (sc.context && sc.context.conversationId)))
+          ? String(sc.conversationId || sc.context.conversationId).trim()
+          : '';
+        if (scCid) return scCid;
+      } catch {
+        // ignore
+      }
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const pCid = String(params.get('conversationId') || params.get('conversation_id') || '').trim();
+        if (pCid) return pCid;
+      } catch {
+        // ignore
+      }
+      return '';
     }
+    function getPinStorageKey(hostCidOverride) {
+      if (surface === 'aux') {
+        const hCid = String(hostCidOverride || readRawHostCid() || '').trim();
+        return hCid ? `agy_pulse_pinned_chat_aux_${hCid}` : 'agy_pulse_pinned_chat_aux';
+      }
+      return `agy_pulse_pinned_chat_${surface}`;
+    }
+    function loadPinnedForCurrentScope(hostCidOverride) {
+      try {
+        return String(window.sessionStorage.getItem(getPinStorageKey(hostCidOverride)) || '').trim();
+      } catch {
+        return '';
+      }
+    }
+    let pinnedConvId = loadPinnedForCurrentScope();
     let lastReportedHostCid = '';
     let lastReportedHostWs = '';
     let currentZoom = '7d';
@@ -2364,9 +2391,10 @@
     function setPinnedChat(cid) {
       const next = String(cid || '').trim();
       pinnedConvId = next;
+      const key = getPinStorageKey(activeConvId);
       try {
-        if (next) window.sessionStorage.setItem(PIN_STORAGE_KEY, next);
-        else window.sessionStorage.removeItem(PIN_STORAGE_KEY);
+        if (next) window.sessionStorage.setItem(key, next);
+        else window.sessionStorage.removeItem(key);
       } catch {
         // ignore storage errors
       }
@@ -2385,19 +2413,19 @@
 
     function readHostContext() {
       const params = new URLSearchParams(window.location.search);
-      const sidecarCid = (window.sidecar && window.sidecar.conversationId) ? String(window.sidecar.conversationId) : '';
-      const paramCid = params.get('conversationId') || '';
-      const cid = (sidecarCid || paramCid || activeConvId || '').trim();
+      const rawCid = readRawHostCid();
+      const cid = (rawCid || activeConvId || '').trim();
       const ws = (activeWorkspace || params.get('workspace') || '').trim();
       return { conversationId: cid, workspace: ws };
     }
 
-    async function reportHostActiveChat(cid, ws) {
+    async function reportHostActiveChat(cid, ws, force = false) {
       if (surface !== 'aux') return;
+      if (!force && document.visibilityState !== 'visible') return;
       const cleanCid = String(cid || '').trim();
       const cleanWs = String(ws || '').trim();
       if (!cleanCid) return;
-      if (cleanCid === lastReportedHostCid && cleanWs === lastReportedHostWs) return;
+      if (!force && cleanCid === lastReportedHostCid && cleanWs === lastReportedHostWs) return;
       lastReportedHostCid = cleanCid;
       lastReportedHostWs = cleanWs;
       try {
@@ -2474,7 +2502,16 @@
             }
           }
           const base = window.location.pathname || '/aux';
-          window.location.replace(`${base}?v=${Date.now()}`);
+          const nextParams = new URLSearchParams(window.location.search);
+          const preserveCid = readRawHostCid() || activeConvId;
+          if (surface === 'aux' && preserveCid && !nextParams.get('conversationId')) {
+            nextParams.set('conversationId', preserveCid);
+          }
+          if (surface === 'aux' && activeWorkspace && !nextParams.get('workspace')) {
+            nextParams.set('workspace', activeWorkspace);
+          }
+          nextParams.set('v', String(Date.now()));
+          window.location.replace(`${base}?${nextParams.toString()}`);
         };
         waitBack();
       });
@@ -2804,8 +2841,11 @@
             const nextCid = String(nextId || '').trim();
             if (nextCid && nextCid !== activeConvId) {
               activeConvId = nextCid;
+              if (surface === 'aux') {
+                pinnedConvId = loadPinnedForCurrentScope(nextCid);
+              }
               reportHostActiveChat(activeConvId, activeWorkspace);
-              if (!pinnedConvId) refreshAll();
+              refreshAll();
             }
           });
         }
@@ -2813,12 +2853,12 @@
 
       if (surface === 'aux') {
         setInterval(() => {
-          const params = new URLSearchParams(window.location.search);
-          const curCid = String((window.sidecar && window.sidecar.conversationId) || params.get('conversationId') || '').trim();
+          const curCid = readRawHostCid();
           if (curCid && curCid !== activeConvId) {
             activeConvId = curCid;
+            pinnedConvId = loadPinnedForCurrentScope(curCid);
             reportHostActiveChat(activeConvId, activeWorkspace);
-            if (!pinnedConvId) refreshAll();
+            refreshAll();
           }
         }, 350);
       }
@@ -2831,8 +2871,22 @@
     } catch {
       // Fallback polling if SSE unavailable
     }
-    window.addEventListener('focus', () => refreshAll());
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshAll(); });
+    window.addEventListener('focus', () => {
+      if (surface === 'aux') {
+        const hostCtx = readHostContext();
+        if (hostCtx.conversationId) reportHostActiveChat(hostCtx.conversationId, hostCtx.workspace, true);
+      }
+      refreshAll();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        if (surface === 'aux') {
+          const hostCtx = readHostContext();
+          if (hostCtx.conversationId) reportHostActiveChat(hostCtx.conversationId, hostCtx.workspace, true);
+        }
+        refreshAll();
+      }
+    });
     setInterval(() => { if (document.visibilityState === 'visible') refreshAll(); }, 15000);
 
     refreshAll();

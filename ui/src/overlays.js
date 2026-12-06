@@ -1,28 +1,58 @@
-/* Overlays: Alerts Drawer, Quick Calibration Modal, Price Sync Preview, How It Works & Toast Stack */
+/* Overlays: Mockup-aligned Alerts Drawer, Quick Calibration Modal, Price Sync Preview, How It Works & Toast Stack */
 (function () {
   'use strict';
   const ns = (window.__AgyPulseInternal = window.__AgyPulseInternal || {});
 
+  function _parseResetInput(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return null;
+    // Matches "3h30", "3h 34m", "5d 12h", "45m"
+    const durMatch = text.match(/^(?:(\d+)\s*d)?\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m(?:in)?)?$/i);
+    if (durMatch && (durMatch[1] || durMatch[2] || durMatch[3])) {
+      const days = Number(durMatch[1] || 0);
+      const hrs = Number(durMatch[2] || 0);
+      const mins = Number(durMatch[3] || 0);
+      const sec = days * 86400 + hrs * 3600 + mins * 60;
+      if (sec > 0) return { reset_in_sec: sec };
+    }
+    // Matches clock "16:51"
+    const clockMatch = text.match(/^(\d{1,2}):(\d{2})$/);
+    if (clockMatch) {
+      const h = Number(clockMatch[1]);
+      const m = Number(clockMatch[2]);
+      if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+        const now = new Date();
+        const target = new Date(now.getTime());
+        target.setHours(h, m, 0, 0);
+        if (target.getTime() <= now.getTime()) {
+          target.setDate(target.getDate() + 1);
+        }
+        return { reset_time: target.toISOString() };
+      }
+    }
+    return null;
+  }
+
   function template() {
     return `
       <!-- Alerts Drawer -->
-      <div id="alerts-drawer-backdrop" class="p-backdrop" hidden>
+      <div id="alerts-drawer-backdrop" class="p-backdrop p-backdrop-drawer" hidden>
         <aside class="p-drawer" role="dialog" aria-modal="true" aria-label="Central de alertas">
-          <div class="p-modal-head">
+          <div class="p-modal-head" style="margin-bottom:0">
             <div>
-              <h3 class="p-panel-title">Alertas</h3>
-              <p class="p-subtle">Avisos do momento e alertas antecipados</p>
+              <h3 class="p-panel-title-sm">Alertas</h3>
+              <p class="p-section-sub">Avisos do momento e alertas antecipados</p>
             </div>
-            <button type="button" class="p-btn p-btn-ghost p-btn-sm" data-close-overlay="alerts-drawer-backdrop" aria-label="Fechar alertas">✕</button>
+            <button type="button" class="p-btn p-btn-xs" data-close-overlay="alerts-drawer-backdrop" aria-label="Fechar alertas">Fechar</button>
           </div>
 
           <div class="p-row-between">
             <div class="p-seg" role="tablist">
-              <button type="button" class="p-seg-btn is-active" data-notif-tab="active">Ativos</button>
+              <button type="button" class="p-seg-btn active is-active" data-notif-tab="active">Ativos</button>
               <button type="button" class="p-seg-btn" data-notif-tab="history">Histórico</button>
             </div>
             <div class="p-seg" role="tablist">
-              <button type="button" class="p-seg-btn is-active" data-notif-kind="all">Todos</button>
+              <button type="button" class="p-seg-btn active is-active" data-notif-kind="all">Todos</button>
               <button type="button" class="p-seg-btn" data-notif-kind="reactive">Agora</button>
               <button type="button" class="p-seg-btn" data-notif-kind="predictive">Antecipados</button>
             </div>
@@ -30,9 +60,9 @@
 
           <div id="alerts-drawer-list" class="p-notif-list"></div>
 
-          <div class="p-modal-foot">
-            <button type="button" id="alerts-mark-all-btn" class="p-btn p-btn-ghost p-btn-sm">Marcar tudo como lido</button>
-            <button type="button" id="alerts-clear-hist-btn" class="p-btn p-btn-ghost p-btn-sm" hidden>Limpar histórico</button>
+          <div class="p-modal-foot" style="margin-top:0">
+            <button type="button" id="alerts-mark-all-btn" class="p-btn p-btn-sm">Marcar tudo como lido</button>
+            <button type="button" id="alerts-clear-hist-btn" class="p-btn p-btn-sm" hidden>Limpar histórico</button>
           </div>
         </aside>
       </div>
@@ -42,37 +72,49 @@
         <div class="p-modal" role="dialog" aria-modal="true" aria-label="Calibrar cota e renovação">
           <div class="p-modal-head">
             <div>
-              <h3 class="p-panel-title">Calibrar saldo e renovação</h3>
-              <p id="quick-cal-sub" class="p-subtle">Informe o que aparece na sua conta agora</p>
+              <h3 class="p-panel-title-sm">Calibrar saldo e renovação</h3>
+              <p id="quick-cal-sub" class="p-section-sub">Informe o que aparece no painel do Antigravity agora.</p>
             </div>
-            <button type="button" class="p-btn p-btn-ghost p-btn-sm" data-close-overlay="quick-cal-backdrop" aria-label="Fechar">✕</button>
+            <button type="button" class="p-btn p-btn-xs" data-close-overlay="quick-cal-backdrop" aria-label="Fechar">✕</button>
           </div>
 
           <div class="p-stack">
-            <input type="hidden" id="qcal-account-id" />
-            <input type="hidden" id="qcal-pool" />
-            <input type="hidden" id="qcal-window" />
-
             <div class="p-form-grid">
-              <div class="p-field">
-                <label for="qcal-pct" class="p-label">Cota restante (%)</label>
+              <label class="p-field">
+                <span>Conta</span>
+                <select id="qcal-account-id" class="p-select"></select>
+              </label>
+              <label class="p-field">
+                <span>Pool</span>
+                <select id="qcal-pool" class="p-select">
+                  <option value="gemini">Gemini</option>
+                  <option value="claude_gpt">Claude / GPT</option>
+                </select>
+              </label>
+              <label class="p-field">
+                <span>Ciclo</span>
+                <select id="qcal-window" class="p-select">
+                  <option value="5h">Ciclo de 5h</option>
+                  <option value="weekly">Semanal</option>
+                </select>
+              </label>
+              <label class="p-field">
+                <span>Cota restante (%)</span>
                 <input id="qcal-pct" type="number" min="0" max="100" step="1" class="p-input tabular" placeholder="Ex.: 80" />
-              </div>
-              <div class="p-field">
-                <label for="qcal-reset-hours" class="p-label">Renova em (horas)</label>
-                <input id="qcal-reset-hours" type="number" min="0" max="168" step="1" class="p-input tabular" placeholder="Ex.: 3" />
-              </div>
-              <div class="p-field">
-                <label for="qcal-reset-mins" class="p-label">Minutos</label>
-                <input id="qcal-reset-mins" type="number" min="0" max="59" step="1" class="p-input tabular" placeholder="Ex.: 45" />
-              </div>
+              </label>
             </div>
-            <p class="p-subtle">Dica: se a conta está em 100%, a contagem de renovação só começa no primeiro uso.</p>
+
+            <label class="p-field">
+              <span>Quando reseta (opcional)</span>
+              <input id="qcal-reset-text" type="text" class="p-input" placeholder="Ex.: 3h30, 5d 12h ou 16:51…" />
+              <span class="p-subtle" style="font-size:12px">Se deixar vazio, mantém o relógio atual. Em 100%, a contagem começa sozinha no 1º uso.</span>
+            </label>
           </div>
 
           <div class="p-modal-foot">
-            <button type="button" id="qcal-reset-only-btn" class="p-btn p-btn-secondary">Só atualizar reset</button>
-            <button type="button" id="qcal-save-btn" class="p-btn p-btn-primary">Salvar ajuste</button>
+            <button type="button" class="p-btn p-btn-sm" data-close-overlay="quick-cal-backdrop">Cancelar</button>
+            <button type="button" id="qcal-reset-only-btn" class="p-btn p-btn-soft p-btn-sm">Só atualizar reset</button>
+            <button type="button" id="qcal-save-btn" class="p-btn p-btn-primary p-btn-sm">Salvar ajuste</button>
           </div>
         </div>
       </div>
@@ -82,45 +124,46 @@
         <div class="p-modal" role="dialog" aria-modal="true" aria-label="Prévia de atualização de preços">
           <div class="p-modal-head">
             <div>
-              <h3 class="p-panel-title">Atualizar tabela de preços</h3>
-              <p class="p-subtle">Revise as alterações antes de aplicar</p>
+              <h3 class="p-panel-title-sm">Prévia de atualização de preços</h3>
+              <p class="p-section-sub">Revise as alterações encontradas antes de aplicar.</p>
             </div>
-            <button type="button" class="p-btn p-btn-ghost p-btn-sm" data-close-overlay="price-sync-modal" aria-label="Fechar">✕</button>
+            <span id="price-sync-count" class="p-pill p-pill-brand">0 alterações</span>
           </div>
-          <div id="price-sync-body" class="p-stack"></div>
+          <div id="price-sync-body" class="p-stack-sm"></div>
           <div class="p-modal-foot">
-            <button type="button" class="p-btn p-btn-ghost" data-close-overlay="price-sync-modal">Cancelar</button>
-            <button type="button" id="price-sync-apply-btn" class="p-btn p-btn-primary">Aplicar atualização</button>
+            <button type="button" class="p-btn p-btn-sm" data-close-overlay="price-sync-modal">Cancelar</button>
+            <button type="button" id="price-sync-apply-btn" class="p-btn p-btn-primary p-btn-sm">Confirmar e aplicar</button>
           </div>
         </div>
       </div>
 
-      <!-- How It Works Modal -->
+      <!-- How It Works Modal (4 cards matching mockup) -->
       <div id="how-modal" class="p-backdrop" hidden>
-        <div class="p-modal" role="dialog" aria-modal="true" aria-label="Como calculamos">
+        <div class="p-modal p-modal-wide" role="dialog" aria-modal="true" aria-label="Como calculamos">
           <div class="p-modal-head">
             <div>
-              <h3 class="p-panel-title">Como calculamos suas estimativas</h3>
-              <p class="p-subtle">Transparência sem jargão estatístico</p>
+              <h3 class="p-panel-title-sm">Como o Agy Pulse calcula</h3>
+              <p class="p-section-sub">Explicação simples — sem matemática pesada na frente.</p>
             </div>
-            <button type="button" class="p-btn p-btn-ghost p-btn-sm" data-close-overlay="how-modal" aria-label="Fechar">✕</button>
+            <button type="button" class="p-btn p-btn-xs" data-close-overlay="how-modal">Fechar</button>
           </div>
-          <div class="p-stack">
-            <div class="p-card">
-              <strong>1. Cota e renovação por conta</strong>
-              <p class="p-muted">Cada conta acompanha seus próprios ciclos de 5 horas e semanal. Quando uma conta está em 100%, o relógio de 5h só começa a contar no momento da primeira queda de uso.</p>
+          <div class="p-stack-sm" style="font-size:12.5px;line-height:1.5">
+            <div class="p-sub">
+              <strong>1. Cota restante e relógio de reset</strong>
+              <p class="p-muted" style="margin:4px 0 0">Cada tarefa concluída atualiza automaticamente a estimativa com base nas suas conferências manuais. Quando uma conta volta a 100%, o relógio de 5h só dispara na primeira tarefa real.</p>
             </div>
-            <div class="p-card">
-              <strong>2. Previsão de duração</strong>
-              <p class="p-muted">Combinamos o saldo atual com o ritmo recente de consumo e a quantidade de chats abertos em paralelo para estimar se a cota dura até a próxima renovação.</p>
+            <div class="p-sub">
+              <strong>2. Quanto tempo a cota dura (autonomia)</strong>
+              <p class="p-muted" style="margin:4px 0 0">Comparamos o seu ritmo recente com o tempo que falta até o reset, mostrando uma faixa segura do cenário típico até o ritmo mais intenso.</p>
             </div>
-            <div class="p-card">
-              <strong>3. Sugestão de modelo</strong>
-              <p class="p-muted">Aprendemos com suas tarefas anteriores (custo, tempo e se precisou de retrabalho) para indicar o modelo com melhor custo-benefício em cada tipo de pedido.</p>
+            <div class="p-sub">
+              <strong>3. Qual modelo recomendamos</strong>
+              <p class="p-muted" style="margin:4px 0 0">Analisamos quais modelos acertam de primeira em cada tipo de tarefa no seu próprio histórico, equilibrando taxa de sucesso e gasto de cota.</p>
             </div>
-          </div>
-          <div class="p-modal-foot">
-            <button type="button" class="p-btn p-btn-primary" data-close-overlay="how-modal">Entendi</button>
+            <div class="p-sub">
+              <strong>4. Privacidade local</strong>
+              <p class="p-muted" style="margin:4px 0 0">Toda telemetria é processada e salva apenas na sua máquina. Nenhum conteúdo de prompt é enviado para fora, exceto se você ativar a análise profunda por conta própria.</p>
+            </div>
           </div>
         </div>
       </div>
@@ -140,39 +183,34 @@
     if (el) el.hidden = true;
   }
 
-  function openAlertsDrawer(ctx) {
-    _open(ctx.root, 'alerts-drawer-backdrop');
-  }
-
-  function openHowModal(ctx) {
-    _open(ctx.root, 'how-modal');
-  }
+  function openAlertsDrawer(ctx) { _open(ctx.root, 'alerts-drawer-backdrop'); }
+  function openHowModal(ctx) { _open(ctx.root, 'how-modal'); }
 
   function openCalModal(ctx, opts) {
     const root = ctx.root;
+    const core = ns.core;
     if (!root) return;
     const o = opts || {};
-    const sub = root.querySelector('#quick-cal-sub');
-    const poolLabel = o.pool === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
-    const winLabel = o.windowType === 'weekly' ? 'Semanal' : 'Ciclo de 5h';
-    if (sub) {
-      sub.textContent = `${o.accountName || 'Conta ativa'} · ${poolLabel} (${winLabel})`;
+    const accSel = root.querySelector('#qcal-account-id');
+    const accounts = (ctx.state && Array.isArray(ctx.state.accounts)) ? ctx.state.accounts : [];
+    const targetAcc = o.accountId || (ctx.state && ctx.state.active_account_id) || (accounts[0] && accounts[0].id) || '';
+    if (accSel) {
+      accSel.innerHTML = accounts.length
+        ? accounts.map((a) => `<option value="${core.esc(a.id)}" ${a.id === targetAcc ? 'selected' : ''}>${core.esc(a.label || a.name || a.id)}</option>`).join('')
+        : `<option value="${core.esc(targetAcc)}">${core.esc(o.accountName || targetAcc || 'Conta ativa')}</option>`;
     }
     const setVal = (id, v) => {
       const el = root.querySelector(`#${id}`);
       if (el) el.value = v;
     };
-    setVal('qcal-account-id', o.accountId || '');
     setVal('qcal-pool', o.pool || 'gemini');
     setVal('qcal-window', o.windowType || '5h');
     setVal('qcal-pct', o.currentPct !== undefined && o.currentPct !== '' ? String(o.currentPct) : '');
     const sec = Number(o.resetSec);
     if (Number.isFinite(sec) && sec > 0) {
-      setVal('qcal-reset-hours', String(Math.floor(sec / 3600)));
-      setVal('qcal-reset-mins', String(Math.floor((sec % 3600) / 60)));
+      setVal('qcal-reset-text', core.fmtResetDuration(sec));
     } else {
-      setVal('qcal-reset-hours', '');
-      setVal('qcal-reset-mins', '');
+      setVal('qcal-reset-text', '');
     }
     _open(root, 'quick-cal-backdrop');
   }
@@ -182,31 +220,25 @@
     const core = ns.core;
     if (!root) return;
     const body = root.querySelector('#price-sync-body');
+    const cnt = root.querySelector('#price-sync-count');
     const rawList = (diffData && (diffData.changes || diffData.updates || diffData.diffs)) || [];
     const changes = Array.isArray(rawList) ? rawList : [];
     ctx.state.pendingPriceUpdates = changes;
+    if (cnt) cnt.textContent = `${changes.length} alteraç${changes.length === 1 ? 'ão' : 'ões'}`;
     if (body) {
       if (!changes.length) {
         body.innerHTML = `<div class="p-empty">Sua tabela de preços já está atualizada.</div>`;
       } else {
-        body.innerHTML = `
-          <div class="p-table-wrap">
-            <table class="p-table">
-              <thead>
-                <tr><th>Modelo</th><th>Antes</th><th>Depois</th></tr>
-              </thead>
-              <tbody>
-                ${changes.map((c) => `
-                  <tr>
-                    <td><strong>${core.esc(c.model || c.model_id || c.id || '')}</strong></td>
-                    <td class="tabular">${core.esc(c.before != null ? c.before : (c.old_input_per_1m != null ? `$${c.old_input_per_1m}` : '—'))}</td>
-                    <td class="tabular">${core.esc(c.after != null ? c.after : (c.new_input_per_1m != null ? `$${c.new_input_per_1m}` : '—'))}</td>
-                  </tr>
-                `).join('')}
-              </tbody>
-            </table>
-          </div>
-        `;
+        body.innerHTML = changes.map((c) => {
+          const before = c.before != null ? c.before : (c.old_input_per_1m != null ? `$${c.old_input_per_1m}` : '—');
+          const after = c.after != null ? c.after : (c.new_input_per_1m != null ? `$${c.new_input_per_1m}` : '—');
+          return `
+            <div class="p-sub p-row-between tabular" style="font-size:12px">
+              <div><strong>${core.esc(c.model || c.model_id || c.id || '')}</strong><div class="p-subtle">${core.esc(c.field || 'Entrada / 1M tokens')}</div></div>
+              <div><span class="p-subtle" style="text-decoration:line-through">${core.esc(before)}</span> → <strong style="color:var(--ok)">${core.esc(after)}</strong></div>
+            </div>
+          `;
+        }).join('');
       }
     }
     _open(root, 'price-sync-modal');
@@ -217,20 +249,25 @@
     const core = ns.core;
     if (!root || !itemOrMsg) return;
     const item = typeof itemOrMsg === 'string'
-      ? { title: itemOrMsg, tone: kind || 'brand' }
+      ? { title: itemOrMsg, tone: kind || 'ok' }
       : itemOrMsg;
     const stack = root.querySelector('#toast-stack');
     if (!stack) return;
 
-    const tone = item.tone || kind || 'brand';
+    const tone = item.tone || kind || 'ok';
+    const cls = tone === 'pred' ? 'p-notif-pred' : tone === 'warn' ? 'p-notif-reactive' : tone === 'danger' || tone === 'err' ? 'p-notif-critical' : '';
+    const pillCls = tone === 'pred' ? 'p-pill-pred' : tone === 'warn' ? 'p-pill-warn' : tone === 'danger' || tone === 'err' ? 'p-pill-danger' : 'p-pill-ok';
+    const pillTxt = tone === 'pred' ? 'Antecipado' : tone === 'warn' ? 'Atenção' : tone === 'danger' || tone === 'err' ? 'Erro' : 'Atualizado';
+
     const toast = document.createElement('div');
-    toast.className = `p-toast p-toast-${tone}`;
+    toast.className = `p-toast ${cls}`;
     toast.innerHTML = `
-      <div class="p-toast-body">
-        <strong>${core.esc(item.title || 'Aviso')}</strong>
-        ${item.body ? `<span>${core.esc(item.body)}</span>` : ''}
+      <div class="p-row-between">
+        <span class="p-pill ${pillCls}">${pillTxt}</span>
+        <button type="button" class="p-link-btn" aria-label="Fechar">✕</button>
       </div>
-      <button type="button" class="p-btn p-btn-ghost p-btn-xs" aria-label="Fechar">✕</button>
+      <div style="font-size:12.5px;font-weight:600;color:var(--ink)">${core.esc(item.title || 'Aviso')}</div>
+      ${item.body ? `<div class="p-muted" style="font-size:12px">${core.esc(item.body)}</div>` : ''}
     `;
     toast.querySelector('button').addEventListener('click', () => toast.remove());
     stack.appendChild(toast);
@@ -239,10 +276,7 @@
     if (item.playSound && !(ctx.state && ctx.state.notifications && ctx.state.notifications.quiet_active)) {
       core.playNotificationSound(soundCfg.soundPreset || 'soft', soundCfg.soundVolume);
     }
-
-    setTimeout(() => {
-      if (toast.parentNode) toast.remove();
-    }, Number(item.durationMs || 4500));
+    setTimeout(() => { if (toast.parentNode) toast.remove(); }, Number(item.durationMs || 4200));
   }
 
   function renderNotifications(ctx, globalOrNotifState) {
@@ -256,13 +290,11 @@
 
     const tab = (ctx.state && ctx.state.notifTab) || 'active';
     const kind = (ctx.state && ctx.state.notifKind) || 'all';
-    const parsed = core.getNotificationLists
-      ? core.getNotificationLists(
-          globalOrNotifState && (globalOrNotifState.notifications !== undefined)
-            ? globalOrNotifState
-            : { notifications: globalOrNotifState }
-        )
-      : { active: [], history: [] };
+    const parsed = core.getNotificationLists(
+      globalOrNotifState && globalOrNotifState.notifications !== undefined
+        ? globalOrNotifState
+        : { notifications: globalOrNotifState }
+    );
     if (ctx.state) ctx.state.lastNotifications = parsed;
     const items = tab === 'history' ? parsed.history : parsed.active;
 
@@ -284,21 +316,22 @@
     listEl.innerHTML = filtered.map((n) => {
       const nid = n.id || n.notification_id || '';
       const isPred = String(n.kind || n.category || '').toLowerCase() === 'predictive' || Boolean(n.predictive);
-      const cls = isPred ? 'p-notif-pred' : 'p-notif-reactive';
-      const badge = isPred ? 'Antecipado' : 'Agora';
+      const isCrit = String(n.severity || '').toLowerCase() === 'critical';
+      const cls = isPred ? 'p-notif-pred' : isCrit ? 'p-notif-critical' : 'p-notif-reactive';
+      const pill = isPred ? '<span class="p-pill p-pill-pred">Antecipado</span>' : isCrit ? '<span class="p-pill p-pill-danger">Crítico</span>' : '<span class="p-pill p-pill-warn">Agora</span>';
       return `
-        <div class="p-card p-notif-item ${cls} ${n.read ? 'is-read' : ''}">
-          <div class="p-notif-top">
-            <span class="p-badge ${isPred ? 'p-badge-pred' : 'p-badge-warn'}">${badge}</span>
-            <span class="p-subtle">${core.fmtSpDateTime(n.created_at || n.timestamp)}</span>
+        <div class="p-notif-item ${cls} ${n.read ? 'is-read' : ''}">
+          <div class="p-row-between">
+            ${pill}
+            <span class="p-subtle tabular" style="font-size:12px">${core.fmtSpDateTime(n.created_at || n.timestamp)}</span>
           </div>
-          <strong>${core.esc(n.title || 'Alerta')}</strong>
-          <p class="p-muted">${core.esc(n.message || n.body || '')}</p>
+          <strong style="font-size:12.5px">${core.esc(n.title || 'Alerta')}</strong>
+          <p class="p-muted" style="margin:0;font-size:12px">${core.esc(n.body || n.message || '')}</p>
           <div class="p-row-actions">
             ${tab === 'active'
-              ? `<button type="button" class="p-btn p-btn-ghost p-btn-xs" data-notif-act="read" data-notif-id="${core.esc(nid)}">Marcar lido</button>
+              ? `<button type="button" class="p-btn p-btn-xs" data-notif-act="read" data-notif-id="${core.esc(nid)}">Marcar lido</button>
                  <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-notif-act="dismiss" data-notif-id="${core.esc(nid)}">Dispensar</button>`
-              : `<button type="button" class="p-btn p-btn-ghost p-btn-xs" data-notif-act="restore" data-notif-id="${core.esc(nid)}">Restaurar</button>`}
+              : `<button type="button" class="p-btn p-btn-xs" data-notif-act="restore" data-notif-id="${core.esc(nid)}">Restaurar</button>`}
           </div>
         </div>
       `;
@@ -315,7 +348,6 @@
         _close(root, closeBtn.getAttribute('data-close-overlay'));
         return;
       }
-
       if (ev.target.classList && ev.target.classList.contains('p-backdrop')) {
         ev.target.hidden = true;
         return;
@@ -324,16 +356,22 @@
       const tabBtn = ev.target.closest('[data-notif-tab]');
       if (tabBtn) {
         ctx.state.notifTab = tabBtn.getAttribute('data-notif-tab') || 'active';
-        root.querySelectorAll('[data-notif-tab]').forEach((b) => b.classList.toggle('is-active', b === tabBtn));
-        renderNotifications(ctx, ctx.state.lastNotifications);
+        root.querySelectorAll('[data-notif-tab]').forEach((b) => {
+          b.classList.toggle('active', b === tabBtn);
+          b.classList.toggle('is-active', b === tabBtn);
+        });
+        renderNotifications(ctx, ctx.state);
         return;
       }
 
       const kindBtn = ev.target.closest('[data-notif-kind]');
       if (kindBtn) {
         ctx.state.notifKind = kindBtn.getAttribute('data-notif-kind') || 'all';
-        root.querySelectorAll('[data-notif-kind]').forEach((b) => b.classList.toggle('is-active', b === kindBtn));
-        renderNotifications(ctx, ctx.state.lastNotifications);
+        root.querySelectorAll('[data-notif-kind]').forEach((b) => {
+          b.classList.toggle('active', b === kindBtn);
+          b.classList.toggle('is-active', b === kindBtn);
+        });
+        renderNotifications(ctx, ctx.state);
         return;
       }
 
@@ -370,9 +408,8 @@
         const pool = (root.querySelector('#qcal-pool') || {}).value || 'gemini';
         const windowType = (root.querySelector('#qcal-window') || {}).value || '5h';
         const pctRaw = (root.querySelector('#qcal-pct') || {}).value;
-        const hrs = Number((root.querySelector('#qcal-reset-hours') || {}).value || 0);
-        const mins = Number((root.querySelector('#qcal-reset-mins') || {}).value || 0);
-        const resetSec = hrs * 3600 + mins * 60;
+        const resetRaw = (root.querySelector('#qcal-reset-text') || {}).value || '';
+        const parsedReset = _parseResetInput(resetRaw);
 
         const payload = {
           account_id: accountId || undefined,
@@ -383,15 +420,14 @@
         if (!resetOnly && pctRaw !== '') {
           payload.remaining_pct = Math.max(0, Math.min(100, Number(pctRaw)));
         }
-        if (resetSec > 0) {
-          payload.reset_in_sec = resetSec;
+        if (parsedReset) {
+          Object.assign(payload, parsedReset);
         }
-
         if (!ctx.transport) return;
         try {
           await ctx.transport.calibrateQuota(payload);
           _close(root, 'quick-cal-backdrop');
-          showToast(ctx, { title: 'Calibração salva', body: 'Estimativas atualizadas.', tone: 'ok' });
+          showToast(ctx, { title: resetOnly ? 'Reset atualizado' : 'Cota calibrada', body: 'Estimativas e autonomia recalculadas imediatamente.', tone: 'ok' });
           if (ctx.refresh) await ctx.refresh();
         } catch (err) {
           showToast(ctx, { title: 'Erro ao calibrar', body: String(err.message || err), tone: 'danger' });
@@ -405,7 +441,7 @@
         try {
           await ctx.transport.applyPriceSync((ctx.state && ctx.state.pendingPriceUpdates) || []);
           _close(root, 'price-sync-modal');
-          showToast(ctx, { title: 'Preços atualizados', body: 'Tabela sincronizada com sucesso.', tone: 'ok' });
+          showToast(ctx, { title: 'Preços sincronizados', body: 'Catálogo atualizado com os novos valores.', tone: 'ok' });
           if (ctx.refresh) await ctx.refresh();
         } catch (err) {
           showToast(ctx, { title: 'Falha ao aplicar preços', body: String(err.message || err), tone: 'danger' });
@@ -416,9 +452,7 @@
     });
 
     document.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape') {
-        closeAll(ctx);
-      }
+      if (ev.key === 'Escape') closeAll(ctx);
     });
   }
 
@@ -438,5 +472,6 @@
     openAlertsDrawer,
     closeAll,
     showToast,
+    parseResetInput: _parseResetInput,
   };
 })();

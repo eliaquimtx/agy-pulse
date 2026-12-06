@@ -690,16 +690,16 @@
 })();
 
   /* ===== views_hoje.js ===== */
-/* Tab 1: Hoje — Hero 3-account quotas, actionable insights, 4 KPIs, concurrency & chat context */
+/* Tab 1: Hoje — Mockup-aligned Hero 3-account cards, Insights, 4 KPIs, Concurrency & 2-col Chat */
 (function () {
   'use strict';
   const ns = (window.__AgyPulseInternal = window.__AgyPulseInternal || {});
 
   function _toneClass(pct) {
     const n = Number(pct);
-    if (!Number.isFinite(n)) return 'neutral';
+    if (!Number.isFinite(n)) return 'ok';
     if (n <= 15) return 'danger';
-    if (n <= 35) return 'warn';
+    if (n <= 38) return 'warn';
     return 'ok';
   }
 
@@ -707,102 +707,136 @@
     return pool === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
   }
 
+  function _fmtClock(iso) {
+    if (!iso) return '';
+    try {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '';
+      return new Intl.DateTimeFormat('pt-BR', {
+        timeZone: 'America/Sao_Paulo',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(d);
+    } catch (_) {
+      return '';
+    }
+  }
+
   function template() {
     return `
-      <section class="p-view p-stack" data-view="hoje">
-        <div id="live-advisory-banner" class="p-banner p-banner-info" hidden></div>
+      <div class="p-view" data-view="hoje">
+        <div id="live-advisory-banner" class="p-banner p-banner-brand" hidden></div>
         <div id="quota-anomaly-banner" class="p-banner p-banner-warn" hidden></div>
 
-        <article class="p-panel p-hero">
-          <div class="p-panel-head">
+        <!-- HERO: Suas contas e tempo disponível (direto no canvas, 3 cards independentes) -->
+        <section class="p-stack">
+          <div class="p-section-head">
             <div>
               <h2 class="p-panel-title">Suas contas e tempo disponível</h2>
-              <p id="hoje-hero-summary" class="p-subtle">Carregando saldo e renovação das contas…</p>
+              <p id="hoje-hero-summary" class="p-section-sub">Carregando autonomia e renovação das contas…</p>
             </div>
-            <div class="p-seg" role="tablist" aria-label="Escolher conjunto de modelos">
-              <button type="button" class="p-seg-btn is-active" data-hoje-pool="gemini" role="tab" aria-selected="true">Gemini</button>
-              <button type="button" class="p-seg-btn" data-hoje-pool="claude_gpt" role="tab" aria-selected="false">Claude / GPT</button>
+            <div class="p-seg" role="group" aria-label="Filtrar pool nas contas">
+              <button type="button" class="p-seg-btn active is-active" data-hoje-pool="gemini" aria-selected="true">Gemini</button>
+              <button type="button" class="p-seg-btn" data-hoje-pool="claude_gpt" aria-selected="false">Claude / GPT</button>
             </div>
           </div>
-          <div id="live-quota-grid" class="p-quota-grid"></div>
-        </article>
+          <div id="live-quota-grid" class="p-grid-3"></div>
+        </section>
 
-        <article class="p-panel">
+        <!-- INSIGHTS INTELIGENTES -->
+        <section class="p-panel p-stack">
           <div class="p-panel-head">
             <div>
-              <h3 class="p-panel-title">O que você pode melhorar agora</h3>
-              <p class="p-subtle">Sugestões práticas baseadas no seu uso recente</p>
+              <h2 class="p-panel-title">O que você pode melhorar agora</h2>
+              <p class="p-section-sub">Análise automática do seu uso de agentes para evitar desperdício de cota e retrabalho</p>
             </div>
-            <button type="button" class="p-btn p-btn-ghost p-btn-sm" data-hoje-open-how>Como calculamos?</button>
+            <span id="hoje-insights-pill" class="p-pill p-pill-pred tabular">Analisando</span>
           </div>
-          <div id="hoje-insights-grid" class="p-insights-grid"></div>
-        </article>
+          <div id="hoje-insights-grid" class="p-grid-3"></div>
+        </section>
 
-        <div id="hoje-kpi-grid" class="p-kpi-grid">
-          <article class="p-card p-kpi">
-            <span class="p-kpi-label">Horas ativas</span>
-            <strong id="kpi-active-hours" class="p-kpi-val tabular">—</strong>
-            <span id="kpi-active-sub" class="p-subtle">Tempo real de agente</span>
-          </article>
-          <article class="p-card p-kpi">
-            <span class="p-kpi-label">Economia acumulada</span>
-            <strong id="kpi-savings" class="p-kpi-val tabular">—</strong>
-            <span id="kpi-savings-sub" class="p-subtle">Ciclos poupados</span>
-          </article>
-          <article class="p-card p-kpi">
-            <span class="p-kpi-label">Reaproveitamento de cache</span>
-            <strong id="kpi-cache" class="p-kpi-val tabular">—</strong>
-            <span id="kpi-cache-sub" class="p-subtle">Tokens reaproveitados</span>
-          </article>
-          <article class="p-card p-kpi">
-            <span class="p-kpi-label">Acerto de primeira</span>
-            <strong id="kpi-first-pass" class="p-kpi-val tabular">—</strong>
-            <span id="kpi-first-pass-sub" class="p-subtle">Sem retrabalho imediato</span>
-          </article>
-        </div>
-
-        <article id="pool-concurrency-card" class="p-panel p-strip" hidden>
-          <div class="p-strip-main">
-            <span class="p-badge p-badge-warn">Ritmo elevado</span>
-            <div id="pool-concurrency-text" class="p-strip-text"></div>
+        <!-- 4 KPIs ESSENCIAIS -->
+        <section id="hoje-kpi-grid" class="p-grid-4" aria-label="Resumo geral">
+          <div class="p-panel p-panel-compact">
+            <div class="p-subtle" style="font-size:12px">Horas ativas</div>
+            <div id="kpi-active-hours" class="p-kpi-val tabular">—</div>
+            <div id="kpi-active-sub" class="p-muted" style="font-size:12px;margin-top:2px">Sem contar pausas &gt; 10 min</div>
           </div>
-          <button type="button" class="p-btn p-btn-secondary p-btn-sm" data-hoje-sim-concurrency>Simular + chats</button>
-        </article>
-
-        <article id="hoje-chat" class="p-panel">
-          <div class="p-panel-head">
-            <div>
-              <h3 class="p-panel-title">Chat atual e últimas tarefas</h3>
-              <p id="chat-meta-sub" class="p-subtle">Acompanhe o peso do contexto antes de compactar</p>
-            </div>
-            <div class="p-row-actions">
-              <select id="chat-switcher-sel" class="p-select" aria-label="Selecionar conversa"></select>
-              <button type="button" id="chat-pin-btn" class="p-btn p-btn-ghost p-btn-sm" aria-pressed="false" title="Fixar conversa selecionada">Fixar</button>
-            </div>
+          <div class="p-panel p-panel-compact">
+            <div class="p-subtle" style="font-size:12px">Economia acumulada</div>
+            <div id="kpi-savings" class="p-kpi-val tabular p-tone-ok">—</div>
+            <div id="kpi-savings-sub" class="p-muted tabular" style="font-size:12px;margin-top:2px">Ciclos de 5h poupados</div>
           </div>
+          <div class="p-panel p-panel-compact">
+            <div class="p-subtle" style="font-size:12px">Reaproveitamento de cache</div>
+            <div id="kpi-cache" class="p-kpi-val tabular">—</div>
+            <div id="kpi-cache-sub" class="p-muted" style="font-size:12px;margin-top:2px">Respostas mais rápidas e baratas</div>
+          </div>
+          <div class="p-panel p-panel-compact">
+            <div class="p-subtle" style="font-size:12px">Acerto de primeira</div>
+            <div id="kpi-first-pass" class="p-kpi-val tabular">—</div>
+            <div id="kpi-first-pass-sub" class="p-muted tabular" style="font-size:12px;margin-top:2px">Tarefas sem retrabalho</div>
+          </div>
+        </section>
 
-          <div class="p-ctx-box">
-            <div class="p-ctx-top">
-              <span class="p-muted">Uso da janela de contexto</span>
-              <strong id="chat-ctx-pct" class="tabular">—</strong>
+        <!-- CONCORRÊNCIA & RITMO -->
+        <section id="pool-concurrency-card" class="p-panel p-panel-compact p-row-between" hidden>
+          <div class="p-row" style="gap:10px;min-width:0">
+            <span id="pool-concurrency-pill" class="p-pill p-pill-ok">Ritmo saudável</span>
+            <div id="pool-concurrency-text" class="p-muted" style="font-size:12.5px"></div>
+          </div>
+          <button type="button" class="p-btn p-btn-xs" data-hoje-sim-concurrency>Simular + chats</button>
+        </section>
+
+        <!-- CHAT ATUAL + ÚLTIMAS TAREFAS (2 painéis lado a lado como no mockup) -->
+        <div id="hoje-chat" class="p-grid-2">
+          <section class="p-panel p-stack">
+            <div class="p-row-between">
+              <h3 class="p-panel-title-sm">Chat atual · Memória de contexto</h3>
+              <span id="chat-ctx-pill" class="p-pill p-pill-neutral tabular">—</span>
             </div>
-            <div class="p-bar">
-              <div id="chat-ctx-bar" class="p-bar-fill" style="width:0%"></div>
+
+            <div class="p-row-nowrap">
+              <select id="chat-switcher-sel" class="p-select" style="flex:1" aria-label="Selecionar conversa"></select>
+              <button type="button" id="chat-pin-btn" class="p-btn p-btn-sm" aria-pressed="false" title="Fixar conversa selecionada">Fixar</button>
             </div>
-            <div id="chat-dot-grid" class="p-dot-grid" aria-hidden="true"></div>
-            <div class="p-ctx-foot">
-              <span id="chat-compact-hint" class="p-subtle">Turnos estimados até compactar: —</span>
-              <div class="p-mini-kpis">
-                <span class="p-chip tabular">Tokens: <strong id="chat-kpi-tokens">—</strong></span>
-                <span class="p-chip tabular">Custo: <strong id="chat-kpi-cost">—</strong></span>
-                <span class="p-chip tabular">Cache: <strong id="chat-kpi-cache">—</strong></span>
+
+            <div class="p-stack-sm">
+              <div class="p-bar p-bar-lg">
+                <div id="chat-ctx-bar" class="p-bar-fill p-fill-ok" style="width:0%"></div>
+              </div>
+              <div id="chat-dot-grid" class="p-ctx-blocks" aria-label="Mapa visual da memória do chat"></div>
+              <div class="p-row-between" style="font-size:12px">
+                <span id="chat-meta-sub" class="p-subtle">Meta de compactação: 150k</span>
+                <span id="chat-compact-hint" class="p-muted" style="font-weight:600">Contexto saudável</span>
               </div>
             </div>
-          </div>
 
-          <div id="chat-task-list" class="p-task-list"></div>
-        </article>
-      </section>
+            <div class="p-grid-3" style="gap:10px">
+              <div class="p-sub" style="padding:10px 12px">
+                <div class="p-subtle" style="font-size:12px">Compactações</div>
+                <div id="chat-kpi-compactions" class="tabular" style="font-size:16px;font-weight:600;margin-top:2px">0</div>
+              </div>
+              <div class="p-sub" style="padding:10px 12px">
+                <div class="p-subtle" style="font-size:12px">Cache</div>
+                <div id="chat-kpi-cache" class="tabular" style="font-size:16px;font-weight:600;margin-top:2px">—</div>
+              </div>
+              <div class="p-sub" style="padding:10px 12px">
+                <div class="p-subtle" style="font-size:12px">Economia</div>
+                <div id="chat-kpi-cost" class="tabular p-tone-ok" style="font-size:16px;font-weight:600;margin-top:2px">$0.00</div>
+              </div>
+            </div>
+          </section>
+
+          <section class="p-panel p-stack">
+            <div class="p-row-between">
+              <h3 class="p-panel-title-sm">Últimas tarefas deste chat</h3>
+              <span class="p-subtle" style="font-size:12px">Impacto na cota 5h</span>
+            </div>
+            <div id="chat-task-list" class="p-stack-sm"></div>
+          </section>
+        </div>
+      </div>
     `;
   }
 
@@ -850,6 +884,7 @@
         ctx.state.selectedPool = pool;
         root.querySelectorAll('[data-hoje-pool]').forEach((b) => {
           const active = b.getAttribute('data-hoje-pool') === pool;
+          b.classList.toggle('active', active);
           b.classList.toggle('is-active', active);
           b.setAttribute('aria-selected', active ? 'true' : 'false');
         });
@@ -857,8 +892,10 @@
         return;
       }
 
-      if (ev.target.closest('[data-hoje-open-how]')) {
-        if (ctx.openHowModal) ctx.openHowModal();
+      if (ev.target.closest('[data-dismiss-advisory]')) {
+        ctx.state.advDismissed = true;
+        const advEl = root.querySelector('#live-advisory-banner');
+        if (advEl) advEl.hidden = true;
         return;
       }
 
@@ -874,9 +911,9 @@
         if (!accountId || !ctx.transport) return;
         switchAccBtn.disabled = true;
         try {
-          await ctx.transport.switchAccount({ account_id: accountId });
+          await ctx.transport.switchAccount({ target_account_id: accountId });
           if (ctx.showToast) {
-            ctx.showToast({ title: 'Conta ativa atualizada', body: 'Alternância aplicada com sucesso.', tone: 'ok' });
+            ctx.showToast({ title: 'Conta ativa alterada', body: `Agora acompanhando ${ns.core.accountLabel(ctx.state, accountId)}.`, tone: 'ok' });
           }
           if (ctx.refresh) await ctx.refresh();
         } catch (err) {
@@ -936,7 +973,7 @@
         const rating = Number(fbBtn.getAttribute('data-task-feedback'));
         fbBtn.disabled = true;
         try {
-          await ctx.transport.submitTaskFeedback(taskId, rating);
+          await ctx.transport.submitTaskFeedback(Number(taskId), rating);
           if (ctx.refresh) await ctx.refresh();
         } catch (_) {
           fbBtn.disabled = false;
@@ -948,7 +985,7 @@
       if (pinBtn) {
         ctx.state.chatPinned = !ctx.state.chatPinned;
         pinBtn.setAttribute('aria-pressed', ctx.state.chatPinned ? 'true' : 'false');
-        pinBtn.classList.toggle('is-active', ctx.state.chatPinned);
+        pinBtn.classList.toggle('p-btn-soft', ctx.state.chatPinned);
         pinBtn.textContent = ctx.state.chatPinned ? 'Fixado' : 'Fixar';
       }
     });
@@ -957,22 +994,34 @@
       if (ev.target && ev.target.id === 'chat-switcher-sel') {
         ctx.state.selectedChatId = ev.target.value || '';
         ctx.state.chatPinned = Boolean(ctx.state.selectedChatId);
+        const pinBtn = root.querySelector('#chat-pin-btn');
+        if (pinBtn) {
+          pinBtn.classList.toggle('p-btn-soft', ctx.state.chatPinned);
+          pinBtn.textContent = ctx.state.chatPinned ? 'Fixado' : 'Fixar';
+        }
         if (ctx.refresh) await ctx.refresh();
       }
     });
   }
 
-  function _renderBanners(root, globalState) {
+  function _renderBanners(ctx, root, globalState) {
     const core = ns.core;
     const advEl = root.querySelector('#live-advisory-banner');
     const adv = globalState && (globalState.live_advisory || globalState.advisory);
     if (advEl) {
-      if (adv && (adv.message || adv.title)) {
+      if (!ctx.state.advDismissed && adv && adv.should_notify && (adv.message || adv.title)) {
         advEl.hidden = false;
+        const savPill = Number(adv.estimated_savings_pct) > 0
+          ? `<span class="p-pill p-pill-ok tabular">Economia ~${Number(adv.estimated_savings_pct).toFixed(0)}%</span>`
+          : '';
         advEl.innerHTML = `
           <div class="p-banner-body">
-            <strong>${core.esc(adv.title || 'Aviso ao vivo')}</strong>
-            <span>${core.esc(adv.message || '')}</span>
+            <div class="p-banner-title">${core.esc(adv.title || 'Sugestão para a tarefa em andamento')}</div>
+            <div class="p-banner-text">${core.esc(adv.message || '')}</div>
+          </div>
+          <div class="p-row-actions">
+            ${savPill}
+            <button type="button" class="p-btn p-btn-xs" data-dismiss-advisory="1">Entendi</button>
           </div>
         `;
       } else {
@@ -984,16 +1033,16 @@
     const anomEl = root.querySelector('#quota-anomaly-banner');
     const anom = globalState && (globalState.pending_quota_anomaly || globalState.quota_anomaly);
     if (anomEl) {
-      if (anom && (anom.active !== false)) {
+      if (anom && anom.active !== false) {
         anomEl.hidden = false;
         anomEl.innerHTML = `
           <div class="p-banner-body">
-            <strong>Cota voltou a responder após 0%</strong>
-            <span>${core.esc(anom.message || 'O que aconteceu para a cota voltar a funcionar?')}</span>
+            <div class="p-banner-title">Atividade detectada após cota 0%</div>
+            <div class="p-banner-text">${core.esc(anom.message || 'Houve novas tarefas depois que a cota zerou. O que aconteceu?')}</div>
           </div>
           <div class="p-row-actions">
-            <button type="button" class="p-btn p-btn-secondary p-btn-sm" data-anomaly-action="account_switch">Foi troca de conta</button>
-            <button type="button" class="p-btn p-btn-ghost p-btn-sm" data-anomaly-action="early_reset">Google resetou antes</button>
+            <button type="button" class="p-btn p-btn-primary p-btn-xs" data-anomaly-action="account_switch">Foi troca de conta</button>
+            <button type="button" class="p-btn p-btn-xs" data-anomaly-action="early_reset">Google resetou antes</button>
           </div>
         `;
       } else {
@@ -1001,6 +1050,26 @@
         anomEl.innerHTML = '';
       }
     }
+  }
+
+  function _accountNote(isActive, pct5h, win5h, rwInfo, reset5h) {
+    const src = String((win5h && win5h.reset_source) || '').toLowerCase();
+    if (src === 'awaiting_first_drop' || (Number.isFinite(pct5h) && pct5h >= 99.9 && !win5h.reset_remaining_sec)) {
+      return {
+        text: isActive ? 'Pool intacto — pronta para uso imediato.' : 'O relógio de 5h só começa quando você enviar a 1ª tarefa real.',
+        tone: isActive ? 'ok' : 'neutral',
+      };
+    }
+    if (rwInfo.tone === 'danger' || (Number.isFinite(pct5h) && pct5h <= 15)) {
+      return { text: `No ritmo atual, pode acabar antes do reset (${reset5h.text.toLowerCase()}).`, tone: 'danger' };
+    }
+    if (rwInfo.tone === 'warn' || (Number.isFinite(pct5h) && pct5h <= 38)) {
+      return { text: `Ritmo elevado — considere aliviar com modelos mais leves ou alternar conta.`, tone: 'warn' };
+    }
+    return {
+      text: isActive ? 'Ritmo confortável — cota suficiente até a próxima renovação.' : 'Pronta para assumir quando a conta ativa apertar.',
+      tone: isActive ? 'ok' : 'neutral',
+    };
   }
 
   function _renderHeroQuotas(ctx, root, globalState) {
@@ -1013,135 +1082,149 @@
 
     root.querySelectorAll('[data-hoje-pool]').forEach((b) => {
       const active = b.getAttribute('data-hoje-pool') === pool;
+      b.classList.toggle('active', active);
       b.classList.toggle('is-active', active);
       b.setAttribute('aria-selected', active ? 'true' : 'false');
     });
 
     const accounts = Array.isArray(globalState && globalState.accounts) ? globalState.accounts : [];
     const activeId = (globalState && globalState.active_account_id) || '';
-    const runwayMap = (globalState && globalState.runway_by_account) || {};
     const predRunway = (globalState && globalState.predictions && globalState.predictions.runway_by_pool) || {};
+    const autonomy = (globalState && globalState.autonomy) || {};
+    const conc = (globalState && globalState.pool_concurrency) || {};
 
     if (!accounts.length) {
-      grid.innerHTML = `<div class="p-empty">Nenhuma conta cadastrada ainda. Abra <strong>Contas</strong> para adicionar suas contas.</div>`;
+      grid.innerHTML = `<div class="p-empty">Nenhuma conta cadastrada ainda. Abra <strong>Contas</strong> para configurar.</div>`;
       if (summaryEl) summaryEl.textContent = 'Cadastre suas contas para acompanhar saldo e tempo de renovação.';
       return;
     }
 
-    let totalPct5h = 0;
-    let calibratedCount = 0;
-    const cardsHtml = accounts.map((acc) => {
+    const defaultColors = ['var(--brand)', 'var(--ok)', 'var(--ink-3)'];
+    grid.innerHTML = accounts.map((acc, idx) => {
       const accId = acc.id || acc.account_id || '';
       const accName = acc.label || acc.display_name || acc.name || accId || 'Conta';
       const isActive = accId === activeId || Boolean(acc.is_active);
+      const dotColor = acc.color_token || defaultColors[idx % defaultColors.length];
       const wins = core.getAccountQuotaWindows(globalState, accId, pool);
       const win5h = wins.win5h || {};
       const winW = wins.winWeekly || {};
 
       const pct5h = win5h.estimated_remaining_pct != null ? Number(win5h.estimated_remaining_pct) : NaN;
       const pctW = winW.estimated_remaining_pct != null ? Number(winW.estimated_remaining_pct) : NaN;
-      if (Number.isFinite(pct5h)) {
-        totalPct5h += Math.max(0, Math.min(100, pct5h));
-        calibratedCount += 1;
-      }
-
       const reset5h = copy.humanizeReset(win5h);
       const resetW = copy.humanizeReset(winW);
-      const runwayObj = (runwayMap[accId] && runwayMap[accId][pool]) || (isActive ? predRunway[pool] : null) || null;
-      const runwayInfo = copy.humanizeRunway(runwayObj, win5h);
-      const tone5h = _toneClass(pct5h);
-      const toneW = _toneClass(pctW);
+      const rwObj = isActive ? (predRunway[pool] || null) : null;
+      const rwInfo = copy.humanizeRunway(rwObj, win5h);
+      const tone5h = rwInfo.tone === 'danger' ? 'danger' : rwInfo.tone === 'warn' ? 'warn' : _toneClass(pct5h);
+      const note = _accountNote(isActive, pct5h, win5h, rwInfo, reset5h);
+      const resetClock = win5h.reset_time ? _fmtClock(win5h.reset_time) : '';
+      const reset5hText = resetClock && !reset5h.awaiting ? `${reset5h.text} (${resetClock})` : reset5h.text;
+      const w5Fill = tone5h === 'danger' ? 'var(--danger)' : tone5h === 'warn' ? 'var(--warn)' : 'var(--ok)';
+      const wkFill = isActive ? 'var(--brand)' : 'var(--ok)';
 
       return `
-        <div class="p-card p-acc-card ${isActive ? 'is-active' : ''}">
-          <div class="p-acc-head">
-            <div class="p-acc-title-wrap">
-              <strong class="p-acc-name">${core.esc(accName)}</strong>
-              ${isActive ? '<span class="p-badge p-badge-brand">Ativa</span>' : ''}
+        <article class="p-acc ${isActive ? 'is-active' : ''}">
+          <div class="p-stack">
+            <div class="p-row-between">
+              <div class="p-row-nowrap">
+                <span class="p-acc-dot" style="background:${core.esc(dotColor)}"></span>
+                <span class="p-acc-name p-truncate">${core.esc(accName)}</span>
+              </div>
+              ${isActive
+                ? '<span class="p-pill p-pill-brand">Em uso</span>'
+                : `<button type="button" class="p-btn p-btn-xs" data-switch-account="${core.esc(accId)}">Usar esta</button>`}
             </div>
-            ${!isActive ? `<button type="button" class="p-btn p-btn-ghost p-btn-xs" data-switch-account="${core.esc(accId)}">Usar esta</button>` : ''}
+
+            <button type="button" class="p-qrow" data-cal-trigger
+              data-account-id="${core.esc(accId)}"
+              data-account-name="${core.esc(accName)}"
+              data-pool="${core.esc(pool)}"
+              data-window="5h"
+              data-pct="${Number.isFinite(pct5h) ? Math.round(pct5h) : ''}"
+              data-reset-sec="${Number.isFinite(Number(win5h.reset_remaining_sec)) ? Math.round(Number(win5h.reset_remaining_sec)) : ''}"
+              title="Clique para calibrar cota ou horário de renovação">
+              <div class="p-row-between" style="align-items:baseline">
+                <span class="p-muted" style="font-size:12px;font-weight:500">Ciclo de 5h · ${_poolLabel(pool)}</span>
+                <span class="p-acc-pct tabular">${Number.isFinite(pct5h) ? `${Math.round(pct5h)}%` : '—'}</span>
+              </div>
+              <div class="p-bar">
+                <div class="p-bar-fill" style="width:${Number.isFinite(pct5h) ? Math.max(0, Math.min(100, pct5h)) : 0}%;background:${w5Fill}"></div>
+              </div>
+              <div class="p-row-between tabular" style="font-size:12px">
+                <strong style="color:var(--ink)">${core.esc(rwInfo.text)}</strong>
+                <span class="p-subtle">${core.esc(reset5hText)}</span>
+              </div>
+            </button>
+
+            <div class="p-divider">
+              <button type="button" class="p-qrow" data-cal-trigger
+                data-account-id="${core.esc(accId)}"
+                data-account-name="${core.esc(accName)}"
+                data-pool="${core.esc(pool)}"
+                data-window="weekly"
+                data-pct="${Number.isFinite(pctW) ? Math.round(pctW) : ''}"
+                data-reset-sec="${Number.isFinite(Number(winW.reset_remaining_sec)) ? Math.round(Number(winW.reset_remaining_sec)) : ''}"
+                title="Clique para calibrar cota semanal">
+                <div class="p-row-between tabular" style="font-size:12px">
+                  <span class="p-muted">Semanal</span>
+                  <span><strong>${Number.isFinite(pctW) ? `${Math.round(pctW)}%` : '—'}</strong> <span class="p-subtle">· ${core.esc(resetW.text)}</span></span>
+                </div>
+                <div class="p-bar p-bar-sm">
+                  <div class="p-bar-fill" style="width:${Number.isFinite(pctW) ? Math.max(0, Math.min(100, pctW)) : 0}%;background:${wkFill}"></div>
+                </div>
+              </button>
+            </div>
           </div>
 
-          <button type="button" class="p-quota-row" data-cal-trigger
-            data-account-id="${core.esc(accId)}"
-            data-account-name="${core.esc(accName)}"
-            data-pool="${core.esc(pool)}"
-            data-window="5h"
-            data-pct="${Number.isFinite(pct5h) ? Math.round(pct5h) : ''}"
-            data-reset-sec="${Number.isFinite(Number(win5h.reset_remaining_sec)) ? Math.round(Number(win5h.reset_remaining_sec)) : ''}"
-            title="Clique para calibrar saldo ou tempo de renovação">
-            <div class="p-quota-row-top">
-              <span class="p-muted">Ciclo de 5h · ${_poolLabel(pool)}</span>
-              <strong class="tabular p-tone-${tone5h}">${Number.isFinite(pct5h) ? `${Math.round(pct5h)}%` : '—'}</strong>
-            </div>
-            <div class="p-bar">
-              <div class="p-bar-fill p-fill-${tone5h}" style="width:${Number.isFinite(pct5h) ? Math.max(0, Math.min(100, pct5h)) : 0}%"></div>
-            </div>
-            <div class="p-quota-row-meta">
-              <span class="p-tone-${runwayInfo.tone}">${core.esc(runwayInfo.text)}</span>
-              <span class="p-subtle">${core.esc(reset5h.text)}</span>
-            </div>
-          </button>
-
-          <button type="button" class="p-quota-row p-quota-row-compact" data-cal-trigger
-            data-account-id="${core.esc(accId)}"
-            data-account-name="${core.esc(accName)}"
-            data-pool="${core.esc(pool)}"
-            data-window="weekly"
-            data-pct="${Number.isFinite(pctW) ? Math.round(pctW) : ''}"
-            data-reset-sec="${Number.isFinite(Number(winW.reset_remaining_sec)) ? Math.round(Number(winW.reset_remaining_sec)) : ''}"
-            title="Clique para calibrar cota semanal">
-            <div class="p-quota-row-top">
-              <span class="p-subtle">Semanal</span>
-              <span class="tabular p-tone-${toneW}">${Number.isFinite(pctW) ? `${Math.round(pctW)}%` : '—'}</span>
-            </div>
-            <div class="p-bar p-bar-thin">
-              <div class="p-bar-fill p-fill-${toneW}" style="width:${Number.isFinite(pctW) ? Math.max(0, Math.min(100, pctW)) : 0}%"></div>
-            </div>
-            <div class="p-quota-row-meta">
-              <span class="p-subtle">${core.esc(resetW.text)}</span>
-              <span class="p-subtle">Clique para calibrar</span>
-            </div>
-          </button>
-        </div>
+          <div class="p-acc-note ${note.tone !== 'neutral' ? `tone-${note.tone}` : ''}">${core.esc(note.text)}</div>
+        </article>
       `;
     }).join('');
 
-    grid.innerHTML = cardsHtml;
     if (summaryEl) {
-      const avg = calibratedCount ? Math.round(totalPct5h / calibratedCount) : null;
-      summaryEl.textContent = avg !== null
-        ? `${accounts.length} conta(s) monitorada(s) em ${_poolLabel(pool)} · Média disponível no ciclo de 5h: ${avg}%`
-        : `${accounts.length} conta(s) em ${_poolLabel(pool)} · Clique em qualquer barra para calibrar.`;
+      const combH = Number(autonomy.combined_5h_hours || 0);
+      const chatsNow = Number(conc.total_active_primary || 1);
+      const combTxt = combH > 0 ? `~${core.fmtDurationMin(combH * 60)} livres` : `${accounts.length} contas monitoradas`;
+      const paceColor = chatsNow >= 3 ? 'var(--warn)' : 'var(--ok)';
+      const paceLabel = chatsNow >= 3 ? `Ritmo intenso (${chatsNow} chats ativos)` : `Ritmo estável (${chatsNow} chat${chatsNow > 1 ? 's' : ''} ativo${chatsNow > 1 ? 's' : ''})`;
+      summaryEl.innerHTML = `Autonomia total combinada no ritmo de hoje: <strong style="color:var(--ink)">${core.esc(combTxt)}</strong> · <span style="color:${paceColor};font-weight:600">${core.esc(paceLabel)}</span>`;
     }
   }
 
   function _renderInsights(root, globalState) {
     const core = ns.core;
     const grid = root.querySelector('#hoje-insights-grid');
+    const pill = root.querySelector('#hoje-insights-pill');
     if (!grid) return;
     const insights = Array.isArray(globalState && globalState.insights) ? globalState.insights : [];
+    if (pill) {
+      pill.textContent = insights.length === 1 && insights[0].category === 'balanced_usage'
+        ? 'Tudo equilibrado'
+        : `${insights.length} insight${insights.length === 1 ? '' : 's'} ativo${insights.length === 1 ? '' : 's'}`;
+    }
     if (!insights.length) {
       grid.innerHTML = `<div class="p-empty">Tudo equilibrado por aqui. Continue usando normalmente e novas dicas aparecerão conforme o histórico cresce.</div>`;
       return;
     }
-    grid.innerHTML = insights.slice(0, 4).map((item) => {
-      const sev = String(item.severity || 'info').toLowerCase();
-      const tone = sev === 'danger' || sev === 'critical' ? 'danger' : sev === 'warn' || sev === 'warning' ? 'warn' : sev === 'ok' || sev === 'success' ? 'ok' : 'pred';
-      const btnLabel = item.action_label || item.cta_label || '';
+    grid.innerHTML = insights.slice(0, 3).map((item) => {
+      const sev = String(item.severity || 'pred').toLowerCase();
+      const pillTone = sev === 'danger' ? 'danger' : sev === 'warn' ? 'warn' : sev === 'ok' ? 'ok' : 'pred';
+      const btnLabel = item.action_label || item.cta_label || 'Ver';
       const btnTarget = item.action_target || item.action || '';
       return `
-        <div class="p-card p-insight-card p-insight-${tone}">
-          <div class="p-insight-body" style="width:100%">
-            <div class="p-row-between" style="margin-bottom:4px">
-              ${item.badge ? `<span class="p-badge p-badge-${tone}">${core.esc(item.badge)}</span>` : '<span></span>'}
-              ${item.metric ? `<span class="p-subtle tabular" style="font-weight:600">${core.esc(item.metric)}</span>` : ''}
+        <article class="p-insight-card">
+          <div class="p-stack-sm">
+            <div class="p-row-between">
+              <span class="p-pill p-pill-${pillTone}">${core.esc(item.badge || 'Dica de uso')}</span>
+              ${item.metric ? `<span class="p-subtle tabular" style="font-size:12px;font-weight:600">${core.esc(item.metric)}</span>` : ''}
             </div>
-            <strong class="p-insight-title">${core.esc(item.title || 'Dica de uso')}</strong>
-            <p class="p-muted">${core.esc(item.body || item.message || '')}</p>
+            <p><strong style="color:var(--ink)">${core.esc(item.title || '')}</strong> — ${core.esc(item.body || item.message || '')}</p>
           </div>
-          ${btnLabel ? `<button type="button" class="p-btn p-btn-secondary p-btn-xs" data-insight-action="${core.esc(btnTarget)}">${core.esc(btnLabel)}</button>` : ''}
-        </div>
+          <div class="p-insight-foot">
+            <span class="p-insight-cta-text">${core.esc(btnLabel)}</span>
+            ${btnTarget ? `<button type="button" class="p-btn p-btn-xs" data-insight-action="${core.esc(btnTarget)}">Abrir</button>` : ''}
+          </div>
+        </article>
       `;
     }).join('');
   }
@@ -1156,38 +1239,45 @@
 
     const activeMin = kpis.total_active_hours != null
       ? Number(kpis.total_active_hours) * 60
-      : Number(kpis.active_minutes || kpis.active_time_min || 0);
+      : Number(kpis.active_minutes || 0);
     setText('kpi-active-hours', activeMin > 0 ? core.fmtDurationMin(activeMin) : '0min');
-    setText('kpi-active-sub', `${Number(kpis.total_tasks || kpis.tasks_count || 0)} tarefas registradas`);
+    setText('kpi-active-sub', `Sem contar pausas > ${Number(kpis.idle_cutoff_minutes || 10)} min`);
 
-    const savedUsd = Number(kpis.total_savings_usd ?? kpis.savings_usd ?? kpis.estimated_savings_usd ?? 0);
+    const savedUsd = Number(kpis.total_savings_usd ?? kpis.savings_usd ?? 0);
     const savedQuotaPct = Number(kpis.total_savings_quota_pct_5h || 0);
-    const savedCycles = Number(kpis.cycles_saved || (savedQuotaPct > 0 ? savedQuotaPct / 100 : 0));
+    const savedCycles = savedQuotaPct > 0 ? savedQuotaPct / 100 : 0;
     setText('kpi-savings', core.fmtUsd(savedUsd));
     setText('kpi-savings-sub', savedCycles > 0 ? `~${savedCycles.toFixed(1)} ciclos de 5h poupados` : 'Via escolha de modelo e cache');
 
-    const rawCache = kpis.avg_cache_hit_ratio ?? kpis.cache_hit_pct ?? kpis.cache_reuse_pct;
+    const rawCache = kpis.avg_cache_hit_ratio ?? kpis.cache_hit_pct;
     const cachePct = rawCache != null ? (Number(rawCache) <= 1 ? Number(rawCache) * 100 : Number(rawCache)) : NaN;
     setText('kpi-cache', Number.isFinite(cachePct) ? core.fmtPct(cachePct, 0) : '—');
-    setText('kpi-cache-sub', kpis.cache_tokens ? `${core.fmtK(kpis.cache_tokens)} tokens em cache` : 'Tokens reaproveitados');
+    setText('kpi-cache-sub', 'Respostas mais rápidas e baratas');
 
-    const rawFp = kpis.first_pass_rate ?? kpis.first_pass_pct ?? kpis.first_pass_rate_pct;
+    const rawFp = kpis.first_pass_rate ?? kpis.first_pass_pct;
     const firstPass = rawFp != null ? (Number(rawFp) <= 1 ? Number(rawFp) * 100 : Number(rawFp)) : NaN;
     setText('kpi-first-pass', Number.isFinite(firstPass) ? core.fmtPct(firstPass, 0) : '—');
-    setText('kpi-first-pass-sub', 'Sem retrabalho imediato');
+    setText('kpi-first-pass-sub', `${Number(kpis.first_pass_tasks || kpis.total_tasks || 0)} tarefas sem retrabalho`);
 
     const concCard = root.querySelector('#pool-concurrency-card');
     const concText = root.querySelector('#pool-concurrency-text');
+    const concPill = root.querySelector('#pool-concurrency-pill');
     const conc = (globalState && (globalState.pool_concurrency || globalState.concurrency)) || {};
-    const activeChats = Number(conc.total_active_primary ?? conc.active_chats ?? conc.parallel_chats ?? 0);
+    const activeChats = Number(conc.total_active_primary ?? conc.active_chats ?? 0);
     const workers = Number(conc.total_active_workers || 0);
-    const elevated = Boolean(conc.elevated_burn) || activeChats >= 2 || workers >= 2;
+    const elevated = activeChats >= 2 || workers >= 2;
     if (concCard) {
       concCard.hidden = !elevated;
-      if (elevated && concText) {
-        const extra = workers > 0 ? ` (+${workers} subagente${workers > 1 ? 's' : ''})` : '';
-        const hint = conc.spillover_hint ? ` · ${conc.spillover_hint}` : '';
-        concText.textContent = `${activeChats || 2} chats ativos em paralelo${extra}${hint}`;
+      if (elevated) {
+        if (concPill) {
+          concPill.className = `p-pill ${activeChats >= 3 ? 'p-pill-warn' : 'p-pill-ok'}`;
+          concPill.textContent = activeChats >= 3 ? 'Ritmo elevado' : 'Ritmo saudável';
+        }
+        if (concText) {
+          const extra = workers > 0 ? ` (+${workers} subagente${workers > 1 ? 's' : ''})` : '';
+          const hint = conc.spillover_hint ? ` · ${conc.spillover_hint}` : '';
+          concText.innerHTML = `<strong style="color:var(--ink)">${activeChats} chats ativos nos últimos ${Number(conc.window_minutes || 15)} min</strong>${core.esc(extra)}${core.esc(hint)}`;
+        }
       }
     }
   }
@@ -1203,81 +1293,113 @@
     const currentId = ctx.state.selectedChatId || activeChat.conversation_id || activeChat.id || '';
 
     if (sel) {
-      const opts = chats.length
+      sel.innerHTML = chats.length
         ? chats.map((c) => {
             const cid = c.conversation_id || c.id || '';
-            const label = c.chat_label || c.chat_title || c.title || c.project_name || cid.slice(0, 12) || 'Conversa';
-            return `<option value="${core.esc(cid)}" ${cid === currentId ? 'selected' : ''}>${core.esc(label)}</option>`;
+            const label = c.chat_label || c.chat_title || c.project_name || cid.slice(0, 8) || 'Conversa';
+            const repo = c.repo_name ? ` · ${c.repo_name}` : '';
+            const shortId = cid ? ` (${cid.slice(0, 8)})` : '';
+            return `<option value="${core.esc(cid)}" ${cid === currentId ? 'selected' : ''}>${core.esc(label + repo + shortId)}</option>`;
           }).join('')
         : `<option value="">Conversa atual</option>`;
-      sel.innerHTML = opts;
     }
 
-    const tasks = Array.isArray(activeChat.tasks) ? activeChat.tasks : Array.isArray(globalState && globalState.recent_tasks) ? globalState.recent_tasks : [];
+    const tasks = Array.isArray(activeChat.tasks) ? activeChat.tasks : [];
     const lastTask = tasks.length ? tasks[tasks.length - 1] : {};
     const totals = activeChat.totals || {};
-    const budget = Number(activeChat.context_compact_target_tokens || activeChat.context_budget_tokens || activeChat.model_context_window || 200000);
+    const session = activeChat.session || {};
+    const targetTok = Number(activeChat.context_compact_target_tokens || 150000);
+    const maxTok = Number(activeChat.context_budget_tokens || activeChat.model_context_window || 256000);
     const ctxTokens = Number(lastTask.context_after_tokens || totals.peak_context_tokens || 0);
-    const computedPct = budget > 0 && ctxTokens > 0 ? (ctxTokens / budget) * 100 : 0;
-    const ctxPct = Math.max(0, Math.min(100, Number(activeChat.context_pct ?? activeChat.ctx_pct ?? computedPct)));
+    const ctxPct = targetTok > 0 && ctxTokens > 0 ? Math.max(0, Math.min(100, (ctxTokens / targetTok) * 100)) : 0;
 
-    const ctxPctEl = root.querySelector('#chat-ctx-pct');
-    const ctxBar = root.querySelector('#chat-ctx-bar');
+    const pillEl = root.querySelector('#chat-ctx-pill');
+    const barEl = root.querySelector('#chat-ctx-bar');
     const dotGrid = root.querySelector('#chat-dot-grid');
-    if (ctxPctEl) ctxPctEl.textContent = ctxTokens > 0 ? `${Math.round(ctxPct)}% (${core.fmtK(ctxTokens)} tokens)` : `${Math.round(ctxPct)}%`;
-    if (ctxBar) {
-      ctxBar.style.width = `${ctxPct}%`;
-      ctxBar.className = `p-bar-fill p-fill-${ctxPct >= 80 ? 'danger' : ctxPct >= 60 ? 'warn' : 'ok'}`;
+    const metaSub = root.querySelector('#chat-meta-sub');
+    const hintEl = root.querySelector('#chat-compact-hint');
+
+    const tone = ctxPct >= 90 ? 'danger' : ctxPct >= 70 ? 'warn' : 'ok';
+    if (pillEl) {
+      pillEl.className = `p-pill p-pill-${tone} tabular`;
+      pillEl.textContent = ctxTokens > 0 ? `${core.fmtK(ctxTokens)} / ${core.fmtK(targetTok)} ideal` : 'Sem uso ainda';
+    }
+    if (barEl) {
+      barEl.style.width = `${Math.round(ctxPct)}%`;
+      barEl.className = `p-bar-fill p-fill-${tone}`;
     }
     if (dotGrid) {
       const filled = Math.round((ctxPct / 100) * 20);
-      let dots = '';
+      let blocks = '';
       for (let i = 0; i < 20; i++) {
-        dots += `<span class="p-dot ${i < filled ? 'is-filled' : ''}"></span>`;
+        let bg = '';
+        if (i < filled) {
+          bg = i < 10 ? 'background:var(--ok)' : i < 15 ? 'background:var(--warn)' : 'background:var(--danger)';
+        }
+        blocks += `<div class="p-ctx-cell" style="${bg}"></div>`;
       }
-      dotGrid.innerHTML = dots;
+      dotGrid.innerHTML = blocks;
     }
-
+    if (metaSub) {
+      metaSub.textContent = `Meta de compactação: ${core.fmtK(targetTok)} · Teto: ${core.fmtK(maxTok)}`;
+    }
     const latestBehavior = (globalState && globalState.predictions && globalState.predictions.latest_chat_behavior) || {};
-    const turns = activeChat.turns_to_compact ?? latestBehavior.turns_to_150k;
-    const hintEl = root.querySelector('#chat-compact-hint');
+    const turns = latestBehavior.turns_to_150k;
     if (hintEl) {
-      hintEl.textContent = turns != null && Number.isFinite(Number(turns))
-        ? `Turnos estimados até compactar: ~${Math.max(0, Math.round(Number(turns)))}`
-        : 'Contexto saudável neste chat';
+      if (turns != null && Number.isFinite(Number(turns))) {
+        const n = Math.max(0, Math.round(Number(turns)));
+        hintEl.textContent = n === 0 ? 'Hora de rodar /compact' : `~${n} turno${n === 1 ? '' : 's'} antes de compactar`;
+        hintEl.style.color = n <= 3 ? 'var(--warn)' : 'var(--ink-2)';
+      } else {
+        hintEl.textContent = 'Contexto saudável neste chat';
+        hintEl.style.color = 'var(--ok)';
+      }
     }
 
     const setText = (id, val) => {
       const el = root.querySelector(`#${id}`);
       if (el) el.textContent = val;
     };
-    const rawChatCache = totals.avg_cache_hit_ratio ?? activeChat.cache_hit_pct;
+    const rawChatCache = totals.avg_cache_hit_ratio;
     const chatCachePct = rawChatCache != null ? (Number(rawChatCache) <= 1 ? Number(rawChatCache) * 100 : Number(rawChatCache)) : NaN;
-    setText('chat-kpi-tokens', core.fmtK(ctxTokens || activeChat.total_tokens || 0));
-    setText('chat-kpi-cost', core.fmtUsd(totals.total_usd_equivalent ?? activeChat.cost_usd ?? activeChat.total_cost_usd ?? 0));
+    setText('chat-kpi-compactions', String(Number(session.compaction_count || 0)));
     setText('chat-kpi-cache', Number.isFinite(chatCachePct) ? core.fmtPct(chatCachePct, 0) : '—');
+    setText('chat-kpi-cost', core.fmtUsd(totals.total_savings_usd ?? totals.total_usd_equivalent ?? 0));
 
     const taskList = root.querySelector('#chat-task-list');
     if (taskList) {
       if (!tasks.length) {
         taskList.innerHTML = `<div class="p-empty">Nenhuma tarefa registrada neste chat ainda.</div>`;
       } else {
-        const recent = tasks.slice(-8).reverse();
+        const recent = tasks.slice(-5).reverse();
         taskList.innerHTML = recent.map((t) => {
           const tid = t.task_id || t.id || '';
           const rating = Number(t.user_feedback || t.user_rating || 0);
-          const tokTotal = Number(t.total_tokens || ((t.input_tokens || 0) + (t.cache_read_tokens || 0) + (t.output_tokens || 0)));
           const title = t.checklist_step_title || t.summary || t.title || ns.copy.humanizeArchetype(t.task_archetype || t.archetype);
           const modName = core.modelLabel(t.model_id || t.model || '');
+          const clock = _fmtClock(t.started_at || t.ended_at);
+          const isOk = !(Number(t.tool_errors || 0) > 0 || t.is_error);
+          const qPct = Number(t.quota_5h_pct || t.estimated_quota_5h_pct || 0);
+          const usd = Number(t.usd_equivalent ?? t.cost_usd ?? 0);
           return `
-            <div class="p-task-row">
-              <div class="p-task-main">
-                <strong>${core.esc(title)}</strong>
-                <span class="p-subtle">${core.esc(modName)} · ${core.fmtK(tokTotal)} tokens · ${core.fmtUsd(t.usd_equivalent ?? t.cost_usd ?? 0)}</span>
+            <div class="p-task-item">
+              <div style="min-width:0;flex:1">
+                <div class="p-truncate" style="font-size:12.5px;font-weight:600;color:var(--ink)">${core.esc(title)}</div>
+                <div class="p-subtle" style="font-size:12px;margin-top:2px">
+                  ${clock ? `${clock} · ` : ''}${core.esc(modName)} ·
+                  <span style="color:${isOk ? 'var(--ok)' : 'var(--warn)'}">${isOk ? '1ª tentativa' : 'Com ajuste'}</span>
+                </div>
               </div>
-              <div class="p-row-actions">
-                <button type="button" class="p-btn p-btn-ghost p-btn-xs ${rating > 0 ? 'is-active' : ''}" data-task-id="${core.esc(tid)}" data-task-feedback="1" title="Boa resposta">👍</button>
-                <button type="button" class="p-btn p-btn-ghost p-btn-xs ${rating < 0 ? 'is-active' : ''}" data-task-id="${core.esc(tid)}" data-task-feedback="-1" title="Poderia melhorar">👎</button>
+              <div class="p-row" style="gap:8px;flex-shrink:0">
+                <div class="tabular" style="text-align:right">
+                  <div style="font-size:12px;font-weight:600;color:${qPct >= 2.5 ? 'var(--warn)' : 'var(--ink)'}">${qPct > 0 ? `-${qPct.toFixed(1)}%` : core.fmtUsd(usd)}</div>
+                  ${qPct > 0 ? `<div class="p-subtle" style="font-size:12px">${core.fmtUsd(usd)}</div>` : ''}
+                </div>
+                ${tid ? `
+                  <div class="p-row" style="gap:2px">
+                    <button type="button" class="p-btn p-btn-ghost p-btn-xs ${rating > 0 ? 'active' : ''}" data-task-id="${core.esc(tid)}" data-task-feedback="1" title="Boa resposta">👍</button>
+                    <button type="button" class="p-btn p-btn-ghost p-btn-xs ${rating < 0 ? 'active' : ''}" data-task-id="${core.esc(tid)}" data-task-feedback="-1" title="Poderia melhorar">👎</button>
+                  </div>` : ''}
               </div>
             </div>
           `;
@@ -1289,7 +1411,7 @@
   function render(ctx, globalState, chatState) {
     const root = ctx.root;
     if (!root) return;
-    _renderBanners(root, globalState || {});
+    _renderBanners(ctx, root, globalState || {});
     _renderHeroQuotas(ctx, root, globalState || {});
     _renderInsights(root, globalState || {});
     _renderKpisAndConcurrency(root, globalState || {});
@@ -1300,174 +1422,219 @@
 })();
 
   /* ===== views_planejar.js ===== */
-/* Tab 2: Planejar — Simulator (3 modes), Model Guide + Pareto SVG, Cycle Forecasts */
+/* Tab 2: Planejar — Mockup-aligned Simulator, Model Guide + Efficiency Map SVG, Cycle Forecasts */
 (function () {
   'use strict';
   const ns = (window.__AgyPulseInternal = window.__AgyPulseInternal || {});
 
   function template() {
     return `
-      <section class="p-view p-stack" data-view="planejar">
-        <div class="p-subtabs" role="tablist" aria-label="Ferramentas de planejamento">
-          <button type="button" class="p-subtab is-active" data-planejar-sub="sim" role="tab" aria-selected="true">Testar antes de enviar</button>
-          <button type="button" class="p-subtab" data-planejar-sub="models" role="tab" aria-selected="false">Qual modelo usar</button>
-          <button type="button" class="p-subtab" data-planejar-sub="runway" role="tab" aria-selected="false">Previsão dos ciclos</button>
+      <div class="p-view" data-view="planejar">
+        <div class="p-row-between">
+          <div class="p-seg" role="tablist" aria-label="Subtelas de Planejar">
+            <button type="button" class="p-seg-btn active is-active" data-planejar-sub="sim" role="tab" aria-selected="true">Testar antes de enviar</button>
+            <button type="button" class="p-seg-btn" data-planejar-sub="models" role="tab" aria-selected="false">Qual modelo usar</button>
+            <button type="button" class="p-seg-btn" data-planejar-sub="runway" role="tab" aria-selected="false">Previsão dos ciclos</button>
+          </div>
+          <span id="planejar-sample-count" class="p-subtle tabular" style="font-size:12px">Baseado no seu histórico real</span>
         </div>
 
-        <!-- 2A: Simulador -->
-        <div class="p-subpanel" data-planejar-panel="sim">
-          <article class="p-panel p-stack">
+        <!-- 2A: Simulador Pré-voo -->
+        <div class="p-subpanel p-stack" data-planejar-panel="sim">
+          <section class="p-panel p-stack">
             <div class="p-panel-head">
               <div>
-                <h2 class="p-panel-title">Testar antes de enviar</h2>
-                <p class="p-subtle">Veja quanto de cota uma tarefa ou lote consome antes de rodar</p>
+                <h2 class="p-panel-title">Testar custo antes de enviar</h2>
+                <p class="p-section-sub">Estime quanto da cota uma tarefa ou plano vai consumir antes de rodar — sem gastar tokens.</p>
               </div>
-              <div class="p-seg" role="tablist" aria-label="Modo de simulação">
-                <button type="button" class="p-seg-btn is-active" data-sim-mode="single">Prompt único</button>
-                <button type="button" class="p-seg-btn" data-sim-mode="batch">Lista de tarefas</button>
+              <div class="p-seg" role="group" aria-label="Modo de simulação">
+                <button type="button" class="p-seg-btn active is-active" data-sim-mode="single">Prompt único</button>
+                <button type="button" class="p-seg-btn" data-sim-mode="batch">Lista / Plano</button>
                 <button type="button" class="p-seg-btn" data-sim-mode="concurrency">Chats em paralelo</button>
               </div>
             </div>
 
-            <div id="sim-input-single" class="p-field">
-              <label for="sim-prompt-text" class="p-label">Descreva o que você quer pedir ao agente</label>
-              <textarea id="sim-prompt-text" class="p-textarea" rows="3" placeholder="Ex.: Refatorar autenticação e adicionar testes unitários em 4 arquivos..."></textarea>
+            <div id="sim-input-single">
+              <textarea id="sim-prompt-text" class="p-textarea" rows="3" aria-label="Descreva o pedido ao agente" placeholder="Descreva ou cole o que pretende pedir ao agente…"></textarea>
             </div>
 
-            <div id="sim-input-batch" class="p-field" hidden>
-              <label for="sim-batch-text" class="p-label">Cole uma tarefa por linha</label>
-              <textarea id="sim-batch-text" class="p-textarea" rows="4" placeholder="1. Criar endpoint de exportação&#10;2. Ajustar layout mobile&#10;3. Rodar suite de testes"></textarea>
+            <div id="sim-input-batch" hidden>
+              <textarea id="sim-batch-text" class="p-textarea" rows="4" aria-label="Lista de tarefas" placeholder="1. Criar endpoint de exportação&#10;2. Ajustar layout responsivo&#10;3. Rodar suite de testes"></textarea>
             </div>
 
-            <div id="sim-input-concurrency" class="p-field" hidden>
-              <label for="sim-parallel-count" class="p-label">Quantos chats extras rodando ao mesmo tempo?</label>
-              <div class="p-row-actions">
-                <input id="sim-parallel-count" type="range" min="1" max="6" value="2" class="p-range" />
-                <strong id="sim-parallel-val" class="tabular">+2 chats</strong>
-              </div>
-            </div>
-
-            <div class="p-form-grid">
-              <div class="p-field">
-                <label for="sim-pool-sel" class="p-label">Conjunto de modelos</label>
+            <div id="sim-input-concurrency" class="p-sub p-grid-3" hidden>
+              <label class="p-field">
+                <span>Quantos chats extras em paralelo?</span>
+                <input id="sim-parallel-count" type="number" min="1" max="10" value="2" class="p-input tabular" />
+              </label>
+              <label class="p-field">
+                <span>Pool usado</span>
                 <select id="sim-pool-sel" class="p-select">
                   <option value="gemini">Gemini</option>
                   <option value="claude_gpt">Claude / GPT</option>
                 </select>
-              </div>
-              <div class="p-field">
-                <label for="sim-priority-sel" class="p-label">Prioridade</label>
-                <select id="sim-priority-sel" class="p-select">
-                  <option value="equilibrado">Equilibrado</option>
-                  <option value="economico">Economizar cota</option>
-                  <option value="qualidade">Máxima qualidade</option>
+              </label>
+              <label class="p-field">
+                <span>Nível dos modelos</span>
+                <select id="sim-tier-sel" class="p-select">
+                  <option value="">Equilibrado (recomendado)</option>
+                  <option value="T1">Máxima capacidade</option>
+                  <option value="T3">Rápido / econômico</option>
                 </select>
-              </div>
-              <div class="p-field">
-                <label for="sim-complexity-sel" class="p-label">Tamanho da tarefa</label>
+              </label>
+            </div>
+
+            <div class="p-grid-5">
+              <label class="p-field">
+                <span>Projeto</span>
+                <select id="sim-project-sel" class="p-select">
+                  <option value="">Automático</option>
+                </select>
+              </label>
+              <label class="p-field">
+                <span>Memória do chat</span>
+                <select id="sim-ctx-sel" class="p-select">
+                  <option value="0">Chat novo (0%)</option>
+                  <option value="90000" selected>Chat médio (45%)</option>
+                  <option value="160000">Chat cheio (80%)</option>
+                </select>
+              </label>
+              <label class="p-field">
+                <span>Tipo de tarefa</span>
+                <select id="sim-cat-sel" class="p-select">
+                  <option value="">Detectar automaticamente</option>
+                  <option value="ui_frontend">Interface / Frontend</option>
+                  <option value="backend_logic">Backend / Lógica</option>
+                  <option value="plan_design">Planejamento</option>
+                  <option value="debug_fix">Correção de bug</option>
+                  <option value="test_verify">Testes e QA</option>
+                </select>
+              </label>
+              <label class="p-field">
+                <span>Tamanho</span>
                 <select id="sim-complexity-sel" class="p-select">
                   <option value="auto">Detectar automaticamente</option>
-                  <option value="small">Curta / pontual</option>
-                  <option value="medium">Média (alguns arquivos)</option>
-                  <option value="large">Grande / arquitetural</option>
+                  <option value="small">Pequena</option>
+                  <option value="medium">Média</option>
+                  <option value="large">Grande</option>
                 </select>
+              </label>
+              <label class="p-field">
+                <span>Forma de execução</span>
+                <select id="sim-exec-sel" class="p-select">
+                  <option value="auto">Automático</option>
+                  <option value="single">Só agente principal</option>
+                  <option value="subagents">Com subagentes</option>
+                  <option value="swarm">Múltiplos agentes</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="p-row-between">
+              <div class="p-row-actions">
+                <button type="button" id="sim-run-free-btn" class="p-btn p-btn-primary">Estimar agora (grátis)</button>
+                <button type="button" id="sim-run-ai-btn" class="p-btn p-btn-soft">Análise profunda com IA</button>
               </div>
+              <span id="sim-status-hint" class="p-subtle" style="font-size:12px">Cálculo instantâneo · 0 tokens gastos</span>
             </div>
 
-            <div class="p-row-actions">
-              <button type="button" id="sim-run-free-btn" class="p-btn p-btn-primary">Estimar agora (grátis)</button>
-              <button type="button" id="sim-run-ai-btn" class="p-btn p-btn-secondary">Análise profunda com IA</button>
-            </div>
-
-            <div id="sim-result-box" class="p-sim-result" hidden></div>
-          </article>
+            <div id="sim-result-box" class="p-stack" hidden></div>
+          </section>
         </div>
 
         <!-- 2B: Guia de Modelos -->
-        <div class="p-subpanel" data-planejar-panel="models" hidden>
-          <article class="p-panel p-stack">
+        <div class="p-subpanel p-stack" data-planejar-panel="models" hidden>
+          <section class="p-panel p-stack">
             <div class="p-panel-head">
               <div>
-                <h2 class="p-panel-title">Qual modelo usar em cada tipo de tarefa</h2>
-                <p class="p-subtle">Recomendações aprendidas com seu histórico real de acertos e custo</p>
+                <h2 class="p-panel-title">Melhor modelo para cada tipo de tarefa</h2>
+                <p class="p-section-sub">Clique em um tipo de trabalho para comparar acerto de primeira e economia de cota.</p>
               </div>
               <div class="p-row-actions">
-                <div class="p-seg" role="tablist" aria-label="Nível de detalhe">
-                  <button type="button" class="p-seg-btn is-active" data-models-detail="task">Por tarefa</button>
+                <div class="p-seg" role="group" aria-label="Nível de detalhe">
+                  <button type="button" class="p-seg-btn active is-active" data-models-detail="task">Por tarefa</button>
                   <button type="button" class="p-seg-btn" data-models-detail="stage">Por etapa</button>
                   <button type="button" class="p-seg-btn" data-models-detail="overview">Visão geral</button>
                 </div>
                 <select id="models-priority-sel" class="p-select" aria-label="Prioridade de recomendação">
-                  <option value="balanced">Equilibrado</option>
-                  <option value="frugal">Economizar cota</option>
-                  <option value="quality">Máxima qualidade</option>
+                  <option value="balanced">Prioridade: Equilibrado</option>
+                  <option value="frugal">Prioridade: Economizar cota</option>
+                  <option value="quality">Prioridade: Máxima qualidade</option>
                 </select>
               </div>
             </div>
 
-            <div id="archetype-guide-grid" class="p-guide-grid"></div>
+            <div id="archetype-guide-grid" class="p-grid-3"></div>
 
-            <div id="bandit-evidence" class="p-card p-stack">
-              <div class="p-panel-head">
+            <div id="bandit-evidence" class="p-sub p-stack">
+              <div class="p-row-between">
                 <div>
-                  <h3 class="p-panel-title">Evidências do histórico</h3>
-                  <p id="recommendations-hub" class="p-subtle">Selecione um tipo de tarefa acima para ver o comparativo</p>
+                  <div id="recommendations-hub" class="p-panel-title-sm">Selecione um tipo de tarefa acima</div>
+                  <p id="recommendations-sub" class="p-section-sub">Comparativo de acerto de primeira e gasto médio no seu histórico.</p>
                 </div>
-                <span id="bandit-progress-badge" class="p-badge p-badge-neutral">Aprendendo</span>
+                <span id="bandit-progress-badge" class="p-pill p-pill-ok">Aprendendo</span>
               </div>
               <div class="p-table-wrap">
                 <table class="p-table">
                   <thead>
                     <tr>
                       <th>Modelo</th>
-                      <th>Taxa de acerto</th>
-                      <th>Custo médio</th>
-                      <th>Amostras</th>
-                      <th>Status</th>
+                      <th>Perfil</th>
+                      <th>Acerto de 1ª</th>
+                      <th>Cota por tarefa</th>
+                      <th>Rendimento / ciclo 5h</th>
                     </tr>
                   </thead>
-                  <tbody id="bandit-ranking-body"></tbody>
+                  <tbody id="bandit-ranking-body" class="tabular"></tbody>
                 </table>
               </div>
             </div>
+          </section>
 
-            <div class="p-card p-stack">
-              <div class="p-panel-head">
-                <div>
-                  <h3 class="p-panel-title">Mapa de eficiência · Custo × Taxa de acerto</h3>
-                  <p class="p-subtle">Quanto mais acima e à esquerda, melhor o custo-benefício</p>
-                </div>
+          <section class="p-panel p-stack">
+            <div class="p-panel-head">
+              <div>
+                <h3 class="p-panel-title-sm">Mapa de eficiência · Custo × Taxa de acerto</h3>
+                <p class="p-section-sub">Quanto mais para o canto superior esquerdo (menos cota, mais acerto), melhor o custo-benefício.</p>
               </div>
-              <div class="p-chart-wrap">
-                <svg id="pareto-svg" viewBox="0 0 560 220" width="100%" height="220" role="img" aria-label="Mapa de eficiência de custo por taxa de acerto"></svg>
+              <div class="p-row" style="gap:12px;font-size:12px;color:var(--ink-2)">
+                <span><span style="color:var(--brand)">●</span> Agente único</span>
+                <span><span style="color:var(--warn)">◆</span> Com subagentes</span>
+                <span><span style="color:var(--pred)">▲</span> Vários agentes</span>
               </div>
             </div>
-          </article>
+            <svg id="pareto-svg" viewBox="0 0 640 190" style="width:100%;height:190px;border-radius:12px;background:var(--surface-2);display:block" role="img" aria-label="Mapa de eficiência de custo por taxa de acerto"></svg>
+          </section>
         </div>
 
-        <!-- 2C: Previsão dos ciclos -->
+        <!-- 2C: Previsão dos ciclos (2 painéis lado a lado como no mockup) -->
         <div class="p-subpanel" data-planejar-panel="runway" hidden>
-          <article class="p-panel p-stack">
-            <div class="p-panel-head">
-              <div>
-                <h2 class="p-panel-title">Previsão dos ciclos</h2>
-                <p class="p-subtle">Veja se a cota atual dura até a renovação ou quanto vai sobrar</p>
+          <div class="p-grid-2">
+            <section class="p-panel p-stack">
+              <div class="p-row-between">
+                <div>
+                  <h3 class="p-panel-title-sm">Autonomia até o reset (por conta e pool)</h3>
+                  <p class="p-section-sub">A linha vertical indica o horário em que a cota renova.</p>
+                </div>
+                <span id="runway-status-pill" class="p-pill p-pill-ok">Estável</span>
               </div>
-            </div>
-            <div id="runway-tracks-list" class="p-stack"></div>
-          </article>
+              <div id="runway-tracks-list" class="p-stack-lg"></div>
+            </section>
 
-          <article class="p-panel p-stack">
-            <div class="p-panel-head">
+            <section class="p-panel p-stack">
               <div>
-                <h3 class="p-panel-title">Planos e metas em andamento</h3>
-                <p class="p-subtle">Acompanhamento de entregas estimadas dentro do ciclo</p>
+                <h3 class="p-panel-title-sm">Sobra de cota e planos em andamento</h3>
+                <p class="p-section-sub">Onde você tem cota parada perto de expirar e quanto falta nos seus planos atuais.</p>
               </div>
-            </div>
-            <div id="pred-burndown-list" class="p-stack"></div>
-          </article>
+              <div id="runway-surplus-box" class="p-sub p-stack-sm"></div>
+              <div class="p-stack-sm">
+                <div style="font-size:12px;font-weight:600">Planos em andamento</div>
+                <div id="pred-burndown-list" class="p-stack-sm"></div>
+              </div>
+            </section>
+          </div>
         </div>
-      </section>
+      </div>
     `;
   }
 
@@ -1478,6 +1645,7 @@
     ctx.state.planejarSub = target;
     root.querySelectorAll('[data-planejar-sub]').forEach((btn) => {
       const active = btn.getAttribute('data-planejar-sub') === target;
+      btn.classList.toggle('active', active);
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
@@ -1490,7 +1658,9 @@
     const m = mode === 'batch' || mode === 'concurrency' ? mode : 'single';
     ctx.state.simMode = m;
     root.querySelectorAll('[data-sim-mode]').forEach((b) => {
-      b.classList.toggle('is-active', b.getAttribute('data-sim-mode') === m);
+      const act = b.getAttribute('data-sim-mode') === m;
+      b.classList.toggle('active', act);
+      b.classList.toggle('is-active', act);
     });
     const elSingle = root.querySelector('#sim-input-single');
     const elBatch = root.querySelector('#sim-input-batch');
@@ -1513,11 +1683,11 @@
         const baseMin = p.baseline_exhaust_minutes_p50 != null ? core.fmtDurationMin(p.baseline_exhaust_minutes_p50) : 'Dura até renovar';
         const projMin = p.projected_exhaust_minutes_p50 != null ? core.fmtDurationMin(p.projected_exhaust_minutes_p50) : 'Dura até renovar';
         const breach = p.projected_breach_prob_pct != null ? `${Math.round(Number(p.projected_breach_prob_pct))}%` : '—';
-        return `<tr><td><strong>${label}</strong></td><td class="tabular">${core.esc(baseMin)}</td><td class="tabular">${core.esc(projMin)}</td><td class="tabular">${breach}</td></tr>`;
+        return `<tr><td><strong>${label}</strong></td><td>${core.esc(baseMin)}</td><td>${core.esc(projMin)}</td><td>${breach}</td></tr>`;
       }).join('');
       box.innerHTML = `
-        <div class="p-banner p-banner-info"><div class="p-banner-body"><strong>Impacto de +${Number(data.hypothetical_chat_count || 0)} chat(s) em paralelo</strong><span>Comparação da autonomia estimada antes e depois de abrir novos chats.</span></div></div>
-        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Pool</th><th>Autonomia atual</th><th>Autonomia projetada</th><th>Risco de zerar antes do reset</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <div class="p-sub"><strong>Impacto de +${Number(data.hypothetical_chat_count || 0)} chat(s) em paralelo</strong></div>
+        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Pool</th><th>Autonomia atual</th><th>Autonomia projetada</th><th>Risco antes do reset</th></tr></thead><tbody class="tabular">${rows}</tbody></table></div>
       `;
       return;
     }
@@ -1528,68 +1698,42 @@
         <tr>
           <td><strong>${core.esc(it.prompt_preview || it.prompt_text || `Tarefa ${idx + 1}`)}</strong></td>
           <td>${core.esc(it.recommended_model_name || core.modelLabel(it.recommended_model_id || ''))}</td>
-          <td class="tabular">${core.fmtUsd(it.usd_p50 ?? it.estimated_cost_usd ?? 0)}</td>
-          <td class="tabular">${it.quota_5h_p50 != null ? `${Number(it.quota_5h_p50).toFixed(1)}%` : '—'}</td>
+          <td>${core.fmtUsd(it.usd_p50 ?? 0)}</td>
+          <td>${it.quota_5h_p50 != null ? `${Number(it.quota_5h_p50).toFixed(1)}%` : '—'}</td>
         </tr>
       `).join('');
-      const totQ = totals.quota_5h_p50 != null ? `${Number(totals.quota_5h_p50).toFixed(1)}% da cota de 5h` : '';
-      const split = data.pool_split_suggestion ? ` · ${data.pool_split_suggestion}` : '';
       box.innerHTML = `
-        <div class="p-banner p-banner-info"><div class="p-banner-body"><strong>Lote de ${data.items.length} tarefa(s)</strong><span>Total estimado: ${core.fmtUsd(totals.usd_p50 || 0)}${totQ ? ` · ${totQ}` : ''}${core.esc(split)}</span></div></div>
-        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Tarefa</th><th>Modelo sugerido</th><th>Custo est.</th><th>Impacto 5h</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <div class="p-sub"><strong>Lote de ${data.items.length} tarefa(s)</strong> · Total estimado: <strong>${core.fmtUsd(totals.usd_p50 || 0)}</strong>${totals.quota_5h_p50 != null ? ` (~${Number(totals.quota_5h_p50).toFixed(1)}% da cota 5h)` : ''}</div>
+        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Tarefa</th><th>Modelo sugerido</th><th>Custo est.</th><th>Impacto 5h</th></tr></thead><tbody class="tabular">${rows}</tbody></table></div>
       `;
       return;
     }
 
-    const models = Array.isArray(data.models) ? data.models : Array.isArray(data.comparisons) ? data.comparisons : [];
+    const models = Array.isArray(data.models) ? data.models : [];
     const recId = data.recommended_model_id || '';
-    const recModelObj = models.find((m) => (m.model_id || m.model) === recId) || data.recommended || data.best || {};
-    const recName = data.recommended_model_name || recModelObj.display_name || core.modelLabel(recId || recModelObj.model || '');
+    const recModelObj = models.find((m) => (m.model_id || m.model) === recId) || {};
+    const recName = data.recommended_model_name || recModelObj.display_name || core.modelLabel(recId);
     const clsLabel = data.classification && data.classification.category_label ? ` (${data.classification.category_label})` : '';
-    const summaryText = data.summary || (recName && recName !== '—'
-      ? `Melhor opção${clsLabel}: ${recName} · ${core.fmtUsd(recModelObj.usd_p50 ?? recModelObj.estimated_cost_usd ?? 0)} · ~${Number(recModelObj.quota_5h_p50 ?? recModelObj.quota_impact_pct ?? 0).toFixed(1)}% da cota de 5h.`
-      : 'Estimativa concluída.');
+    const summaryText = `Melhor opção${clsLabel}: ${recName} · ${core.fmtUsd(recModelObj.usd_p50 ?? 0)} · ~${Number(recModelObj.quota_5h_p50 ?? 0).toFixed(1)}% da cota de 5h.`;
 
     const rowsHtml = models.map((m) => {
-      const mId = m.model_id || m.model || '';
+      const mId = m.model_id || '';
       const isRec = Boolean(m.recommended) || (recId && mId === recId);
-      const fpRaw = m.first_pass_rate ?? m.success_prob_pct ?? m.accuracy_pct;
+      const fpRaw = m.first_pass_rate;
       const fpPct = fpRaw != null ? (Number(fpRaw) <= 1 ? Number(fpRaw) * 100 : Number(fpRaw)) : NaN;
-      const qImpact = m.quota_5h_p50 ?? m.quota_impact_pct;
       return `
         <tr>
-          <td><strong>${core.esc(m.display_name || core.modelLabel(mId || m.name || 'Modelo'))}</strong></td>
-          <td class="tabular">${core.fmtUsd(m.usd_p50 ?? m.estimated_cost_usd ?? m.cost_usd ?? 0)}</td>
-          <td class="tabular">${qImpact != null && Number.isFinite(Number(qImpact)) ? `${Number(qImpact).toFixed(1)}%` : '—'}</td>
-          <td class="tabular">${Number.isFinite(fpPct) ? `${Math.round(fpPct)}%` : '—'}</td>
-          <td><span class="p-badge ${isRec ? 'p-badge-ok' : 'p-badge-neutral'}">${core.esc(m.note || (isRec ? 'Recomendado' : 'Alternativa'))}</span></td>
+          <td><strong>${core.esc(m.display_name || core.modelLabel(mId))}</strong> ${isRec ? '<span class="p-pill p-pill-brand">Recomendado</span>' : ''}</td>
+          <td>${core.fmtUsd(m.usd_p50 ?? 0)}</td>
+          <td>${m.quota_5h_p50 != null ? `${Number(m.quota_5h_p50).toFixed(1)}%` : '—'}</td>
+          <td style="color:var(--ok);font-weight:600">${Number.isFinite(fpPct) ? `${Math.round(fpPct)}%` : '—'}</td>
         </tr>
       `;
     }).join('');
 
     box.innerHTML = `
-      <div class="p-banner p-banner-info">
-        <div class="p-banner-body">
-          <strong>Resultado da simulação</strong>
-          <span>${core.esc(summaryText)}</span>
-        </div>
-      </div>
-      ${rowsHtml ? `
-        <div class="p-table-wrap">
-          <table class="p-table">
-            <thead>
-              <tr>
-                <th>Modelo</th>
-                <th>Custo est.</th>
-                <th>Impacto 5h</th>
-                <th>Acerto est.</th>
-                <th>Nota</th>
-              </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-        </div>
-      ` : ''}
+      <div class="p-banner p-banner-brand"><div class="p-banner-body"><div class="p-banner-title">Resultado da simulação</div><div class="p-banner-text">${core.esc(summaryText)}</div></div></div>
+      ${rowsHtml ? `<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Modelo</th><th>Custo est.</th><th>Impacto 5h</th><th>Acerto est.</th></tr></thead><tbody class="tabular">${rowsHtml}</tbody></table></div>` : ''}
     `;
   }
 
@@ -1597,40 +1741,41 @@
     const core = ns.core;
     const svg = root.querySelector('#pareto-svg');
     if (!svg) return;
-    const list = Array.isArray(points) ? points.filter((p) => Number.isFinite(Number(p.cost_usd ?? p.avg_cost_usd)) && Number.isFinite(Number(p.accuracy_pct ?? p.success_rate_pct))) : [];
+    const list = Array.isArray(points) ? points.filter((p) => Number.isFinite(Number(p.avg_cost_usd)) && Number.isFinite(Number(p.accuracy_pct))) : [];
     if (!list.length) {
-      svg.innerHTML = `<text x="280" y="112" text-anchor="middle" fill="var(--ink-3)" font-size="13">Sem amostras suficientes ainda para traçar o mapa.</text>`;
+      svg.innerHTML = `<text x="320" y="98" text-anchor="middle" fill="var(--ink-3)" font-size="13">Sem amostras suficientes ainda para traçar o mapa.</text>`;
       return;
     }
 
-    const padL = 48;
-    const padR = 24;
-    const padT = 18;
-    const padB = 34;
-    const w = 560 - padL - padR;
-    const h = 220 - padT - padB;
-    const maxCost = Math.max(0.05, ...list.map((p) => Number(p.cost_usd ?? p.avg_cost_usd ?? 0)));
+    const padL = 54, padR = 25, padT = 20, padB = 35;
+    const w = 640 - padL - padR;
+    const h = 190 - padT - padB;
+    const maxCost = Math.max(0.05, ...list.map((p) => Number(p.avg_cost_usd || 0)));
 
     const dots = list.map((p) => {
-      const cost = Number(p.cost_usd ?? p.avg_cost_usd ?? 0);
-      const acc = Math.max(0, Math.min(100, Number(p.accuracy_pct ?? p.success_rate_pct ?? 0)));
-      const cx = padL + (cost / maxCost) * w;
-      const cy = padT + (1 - acc / 100) * h;
-      const label = String(p.model || p.name || '').split('/').pop().slice(0, 18);
-      const fill = p.recommended ? 'var(--ok)' : 'var(--brand)';
+      const cost = Number(p.avg_cost_usd || 0);
+      const acc = Math.max(0, Math.min(100, Number(p.accuracy_pct || 0)));
+      const cx = padL + 10 + (cost / maxCost) * (w - 90);
+      const cy = padT + (1 - acc / 100) * (h - 10);
+      const label = `${String(p.model || '').slice(0, 18)} (${Math.round(acc)}%)`;
+      const fill = p.recommended ? 'var(--brand)' : 'var(--ok)';
       return `
         <g>
-          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${p.recommended ? 7 : 5}" fill="${fill}" opacity="0.9"></circle>
-          <text x="${(cx + 9).toFixed(1)}" y="${(cy + 4).toFixed(1)}" fill="var(--ink-2)" font-size="11">${core.esc(label)}</text>
+          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${p.recommended ? 7 : 5.5}" fill="${fill}" opacity="${p.recommended ? '1' : '0.82'}" />
+          <text x="${(cx + 10).toFixed(1)}" y="${(cy + 4).toFixed(1)}" fill="${p.recommended ? 'var(--ink)' : 'var(--ink-2)'}" font-size="12" font-weight="${p.recommended ? '600' : '400'}">${core.esc(label)}</text>
         </g>
       `;
     }).join('');
 
     svg.innerHTML = `
-      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + h}" stroke="var(--border-strong)" stroke-width="1" />
-      <line x1="${padL}" y1="${padT + h}" x2="${padL + w}" y2="${padT + h}" stroke="var(--border-strong)" stroke-width="1" />
-      <text x="${padL + w / 2}" y="212" text-anchor="middle" fill="var(--ink-3)" font-size="11">Custo médio por tarefa (menor à esquerda)</text>
-      <text x="14" y="${padT + h / 2}" text-anchor="middle" fill="var(--ink-3)" font-size="11" transform="rotate(-90 14 ${padT + h / 2})">Acerto (%)</text>
+      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + h}" stroke="currentColor" stroke-opacity="0.16" />
+      <line x1="${padL}" y1="${padT + h}" x2="615" y2="${padT + h}" stroke="currentColor" stroke-opacity="0.16" />
+      <line x1="${padL}" y1="60" x2="615" y2="60" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="4 4" />
+      <line x1="${padL}" y1="108" x2="615" y2="108" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="4 4" />
+      <rect x="58" y="22" width="220" height="58" rx="10" fill="var(--ok-soft)" opacity="0.72" />
+      <text x="68" y="39" fill="var(--ok)" font-size="12" font-weight="600">Zona ideal (barato + confiável)</text>
+      <text x="58" y="177" fill="var(--ink-3)" font-size="12">Menor custo de cota → Maior custo</text>
+      <text x="14" y="92" fill="var(--ink-3)" font-size="12" transform="rotate(-90 16 92)">Acerto 1ª</text>
       ${dots}
     `;
   }
@@ -1641,6 +1786,7 @@
     const grid = root.querySelector('#archetype-guide-grid');
     const tbody = root.querySelector('#bandit-ranking-body');
     const hub = root.querySelector('#recommendations-hub');
+    const sub = root.querySelector('#recommendations-sub');
     const badge = root.querySelector('#bandit-progress-badge');
     const prioSel = root.querySelector('#models-priority-sel');
     if (prioSel && globalState && globalState.settings && globalState.settings.lambdaProfile) {
@@ -1661,6 +1807,8 @@
     const guides = rawGuides.map((g) => {
       const key = g.task_archetype || g.category_key || g.scope_key || g.archetype || g.key || 'general';
       const meta = catMeta[key] || {};
+      const fpRaw = g.first_pass_rate;
+      const hitPct = fpRaw != null ? Math.round(Number(fpRaw) <= 1 ? Number(fpRaw) * 100 : Number(fpRaw)) : null;
       return {
         key,
         label: g.category_label || meta.label || copy.humanizeArchetype(key),
@@ -1668,27 +1816,30 @@
         modelId: g.recommended_model_id || g.recommended_model || g.model || '',
         samples: Number(g.arm_samples ?? g.samples ?? 0),
         quotaPerTask: g.estimated_quota_5h_per_task_pct,
-        reason: g.reason || (g.arm_samples ? `${g.arm_samples} tarefas observadas` : 'Baseado no catálogo inicial'),
+        hitPct,
       };
     });
 
     const selectedKey = ctx.state.selectedArchetype || (guides[0] && guides[0].key) || '';
-
     if (grid) {
       if (!guides.length) {
         grid.innerHTML = `<div class="p-empty">Continue usando os agentes para montar seu guia personalizado por tipo de tarefa.</div>`;
       } else {
-        grid.innerHTML = guides.slice(0, 12).map((g) => {
+        grid.innerHTML = guides.slice(0, 9).map((g) => {
           const isSel = g.key === selectedKey;
-          const qHint = g.quotaPerTask != null ? ` · ~${Number(g.quotaPerTask).toFixed(1)}% da cota 5h` : '';
+          const qTxt = g.quotaPerTask != null ? `~${Number(g.quotaPerTask).toFixed(1)}% / tarefa` : copy.humanizeTier(g.tier);
+          const hitTxt = g.hitPct != null ? `${g.hitPct}% acerto 1ª` : copy.humanizeTier(g.tier);
           return `
-            <button type="button" class="p-card p-guide-card ${isSel ? 'is-active' : ''}" data-select-archetype="${core.esc(g.key)}">
-              <div class="p-guide-top">
-                <strong>${core.esc(g.label)}</strong>
-                <span class="p-badge p-badge-brand">${core.esc(copy.humanizeTier(g.tier))}</span>
+            <button type="button" class="p-rec-card ${isSel ? 'selected is-active' : ''}" data-select-archetype="${core.esc(g.key)}">
+              <div class="p-row-between">
+                <span class="p-muted" style="font-size:12px;font-weight:500">${core.esc(g.label)}</span>
+                <span class="p-subtle tabular" style="font-size:12px">${g.samples} tarefas</span>
               </div>
-              <div class="p-guide-model">${core.esc(core.modelLabel(g.modelId) || 'Automático')}</div>
-              <span class="p-subtle">${core.esc(g.reason + qHint)}</span>
+              <div style="font-size:14px;font-weight:600">${core.esc(core.modelLabel(g.modelId) || 'Automático')}</div>
+              <div class="p-row-between tabular" style="font-size:12px">
+                <span style="color:var(--ok);font-weight:600">${core.esc(hitTxt)}</span>
+                <span class="p-muted">${core.esc(qTxt)}</span>
+              </div>
             </button>
           `;
         }).join('');
@@ -1699,50 +1850,52 @@
     const matrix = Array.isArray(globalState && globalState.archetype_matrix) ? globalState.archetype_matrix : [];
     let rows = activeGuide ? matrix.filter((r) => r.task_archetype === activeGuide.key) : [];
     if (!rows.length) {
-      // Aggregate across all archetypes by model_id so the table & efficiency map always show real data
       const byModel = {};
       matrix.forEach((r) => {
         const mid = r.model_id || '';
         if (!mid) return;
-        if (!byModel[mid]) byModel[mid] = { model_id: mid, task_count: 0, fp_sum: 0, usd_sum: 0 };
+        if (!byModel[mid]) byModel[mid] = { model_id: mid, tier: r.tier || 'T2', task_count: 0, fp_sum: 0, usd_sum: 0, q_sum: 0 };
         const cnt = Number(r.task_count || 0);
         byModel[mid].task_count += cnt;
         byModel[mid].fp_sum += Number(r.first_pass_rate || 0) * cnt;
         byModel[mid].usd_sum += Number(r.avg_usd || 0) * cnt;
+        byModel[mid].q_sum += Number(r.avg_quota_5h_pct || 0) * cnt;
       });
       rows = Object.keys(byModel).map((mid) => {
-        const agg = byModel[mid];
-        const denom = Math.max(1, agg.task_count);
-        return {
-          model_id: mid,
-          task_count: agg.task_count,
-          first_pass_rate: agg.fp_sum / denom,
-          avg_usd: agg.usd_sum / denom,
-        };
+        const a = byModel[mid];
+        const d = Math.max(1, a.task_count);
+        return { model_id: mid, tier: a.tier, task_count: a.task_count, first_pass_rate: a.fp_sum / d, avg_usd: a.usd_sum / d, avg_quota_5h_pct: a.q_sum / d };
       });
     }
 
     const ranking = rows.map((r) => {
-      const mid = r.model_id || r.model || '';
-      const fp = Number(r.first_pass_rate ?? r.accuracy_pct ?? 0);
+      const mid = r.model_id || '';
+      const fp = Number(r.first_pass_rate || 0);
+      const qPct = Number(r.avg_quota_5h_pct || 0);
       return {
         model: core.modelLabel(mid),
-        model_id: mid,
+        tier: r.tier || 'T2',
         accuracy_pct: fp <= 1 ? fp * 100 : fp,
-        avg_cost_usd: Number(r.avg_usd ?? r.avg_cost_usd ?? r.cost_usd ?? 0),
-        samples: Number(r.task_count ?? r.samples ?? 0),
+        avg_cost_usd: Number(r.avg_usd || 0),
+        quota_pct: qPct,
+        tasks_per_cycle: qPct > 0 ? Math.round(100 / qPct) : null,
+        samples: Number(r.task_count || 0),
         recommended: Boolean(activeGuide && activeGuide.modelId && mid === activeGuide.modelId),
       };
     }).sort((a, b) => b.samples - a.samples);
 
     if (hub) {
-      hub.textContent = activeGuide
-        ? `Comparativo para ${activeGuide.label}`
+      hub.innerHTML = activeGuide
+        ? `${core.esc(activeGuide.label)} → Recomendado: <span style="color:var(--brand-ink)">${core.esc(core.modelLabel(activeGuide.modelId))}</span>`
         : 'Comparativo geral dos modelos usados recentemente';
     }
+    if (sub) {
+      sub.textContent = 'Comparativo real de taxa de acerto de primeira, impacto na cota de 5h e rendimento por ciclo.';
+    }
     if (badge) {
-      const totalSamples = ranking.reduce((acc, r) => acc + Number(r.samples || 0), 0);
-      badge.textContent = totalSamples >= 15 ? `Confiável (${totalSamples} amostras)` : `Aprendendo (${totalSamples} amostras)`;
+      const totalSamples = ranking.reduce((acc, r) => acc + r.samples, 0);
+      badge.className = `p-pill ${totalSamples >= 15 ? 'p-pill-ok' : 'p-pill-neutral'}`;
+      badge.textContent = totalSamples >= 15 ? `Base confiável (${totalSamples} tarefas)` : `Aprendendo (${totalSamples} tarefas)`;
     }
     if (tbody) {
       if (!ranking.length) {
@@ -1750,11 +1903,11 @@
       } else {
         tbody.innerHTML = ranking.map((r) => `
           <tr>
-            <td><strong>${core.esc(r.model || 'Modelo')}</strong></td>
-            <td class="tabular">${Number.isFinite(r.accuracy_pct) ? `${Math.round(r.accuracy_pct)}%` : '—'}</td>
-            <td class="tabular">${core.fmtUsd(r.avg_cost_usd)}</td>
-            <td class="tabular">${r.samples}</td>
-            <td><span class="p-badge ${r.recommended ? 'p-badge-ok' : 'p-badge-neutral'}">${r.recommended ? 'Recomendado' : 'Observado'}</span></td>
+            <td><strong>${core.esc(r.model)}</strong> ${r.recommended ? '<span class="p-pill p-pill-brand">Recomendado</span>' : ''}</td>
+            <td class="p-muted">${core.esc(copy.humanizeTier(r.tier))}</td>
+            <td style="color:var(--ok);font-weight:600">${Math.round(r.accuracy_pct)}%</td>
+            <td>${r.quota_pct > 0 ? `${r.quota_pct.toFixed(1)}%` : core.fmtUsd(r.avg_cost_usd)}</td>
+            <td class="p-muted">${r.tasks_per_cycle ? `~${r.tasks_per_cycle} tarefas` : `${r.samples} amostras`}</td>
           </tr>
         `).join('');
       }
@@ -1768,76 +1921,86 @@
     const copy = ns.copy;
     const tracksEl = root.querySelector('#runway-tracks-list');
     const plansEl = root.querySelector('#pred-burndown-list');
+    const surplusEl = root.querySelector('#runway-surplus-box');
+    const statusPill = root.querySelector('#runway-status-pill');
 
     const accounts = Array.isArray(globalState && globalState.accounts) ? globalState.accounts : [];
     const activeId = (globalState && globalState.active_account_id) || '';
     const predRunway = (globalState && globalState.predictions && globalState.predictions.runway_by_pool) || {};
 
+    let warnings = 0;
     if (tracksEl) {
       if (!accounts.length) {
         tracksEl.innerHTML = `<div class="p-empty">Cadastre suas contas para ver a previsão de cada ciclo.</div>`;
       } else {
         tracksEl.innerHTML = accounts.map((acc) => {
           const accId = acc.id || acc.account_id || '';
-          const accName = acc.label || acc.display_name || acc.name || accId;
+          const accName = acc.label || acc.name || accId;
           const isActive = accId === activeId;
-          const rows = ['gemini', 'claude_gpt'].map((poolKey) => {
-            const wins = core.getAccountQuotaWindows(globalState, accId, poolKey);
-            const win5h = wins.win5h || {};
-            const pct = win5h.estimated_remaining_pct != null ? Number(win5h.estimated_remaining_pct) : NaN;
-            const rw = isActive ? (predRunway[poolKey] || {}) : {};
-            const rwInfo = copy.humanizeRunway(rw, win5h);
-            const resetInfo = copy.humanizeReset(win5h);
-            const surplus = Number(rw.surplus_pct_at_reset);
-            const hoursLeft = Number(rw.hours_to_reset);
-            const resetMarkerPct = Number.isFinite(hoursLeft) && hoursLeft > 0
-              ? Math.max(12, Math.min(95, 100 - (hoursLeft / 5) * 100))
-              : 75;
-            return `
-              <div class="p-runway-row">
-                <div class="p-runway-head">
-                  <span><strong>${poolKey === 'claude_gpt' ? 'Claude / GPT' : 'Gemini'}</strong> · ${core.esc(rwInfo.text)}</span>
-                  <span class="p-subtle">${core.esc(resetInfo.text)}${Number.isFinite(surplus) && surplus > 0 ? ` · Cota sobrando antes do reset: ~${Math.round(surplus)}%` : ''}</span>
-                </div>
-                <div class="p-runway-track">
-                  <div class="p-bar-fill p-fill-${rwInfo.tone}" style="width:${Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0}%"></div>
-                  <span class="p-runway-marker" style="left:${resetMarkerPct.toFixed(0)}%" title="Progresso da janela até renovação"></span>
-                </div>
-              </div>
-            `;
-          }).join('');
+          const wins = core.getAccountQuotaWindows(globalState, accId, 'gemini');
+          const win5h = wins.win5h || {};
+          const pct = win5h.estimated_remaining_pct != null ? Number(win5h.estimated_remaining_pct) : 0;
+          const rw = isActive ? (predRunway.gemini || {}) : {};
+          const rwInfo = copy.humanizeRunway(rw, win5h);
+          const resetInfo = copy.humanizeReset(win5h);
+          if (rwInfo.tone === 'warn' || rwInfo.tone === 'danger') warnings++;
+          const fillColor = rwInfo.tone === 'danger' ? 'var(--danger)' : rwInfo.tone === 'warn' ? 'var(--warn)' : 'var(--ok)';
+          const hoursLeft = Number(rw.hours_to_reset);
+          const markerLeft = Number.isFinite(hoursLeft) && hoursLeft > 0 ? Math.max(12, Math.min(94, 100 - (hoursLeft / 5) * 100)) : 0;
           return `
-            <div class="p-card p-stack">
-              <div class="p-row-between"><strong>${core.esc(accName)}</strong>${isActive ? '<span class="p-badge p-badge-brand">Ativa</span>' : ''}</div>
-              ${rows}
+            <div class="p-stack-sm" style="font-size:12px">
+              <div class="p-row-between">
+                <strong>${core.esc(accName)} · Gemini 5h</strong>
+                <span class="tabular" style="color:${fillColor};font-weight:600">${core.esc(rwInfo.text)} · ${core.esc(resetInfo.text)}</span>
+              </div>
+              <div class="p-runway-track">
+                <div class="p-runway-bar" style="width:${Math.max(0, Math.min(100, pct))}%;background:${fillColor}"></div>
+                ${markerLeft > 0 ? `<div class="p-runway-marker" style="left:${markerLeft.toFixed(0)}%" title="Horário estimado de renovação"></div>` : ''}
+              </div>
             </div>
           `;
         }).join('');
       }
     }
 
+    if (statusPill) {
+      statusPill.className = `p-pill ${warnings > 0 ? 'p-pill-warn' : 'p-pill-ok'}`;
+      statusPill.textContent = warnings > 0 ? `${warnings} atenção` : 'Estável';
+    }
+
+    if (surplusEl) {
+      const cgWins = core.getAccountQuotaWindows(globalState, activeId, 'claude_gpt');
+      const cgPct = cgWins.win5h && cgWins.win5h.estimated_remaining_pct != null ? Math.round(Number(cgWins.win5h.estimated_remaining_pct)) : 100;
+      const activeName = core.accountLabel(globalState, activeId);
+      surplusEl.innerHTML = `
+        <div class="p-row-between">
+          <span style="font-size:12px;font-weight:600">Cota sobrando antes do reset</span>
+          <span class="p-pill p-pill-ok">Oportunidade</span>
+        </div>
+        <p class="p-muted" style="margin:0;font-size:12px;line-height:1.5">
+          O pool <strong style="color:var(--ink)">Claude / GPT</strong> de ${core.esc(activeName)} está em <strong style="color:var(--ink)">${cgPct}%</strong>. Use esse espaço em revisões complexas sem encostar no pool Gemini.
+        </p>
+      `;
+    }
+
     if (plansEl) {
       const plans = Array.isArray(globalState && globalState.predictions && globalState.predictions.active_plans_burndown)
         ? globalState.predictions.active_plans_burndown
-        : Array.isArray(globalState && globalState.active_plans) ? globalState.active_plans : [];
+        : [];
       if (!plans.length) {
         plansEl.innerHTML = `<div class="p-empty">Nenhum plano ativo detectado no momento.</div>`;
       } else {
         plansEl.innerHTML = plans.map((pl) => {
-          const steps = Array.isArray(pl.steps) ? pl.steps : [];
-          const remSteps = Number(pl.remaining_steps_count ?? steps.length);
-          const estPct = Number(pl.total_remaining_plan_pct_p50 ?? 0);
-          const pct = Number.isFinite(Number(pl.progress_pct)) ? Number(pl.progress_pct) : Math.max(8, Math.min(100, estPct));
+          const remSteps = Number(pl.remaining_steps_count || 0);
+          const estPct = Number(pl.total_remaining_plan_pct_p50 || 0);
+          const barW = Math.max(12, Math.min(100, 100 - remSteps * 15));
           return `
-            <div class="p-card p-stack">
-              <div class="p-quota-row-top">
-                <strong>${core.esc(pl.chat_label || pl.title || pl.name || 'Plano ativo')}</strong>
-                <span class="tabular p-muted">${remSteps} etapa(s) restante(s) · ~${estPct.toFixed(1)}% da cota 5h</span>
+            <div class="p-sub p-stack-sm">
+              <div class="p-row-between" style="font-size:12px">
+                <strong>${core.esc(pl.chat_label || pl.project_scope || 'Plano em andamento')}</strong>
+                <span class="p-muted tabular">${remSteps} etapa(s) restante(s) · est. ~${estPct.toFixed(1)}% cota</span>
               </div>
-              <div class="p-bar">
-                <div class="p-bar-fill p-fill-brand" style="width:${Math.max(0, Math.min(100, pct))}%"></div>
-              </div>
-              <span class="p-subtle">${core.esc(pl.project_scope ? `Projeto: ${pl.project_scope}` : (pl.eta_label || 'Em andamento'))}</span>
+              <div class="p-bar p-bar-sm"><div class="p-bar-fill p-fill-brand" style="width:${barW}%"></div></div>
             </div>
           `;
         }).join('');
@@ -1866,7 +2029,9 @@
       if (detailBtn) {
         ctx.state.modelsDetail = detailBtn.getAttribute('data-models-detail') || 'task';
         root.querySelectorAll('[data-models-detail]').forEach((b) => {
-          b.classList.toggle('is-active', b === detailBtn);
+          const act = b === detailBtn;
+          b.classList.toggle('active', act);
+          b.classList.toggle('is-active', act);
         });
         if (ctx.rerender) ctx.rerender();
         return;
@@ -1887,14 +2052,28 @@
         const rawBatch = (root.querySelector('#sim-batch-text') || {}).value || '';
         const parallelChats = Number((root.querySelector('#sim-parallel-count') || {}).value || 2);
         const pool = (root.querySelector('#sim-pool-sel') || {}).value || 'gemini';
+        const tier = (root.querySelector('#sim-tier-sel') || {}).value || '';
+        const project = (root.querySelector('#sim-project-sel') || {}).value || '';
+        const ctxTokens = Number((root.querySelector('#sim-ctx-sel') || {}).value || 0);
+        const category = (root.querySelector('#sim-cat-sel') || {}).value || '';
         const complexity = (root.querySelector('#sim-complexity-sel') || {}).value || 'auto';
+        const execMode = (root.querySelector('#sim-exec-sel') || {}).value || 'auto';
 
         if (!ctx.transport) return;
-        const payload = { mode, pool, use_llm_refiner: useAi };
+        const payload = {
+          mode,
+          pool,
+          project_name: project,
+          context_tokens: ctxTokens,
+          category,
+          execution_mode: execMode,
+          use_llm_refiner: useAi,
+        };
         if (mode === 'batch') {
           payload.prompts = rawBatch.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
         } else if (mode === 'concurrency') {
           payload.extra_chats = parallelChats;
+          if (tier) payload.tier = tier;
         } else {
           payload.prompt_text = rawSingle;
           if (complexity !== 'auto') {
@@ -1904,21 +2083,14 @@
         btn.disabled = true;
         try {
           const res = await ctx.transport.simulatePrompt(payload);
+          const hint = root.querySelector('#sim-status-hint');
+          if (hint) hint.textContent = useAi ? 'Refinado com análise profunda' : 'Recalculado agora · 0 tokens gastos';
           _renderSimResult(root, res || {}, mode);
         } catch (err) {
-          if (ctx.showToast) {
-            ctx.showToast({ title: 'Falha na simulação', body: String(err.message || err), tone: 'danger' });
-          }
+          if (ctx.showToast) ctx.showToast({ title: 'Falha na simulação', body: String(err.message || err), tone: 'danger' });
         } finally {
           btn.disabled = false;
         }
-      }
-    });
-
-    root.addEventListener('input', (ev) => {
-      if (ev.target && ev.target.id === 'sim-parallel-count') {
-        const valEl = root.querySelector('#sim-parallel-val');
-        if (valEl) valEl.textContent = `+${ev.target.value} chats`;
       }
     });
 
@@ -1940,6 +2112,25 @@
       _setSimMode(ctx, root, ctx.state.pendingSimMode);
       ctx.state.pendingSimMode = null;
     }
+    const sampleEl = root.querySelector('#planejar-sample-count');
+    const totalTasks = Number((globalState && globalState.kpis && globalState.kpis.total_tasks) || 0);
+    if (sampleEl) {
+      sampleEl.textContent = totalTasks > 0 ? `Baseado em ${totalTasks} tarefas reais do seu histórico` : 'Baseado no catálogo inicial';
+    }
+    const projSel = root.querySelector('#sim-project-sel');
+    if (projSel && projSel.options.length <= 1 && globalState && Array.isArray(globalState.recent_sessions)) {
+      const seen = {};
+      globalState.recent_sessions.forEach((s) => {
+        const p = s.repo_name || s.project_name || '';
+        if (p && !seen[p]) {
+          seen[p] = true;
+          const opt = document.createElement('option');
+          opt.value = p;
+          opt.textContent = p;
+          projSel.appendChild(opt);
+        }
+      });
+    }
     setSubTab(ctx, ctx.state.planejarSub || 'sim');
     _renderModelsGuide(ctx, root, globalState || {});
     _renderRunway(root, globalState || {});
@@ -1955,72 +2146,82 @@
   var copy = ns.copy;
   var core = ns.core;
 
-  var periodDays = 7;
+  var periodKey = '30d';
   var groupMode = 'grouped';
   var errorsOnly = false;
   var filterModel = '';
   var filterAccount = '';
+  var filterProject = '';
+  var filterArchetype = '';
+  var searchQuery = '';
   var cachedExplorer = null;
   var cachedLongTerm = null;
 
-  function _daysToPeriod(d) {
-    if (d === 1) return 'today';
-    if (d === 7) return '7d';
-    if (d === 30) return '30d';
-    if (d === 90) return '90d';
-    if (d === 180) return '6m';
-    if (d === 365) return '12m';
-    return 'all';
-  }
-
-  function _daysToHorizon(d) {
-    if (d === 180) return '6m';
-    if (d === 365) return '12m';
-    if (d === 0) return 'all';
+  function _periodToHorizon(p) {
+    if (p === '6m') return '6m';
+    if (p === 'all') return 'all';
     return '12m';
   }
 
   function template() {
     var periods = [
-      { d: 1, label: 'Hoje' },
-      { d: 7, label: '7d' },
-      { d: 30, label: '30d' },
-      { d: 90, label: '90d' },
-      { d: 180, label: '6m' },
-      { d: 365, label: '12m' },
-      { d: 0, label: 'Tudo' }
+      { k: 'today', label: 'Hoje' },
+      { k: '7d', label: '7d' },
+      { k: '30d', label: '30d' },
+      { k: '6m', label: '6m' },
+      { k: '12m', label: '12m' },
+      { k: 'all', label: 'Tudo' }
     ];
     return (
-      '<section class="p-stack" id="hist-root">' +
-      '  <div class="p-card p-row-between" style="flex-wrap:wrap;gap:10px">' +
-      '    <div class="p-seg" id="hist-period-bar">' +
-      periods.map(function (p) {
-        return '<button type="button" class="p-seg-btn' + (p.d === periodDays ? ' active' : '') + '" data-days="' + p.d + '">' + p.label + '</button>';
-      }).join('') +
+      '<section class="p-panel p-stack-lg" id="hist-root">' +
+      '  <div class="p-panel-head">' +
+      '    <div>' +
+      '      <h2 class="p-panel-title">Histórico e evolução</h2>' +
+      '      <p class="p-section-sub">Tendência de longo prazo e lista detalhada de tarefas no mesmo lugar.</p>' +
       '    </div>' +
-      '    <div class="p-row" style="gap:8px;flex-wrap:wrap">' +
-      '      <select class="p-select" id="hist-filter-model" aria-label="Filtrar por modelo"><option value="">Todos os modelos</option></select>' +
-      '      <select class="p-select" id="hist-filter-account" aria-label="Filtrar por conta"><option value="">Todas as contas</option></select>' +
-      '      <label class="p-chip p-clickable" style="user-select:none"><input type="checkbox" id="hist-errors-only"> Só erros</label>' +
-      '      <div class="p-seg" id="hist-group-mode">' +
-      '        <button type="button" class="p-seg-btn active" data-mode="grouped">Agrupado</button>' +
-      '        <button type="button" class="p-seg-btn" data-mode="detailed">Detalhado</button>' +
-      '      </div>' +
+      '    <div class="p-seg" id="hist-period-bar" role="group" aria-label="Período do histórico">' +
+      periods.map(function (p) {
+        return '<button type="button" class="p-seg-btn' + (p.k === periodKey ? ' active is-active' : '') + '" data-period="' + p.k + '">' + p.label + '</button>';
+      }).join('') +
       '    </div>' +
       '  </div>' +
       '  <div class="p-grid-3" id="hist-charts">' +
-      '    <div class="p-card"><div class="p-card-title">Horas ativas</div><div id="hist-chart-hours" class="p-mt-8"></div></div>' +
-      '    <div class="p-card"><div class="p-card-title">Economia acumulada</div><div id="hist-chart-savings" class="p-mt-8"></div></div>' +
-      '    <div class="p-card"><div class="p-card-title">Mix de modelos</div><div id="hist-chart-mix" class="p-mt-8"></div></div>' +
-      '  </div>' +
-      '  <div class="p-card">' +
-      '    <div class="p-row-between p-mb-8">' +
-      '      <div><div class="p-card-title">Registro de tarefas</div><div class="p-card-sub" id="hist-table-sub">Carregando histórico...</div></div>' +
+      '    <div class="p-sub p-stack-sm">' +
+      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted">Horas ativas</span><strong id="hist-hours-total" class="tabular">—</strong></div>' +
+      '      <div id="hist-chart-hours"></div>' +
       '    </div>' +
-      '    <div class="p-table-wrap"><table class="p-table"><thead><tr>' +
-      '      <th>Tarefa / Modelo</th><th>Conta</th><th>Tokens / Turnos</th><th>Custo</th><th>Status</th><th>Avaliação</th>' +
-      '    </tr></thead><tbody id="hist-tbody"></tbody></table></div>' +
+      '    <div class="p-sub p-stack-sm">' +
+      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted">Economia acumulada</span><strong id="hist-savings-total" class="tabular p-tone-ok">—</strong></div>' +
+      '      <div id="hist-chart-savings"></div>' +
+      '    </div>' +
+      '    <div class="p-sub p-stack-sm">' +
+      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted">Mix de modelos</span><strong id="hist-mix-total" class="tabular">—</strong></div>' +
+      '      <div id="hist-chart-mix"></div>' +
+      '    </div>' +
       '  </div>' +
+      '  <div class="p-grid-6">' +
+      '    <select class="p-select" id="hist-filter-account" aria-label="Filtrar por conta"><option value="">Todas as contas</option></select>' +
+      '    <select class="p-select" id="hist-filter-project" aria-label="Filtrar por projeto"><option value="">Todos os projetos</option></select>' +
+      '    <select class="p-select" id="hist-filter-model" aria-label="Filtrar por modelo"><option value="">Todos os modelos</option></select>' +
+      '    <select class="p-select" id="hist-filter-archetype" aria-label="Filtrar por tipo"><option value="">Todos os tipos</option></select>' +
+      '    <input class="p-input p-col-span-2" id="hist-search" type="search" placeholder="Buscar tarefa, chat ou etapa…" aria-label="Buscar tarefa" />' +
+      '  </div>' +
+      '  <div class="p-row-between">' +
+      '    <label class="p-row p-clickable" style="font-size:12px;color:var(--ink-2)">' +
+      '      <input type="checkbox" id="hist-errors-only"> Mostrar apenas tarefas com retrabalho ou erro' +
+      '    </label>' +
+      '    <div class="p-seg" id="hist-group-mode" role="group" aria-label="Formato da lista">' +
+      '      <button type="button" class="p-seg-btn active is-active" data-mode="grouped">Agrupado por tarefa</button>' +
+      '      <button type="button" class="p-seg-btn" data-mode="detailed">Lista detalhada</button>' +
+      '    </div>' +
+      '  </div>' +
+      '  <div class="p-table-wrap">' +
+      '    <table class="p-table">' +
+      '      <thead><tr><th>Data</th><th>Projeto / Chat</th><th>Tarefa</th><th>Modelo</th><th>Cota 5h / $</th><th>Resultado</th></tr></thead>' +
+      '      <tbody id="hist-tbody" class="tabular"></tbody>' +
+      '    </table>' +
+      '  </div>' +
+      '  <div id="hist-table-sub" class="p-subtle" style="font-size:12px"></div>' +
       '</section>'
     );
   }
@@ -2030,11 +2231,13 @@
     var periodBar = root.querySelector('#hist-period-bar');
     if (periodBar) {
       periodBar.addEventListener('click', function (e) {
-        var btn = e.target.closest('[data-days]');
+        var btn = e.target.closest('[data-period]');
         if (!btn) return;
-        periodDays = Number(btn.getAttribute('data-days')) || 0;
+        periodKey = btn.getAttribute('data-period') || '30d';
         periodBar.querySelectorAll('.p-seg-btn').forEach(function (b) {
-          b.classList.toggle('active', b === btn);
+          var act = b === btn;
+          b.classList.toggle('active', act);
+          b.classList.toggle('is-active', act);
         });
         loadData(ctx);
       });
@@ -2046,32 +2249,30 @@
         if (!btn) return;
         groupMode = btn.getAttribute('data-mode') || 'grouped';
         groupBar.querySelectorAll('.p-seg-btn').forEach(function (b) {
-          b.classList.toggle('active', b === btn);
+          var act = b === btn;
+          b.classList.toggle('active', act);
+          b.classList.toggle('is-active', act);
         });
         render(ctx, ctx.state);
       });
     }
-    var errChk = root.querySelector('#hist-errors-only');
-    if (errChk) {
-      errChk.addEventListener('change', function () {
-        errorsOnly = Boolean(errChk.checked);
-        loadData(ctx);
-      });
-    }
-    var selModel = root.querySelector('#hist-filter-model');
-    if (selModel) {
-      selModel.addEventListener('change', function () {
-        filterModel = selModel.value || '';
-        loadData(ctx);
-      });
-    }
-    var selAcc = root.querySelector('#hist-filter-account');
-    if (selAcc) {
-      selAcc.addEventListener('change', function () {
-        filterAccount = selAcc.value || '';
-        loadData(ctx);
-      });
-    }
+    var bindChange = function (id, setter, reload) {
+      var el = root.querySelector('#' + id);
+      if (el) {
+        el.addEventListener(el.type === 'search' ? 'input' : 'change', function () {
+          setter(el.type === 'checkbox' ? Boolean(el.checked) : (el.value || ''));
+          if (reload) loadData(ctx);
+          else render(ctx, ctx.state);
+        });
+      }
+    };
+    bindChange('hist-errors-only', function (v) { errorsOnly = v; }, true);
+    bindChange('hist-filter-model', function (v) { filterModel = v; }, true);
+    bindChange('hist-filter-account', function (v) { filterAccount = v; }, true);
+    bindChange('hist-filter-project', function (v) { filterProject = v; }, true);
+    bindChange('hist-filter-archetype', function (v) { filterArchetype = v; }, true);
+    bindChange('hist-search', function (v) { searchQuery = v.trim().toLowerCase(); }, false);
+
     var tbody = root.querySelector('#hist-tbody');
     if (tbody) {
       tbody.addEventListener('click', function (e) {
@@ -2095,16 +2296,15 @@
       render(ctx, ctx.state);
       return Promise.resolve();
     }
-    var params = {
-      period: _daysToPeriod(periodDays),
-      limit: 60
-    };
+    var params = { period: periodKey, limit: 60 };
     if (filterModel) params.model_id = filterModel;
     if (filterAccount) params.account_id = filterAccount;
+    if (filterProject) params.project_name = filterProject;
+    if (filterArchetype) params.task_archetype = filterArchetype;
     if (errorsOnly) params.only_errors = true;
 
     var p1 = ctx.transport.queryExplorer ? ctx.transport.queryExplorer(params).catch(function () { return null; }) : Promise.resolve(null);
-    var p2 = ctx.transport.queryLongTerm ? ctx.transport.queryLongTerm(_daysToHorizon(periodDays)).catch(function () { return null; }) : Promise.resolve(null);
+    var p2 = ctx.transport.queryLongTerm ? ctx.transport.queryLongTerm(_periodToHorizon(periodKey)).catch(function () { return null; }) : Promise.resolve(null);
     return Promise.all([p1, p2]).then(function (results) {
       if (results[0]) cachedExplorer = results[0];
       if (results[1]) cachedLongTerm = results[1];
@@ -2112,20 +2312,40 @@
     });
   }
 
-  function renderSparkBars(items, color) {
-    if (!items || !items.length) {
-      return '<div class="p-muted" style="font-size:12px">Sem dados no período.</div>';
-    }
+  function _renderBarsSvg(items) {
+    if (!items || !items.length) return '<div class="p-subtle" style="font-size:12px">Sem dados no período.</div>';
     var max = Math.max.apply(null, items.map(function (x) { return Number(x.val || 0); }).concat([0.01]));
-    var w = 240, h = 56;
-    var bw = Math.max(8, Math.min(36, Math.floor((w - 8) / items.length) - 4));
-    var bars = items.map(function (x, i) {
-      var bh = Math.max(3, Math.round((Number(x.val || 0) / max) * (h - 12)));
-      var xPos = 4 + i * (bw + 4);
-      var yPos = h - bh - 4;
-      return '<rect x="' + xPos + '" y="' + yPos + '" width="' + bw + '" height="' + bh + '" rx="3" fill="' + color + '" opacity="0.88"><title>' + core.esc(x.label || '') + ': ' + core.esc(String(Number(x.val || 0).toFixed(2))) + '</title></rect>';
+    var w = 220, h = 64;
+    var n = items.length;
+    var bw = Math.max(12, Math.min(28, Math.floor((w - 16) / n) - 6));
+    var gap = Math.max(4, Math.floor((w - 16 - bw * n) / Math.max(1, n - 1)));
+    var rects = items.map(function (x, i) {
+      var bh = Math.max(6, Math.round((Number(x.val || 0) / max) * (h - 12)));
+      var xp = 8 + i * (bw + gap);
+      var yp = h - bh - 4;
+      var op = (0.45 + (0.55 * (i + 1)) / Math.max(1, n)).toFixed(2);
+      return '<rect x="' + xp + '" y="' + yp + '" width="' + bw + '" height="' + bh + '" rx="5" fill="var(--brand)" opacity="' + op + '"><title>' + core.esc(x.label) + ': ' + Number(x.val || 0).toFixed(1) + 'h</title></rect>';
     }).join('');
-    return '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;height:56px;display:block">' + bars + '</svg>';
+    return '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;height:64px;display:block">' + rects + '</svg>';
+  }
+
+  function _renderLineSvg(items) {
+    if (!items || !items.length) return '<div class="p-subtle" style="font-size:12px">Sem economia registrada.</div>';
+    var pts = items.length === 1 ? [{ label: '', val: 0 }, items[0]] : items;
+    var max = Math.max.apply(null, pts.map(function (x) { return Number(x.val || 0); }).concat([0.01]));
+    var w = 220, h = 64;
+    var coords = pts.map(function (x, i) {
+      var px = Math.round(10 + (i / Math.max(1, pts.length - 1)) * (w - 20));
+      var py = Math.round((h - 10) - (Number(x.val || 0) / max) * (h - 22));
+      return px + ',' + py;
+    });
+    var last = coords[coords.length - 1].split(',');
+    return (
+      '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;height:64px;display:block">' +
+      '  <polyline fill="none" stroke="var(--ok)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="' + coords.join(' ') + '" />' +
+      '  <circle cx="' + last[0] + '" cy="' + last[1] + '" r="4" fill="var(--ok)" />' +
+      '</svg>'
+    );
   }
 
   function render(ctx, globalState) {
@@ -2135,59 +2355,91 @@
     var lt = cachedLongTerm || {};
     var rawRows = Array.isArray(ex.rows) ? ex.rows : Array.isArray(state.latest_chat && state.latest_chat.tasks) ? state.latest_chat.tasks : [];
     var rawGroups = Array.isArray(ex.groups) ? ex.groups : [];
-    var items = (groupMode === 'grouped' && rawGroups.length) ? rawGroups : rawRows;
+    var baseItems = (groupMode === 'grouped' && rawGroups.length) ? rawGroups : rawRows;
+    var items = searchQuery
+      ? baseItems.filter(function (t) {
+          var hay = ((t.prompt_title || '') + ' ' + (t.checklist_step_title || '') + ' ' + (t.project_name || '') + ' ' + (t.chat_label || '') + ' ' + (t.model_id || '')).toLowerCase();
+          return hay.indexOf(searchQuery) >= 0;
+        })
+      : baseItems;
 
-    var selModel = root.querySelector('#hist-filter-model');
-    if (selModel) {
-      var facetModels = (ex.facets && Array.isArray(ex.facets.models) && ex.facets.models.length)
-        ? ex.facets.models
-        : Object.keys(rawRows.reduce(function (acc, t) { var m = t.model_id || t.model; if (m) acc[m] = true; return acc; }, {})).sort();
-      selModel.innerHTML = '<option value="">Todos os modelos</option>' + facetModels.map(function (m) {
-        return '<option value="' + core.esc(m) + '"' + (m === filterModel ? ' selected' : '') + '>' + core.esc(core.modelLabel(m)) + '</option>';
+    var fillSelect = function (id, placeholder, list, current, labelFn) {
+      var sel = root.querySelector('#' + id);
+      if (!sel) return;
+      sel.innerHTML = '<option value="">' + placeholder + '</option>' + list.map(function (v) {
+        var val = typeof v === 'string' ? v : v.value;
+        var lbl = typeof v === 'string' ? (labelFn ? labelFn(v) : v) : v.label;
+        return '<option value="' + core.esc(val) + '"' + (val === current ? ' selected' : '') + '>' + core.esc(lbl) + '</option>';
       }).join('');
-    }
+    };
 
-    var selAcc = root.querySelector('#hist-filter-account');
-    if (selAcc) {
-      var accList = Array.isArray(state.accounts) ? state.accounts : [];
-      selAcc.innerHTML = '<option value="">Todas as contas</option>' + accList.map(function (a) {
-        var aid = a.id || a.account_id || '';
-        return '<option value="' + core.esc(aid) + '"' + (aid === filterAccount ? ' selected' : '') + '>' + core.esc(a.label || a.name || aid) + '</option>';
-      }).join('');
-    }
+    var accs = (Array.isArray(state.accounts) ? state.accounts : []).map(function (a) { return { value: a.id, label: a.label || a.name || a.id }; });
+    fillSelect('hist-filter-account', 'Todas as contas', accs, filterAccount);
+    fillSelect('hist-filter-project', 'Todos os projetos', (ex.facets && ex.facets.projects) || [], filterProject);
+    fillSelect('hist-filter-model', 'Todos os modelos', (ex.facets && ex.facets.models) || [], filterModel, core.modelLabel);
+    fillSelect('hist-filter-archetype', 'Todos os tipos', (ex.facets && ex.facets.archetypes) || [], filterArchetype, copy.humanizeArchetype);
 
     var months = Array.isArray(lt.months) && lt.months.length ? lt.months : Array.isArray(state.monthly_rollups) ? state.monthly_rollups : [];
+    var sum = ex.summary || {};
+    var totH = sum.total_hours != null ? Number(sum.total_hours) : Number((state.kpis && state.kpis.total_active_hours) || 0);
+    var totSav = sum.total_savings_usd != null ? Number(sum.total_savings_usd) : Number((state.kpis && state.kpis.total_savings_usd) || 0);
+
+    var elH = root.querySelector('#hist-hours-total');
+    if (elH) elH.textContent = totH.toFixed(1) + 'h';
+    var elS = root.querySelector('#hist-savings-total');
+    if (elS) elS.textContent = core.fmtUsd(totSav);
+
     var chartHours = root.querySelector('#hist-chart-hours');
-    var chartSavings = root.querySelector('#hist-chart-savings');
-    var chartMix = root.querySelector('#hist-chart-mix');
     if (chartHours) {
-      var hSeries = months.map(function (m) { return { label: m.month_key || m.month || '', val: m.total_hours || 0 }; });
-      chartHours.innerHTML = renderSparkBars(hSeries, 'var(--brand)');
+      chartHours.innerHTML = _renderBarsSvg(months.map(function (m) { return { label: m.month_key || '', val: m.total_hours || 0 }; }));
     }
+    var chartSavings = root.querySelector('#hist-chart-savings');
     if (chartSavings) {
-      var sSeries = months.map(function (m) { return { label: m.month_key || m.month || '', val: m.total_savings_usd || 0 }; });
-      chartSavings.innerHTML = renderSparkBars(sSeries, 'var(--ok)');
+      var cum = 0;
+      chartSavings.innerHTML = _renderLineSvg(months.map(function (m) { cum += Number(m.total_savings_usd || 0); return { label: m.month_key || '', val: cum }; }));
     }
+    var chartMix = root.querySelector('#hist-chart-mix');
+    var mixTotalEl = root.querySelector('#hist-mix-total');
     if (chartMix) {
-      var mixMap = {};
-      rawRows.forEach(function (t) {
-        var m = t.model_id || t.model || 'outros';
-        mixMap[m] = (mixMap[m] || 0) + 1;
-      });
-      var mixEntries = Object.keys(mixMap).sort(function (a, b) { return mixMap[b] - mixMap[a]; }).slice(0, 4);
-      chartMix.innerHTML = mixEntries.length
-        ? mixEntries.map(function (m) {
-          var pct = Math.round((mixMap[m] / Math.max(1, rawRows.length)) * 100);
-          return '<div class="p-row-between" style="font-size:12px;margin-bottom:4px"><span>' + core.esc(core.modelLabel(m)) + '</span><strong class="tabular">' + pct + '%</strong></div>';
-        }).join('')
-        : '<div class="p-muted" style="font-size:12px">Sem tarefas no filtro.</div>';
+      var tc = { T1: 0, T2: 0, T3: 0, T4: 0 };
+      if (months.length) {
+        months.forEach(function (m) {
+          var c = m.tier_counts || {};
+          tc.T1 += Number(c.T1 || 0); tc.T2 += Number(c.T2 || 0); tc.T3 += Number(c.T3 || 0); tc.T4 += Number(c.T4 || 0);
+        });
+      } else {
+        rawRows.forEach(function (r) { var t = r.tier || 'T2'; if (tc[t] !== undefined) tc[t]++; });
+      }
+      var totT = tc.T1 + tc.T2 + tc.T3 + tc.T4;
+      if (totT > 0) {
+        var p1 = Math.round((tc.T1 / totT) * 100);
+        var p2 = Math.round((tc.T2 / totT) * 100);
+        var p3 = Math.round((tc.T3 / totT) * 100);
+        var p4 = Math.max(0, 100 - p1 - p2 - p3);
+        if (mixTotalEl) mixTotalEl.textContent = (p2 + p3 + p4) + '% eficientes';
+        chartMix.innerHTML =
+          '<div class="p-stack-sm" style="padding-top:8px">' +
+          '  <div class="p-mix-bar">' +
+          (p1 ? '<div style="width:' + p1 + '%;background:var(--pred)" title="Máxima capacidade"></div>' : '') +
+          (p2 ? '<div style="width:' + p2 + '%;background:var(--brand)" title="Equilibrado"></div>' : '') +
+          (p3 ? '<div style="width:' + p3 + '%;background:var(--ok)" title="Rápido"></div>' : '') +
+          (p4 ? '<div style="width:' + p4 + '%;background:var(--ink-3)" title="Ultra leve"></div>' : '') +
+          '  </div>' +
+          '  <div class="p-row p-subtle" style="gap:10px;font-size:12px">' +
+          '    <span><span style="color:var(--brand)">●</span> Equil. ' + p2 + '%</span>' +
+          '    <span><span style="color:var(--ok)">●</span> Rápido ' + p3 + '%</span>' +
+          '    <span><span style="color:var(--pred)">●</span> Máx ' + p1 + '%</span>' +
+          '  </div>' +
+          '</div>';
+      } else {
+        if (mixTotalEl) mixTotalEl.textContent = '—';
+        chartMix.innerHTML = '<div class="p-subtle" style="font-size:12px">Sem tarefas no período.</div>';
+      }
     }
 
     var sub = root.querySelector('#hist-table-sub');
     if (sub) {
-      var sum = ex.summary || {};
-      var extra = sum.total_hours ? (' · ' + Number(sum.total_hours).toFixed(1) + 'h · ' + core.fmtUsd(sum.total_usd || 0)) : '';
-      sub.textContent = items.length + ' registro(s) exibido(s) · modo ' + (groupMode === 'grouped' ? 'agrupado' : 'detalhado') + extra;
+      sub.textContent = items.length + ' registro(s) exibido(s) · ' + (groupMode === 'grouped' ? 'Agrupado por tarefa' : 'Lista detalhada');
     }
 
     var tbody = root.querySelector('#hist-tbody');
@@ -2197,29 +2449,25 @@
       } else {
         tbody.innerHTML = items.slice(0, 60).map(function (t) {
           var isGroup = Boolean(t.group_key);
-          var tid = core.esc(t.id || t.task_id || t.root_task_id || '');
-          var acc = core.accountLabel(state, t.account_id || t.account || '');
-          var modRaw = t.model_id || t.primary_model_id || t.model || '';
-          var mod = core.modelLabel(modRaw);
-          var tokNum = Number(t.total_tokens || ((t.input_tokens || 0) + (t.cache_read_tokens || 0) + (t.output_tokens || 0)));
-          var tokCell = isGroup && t.task_count ? (t.task_count + ' turnos') : core.fmtK(tokNum);
-          var cost = core.fmtUsd(t.total_usd ?? t.usd_equivalent ?? t.cost_usd ?? 0);
-          var isErr = Boolean(t.is_error || t.status === 'error' || Number(t.tool_errors || 0) > 0);
-          var statusBadge = isErr ? '<span class="p-badge p-badge-err">Atenção</span>' : '<span class="p-badge p-badge-ok">OK</span>';
+          var tid = core.esc(t.id || t.task_id || '');
+          var dt = core.fmtSpDateTime(t.started_at || t.ended_at || '');
+          var proj = t.repo_name || t.project_name || core.accountLabel(state, t.account_id || '');
+          var chatLbl = t.chat_label && t.chat_label !== proj ? (' · ' + t.chat_label) : '';
           var title = t.prompt_title || t.checklist_step_title || t.title || copy.humanizeArchetype(t.task_archetype || t.archetype);
-          var fb = Number(t.user_feedback || t.feedback || t.rating || 0);
-          var fbHtml = (!isGroup && tid)
-            ? '<button type="button" class="p-btn p-btn-ghost p-btn-xs' + (fb > 0 ? ' active' : '') + '" data-fb-id="' + tid + '" data-fb-val="1" title="Bom">👍</button>' +
-              '<button type="button" class="p-btn p-btn-ghost p-btn-xs' + (fb < 0 ? ' active' : '') + '" data-fb-id="' + tid + '" data-fb-val="-1" title="Ruim">👎</button>'
-            : '—';
+          var mod = core.modelLabel(t.model_id || t.primary_model_id || t.model || '');
+          var qPct = Number(t.total_quota_5h_pct ?? t.quota_5h_pct ?? 0);
+          var usd = Number(t.total_usd ?? t.usd_equivalent ?? t.cost_usd ?? 0);
+          var isErr = Boolean(t.is_error || t.status === 'error' || Number(t.tool_errors || 0) > 0);
+          var resPill = isErr ? '<span class="p-pill p-pill-warn">Com ajuste</span>' : '<span class="p-pill p-pill-ok">1ª tentativa</span>';
+          var subBadge = isGroup && Number(t.task_count) > 1 ? ' <span class="p-pill p-pill-neutral">' + t.task_count + ' turnos</span>' : '';
           return (
             '<tr>' +
-            '<td><div style="font-weight:600">' + core.esc(title) + '</div><div class="p-muted" style="font-size:12px">' + core.esc(mod) + '</div></td>' +
-            '<td>' + core.esc(acc) + '</td>' +
-            '<td class="tabular">' + core.esc(tokCell) + '</td>' +
-            '<td class="tabular">' + core.esc(cost) + '</td>' +
-            '<td>' + statusBadge + '</td>' +
-            '<td><div class="p-row" style="gap:4px">' + fbHtml + '</div></td>' +
+            '<td class="p-muted">' + core.esc(dt) + '</td>' +
+            '<td><strong>' + core.esc(proj) + '</strong><span class="p-subtle">' + core.esc(chatLbl) + '</span></td>' +
+            '<td>' + core.esc(title) + '</td>' +
+            '<td>' + core.esc(mod) + subBadge + '</td>' +
+            '<td><strong style="color:' + (qPct >= 2.5 ? 'var(--warn)' : 'var(--ink)') + '">' + (qPct > 0 ? '-' + qPct.toFixed(1) + '%' : core.fmtUsd(usd)) + '</strong>' + (qPct > 0 ? ' <span class="p-subtle">· ' + core.fmtUsd(usd) + '</span>' : '') + '</td>' +
+            '<td>' + resPill + '</td>' +
             '</tr>'
           );
         }).join('');
@@ -2237,42 +2485,60 @@
   var copy = ns.copy;
   var core = ns.core;
 
-  var timelineZoom = '24h';
+  var timelineZoom = '7d';
   var editingAccountId = null;
-  var showLiveInference = true;
+  var showLiveInference = false;
 
   function template() {
     return (
-      '<section class="p-stack" id="contas-root">' +
-      '  <div class="p-card">' +
-      '    <div class="p-row-between p-mb-8">' +
-      '      <div><div class="p-card-title">Contas configuradas</div><div class="p-card-sub">Renomeie contas, alterne a conta ativa ou calibre manualmente.</div></div>' +
-      '      <button type="button" class="p-btn p-btn-secondary p-btn-sm" id="contas-exhaust-btn">Cota acabou → Trocar</button>' +
-      '    </div>' +
-      '    <div class="p-row" style="gap:10px;flex-wrap:wrap" id="contas-chips"></div>' +
-      '  </div>' +
-      '  <div class="p-banner p-banner-info" id="contas-accuracy-banner">' +
-      '    <div style="flex:1"><strong>Precisão das estimativas: <span id="contas-acc-pct">Aprendendo</span></strong> — quanto mais você calibra quando necessário, mais exata fica a previsão de autonomia.</div>' +
-      '    <label class="p-chip p-clickable"><input type="checkbox" id="contas-live-inf" checked> Mostrar inferências ao vivo</label>' +
-      '  </div>' +
-      '  <div class="p-card">' +
-      '    <div class="p-row-between p-mb-8">' +
-      '      <div><div class="p-card-title">Linha do tempo multi-conta</div><div class="p-card-sub">Saldo atual e ritmo das contas no ciclo de 5h</div></div>' +
-      '      <div class="p-seg" id="contas-timeline-zoom">' +
-      '        <button type="button" class="p-seg-btn active" data-zoom="24h">24h</button>' +
-      '        <button type="button" class="p-seg-btn" data-zoom="7d">7d</button>' +
-      '        <button type="button" class="p-seg-btn" data-zoom="30d">30d</button>' +
+      '<div class="p-view" id="contas-root">' +
+      '  <section class="p-panel p-stack-lg">' +
+      '    <div class="p-panel-head">' +
+      '      <div>' +
+      '        <h2 class="p-panel-title">Contas e linha do tempo de uso</h2>' +
+      '        <p class="p-section-sub">Alterne entre contas, edite nomes ou registre o percentual real exibido no painel do Antigravity.</p>' +
+      '      </div>' +
+      '      <div class="p-seg" id="contas-timeline-zoom" role="group" aria-label="Zoom da linha do tempo">' +
+      '        <button type="button" class="p-seg-btn" data-zoom="24h">24h</button>' +
+      '        <button type="button" class="p-seg-btn active is-active" data-zoom="7d">7 dias</button>' +
+      '        <button type="button" class="p-seg-btn" data-zoom="30d">30 dias</button>' +
       '      </div>' +
       '    </div>' +
-      '    <svg id="timeline-svg" viewBox="0 0 720 120" style="width:100%;height:120px;display:block"></svg>' +
-      '  </div>' +
-      '  <div class="p-card">' +
-      '    <div class="p-card-title p-mb-8">Histórico de conferências de cota</div>' +
-      '    <div class="p-table-wrap"><table class="p-table"><thead><tr>' +
-      '      <th>Data</th><th>Conta</th><th>Pool / Janela</th><th>Saldo</th><th>Origem</th><th>Ação</th>' +
-      '    </tr></thead><tbody id="contas-cal-tbody"></tbody></table></div>' +
-      '  </div>' +
-      '</section>'
+      '    <div id="contas-chips" class="p-row" style="gap:10px"></div>' +
+      '    <div class="p-sub p-stack-sm">' +
+      '      <div class="p-row-between p-subtle" style="font-size:12px">' +
+      '        <span id="contas-tl-title">Linha do tempo multi-conta (últimos 7 dias)</span>' +
+      '        <span id="contas-tl-legend"></span>' +
+      '      </div>' +
+      '      <svg id="timeline-svg" viewBox="0 0 760 54" style="width:100%;height:50px;display:block"></svg>' +
+      '    </div>' +
+      '    <div class="p-sub p-row-between" style="gap:10px">' +
+      '      <div class="p-row" style="gap:8px">' +
+      '        <select id="contas-quick-pool" class="p-select" aria-label="Pool"><option value="gemini">Pool: Gemini</option><option value="claude_gpt">Pool: Claude / GPT</option></select>' +
+      '        <select id="contas-quick-win" class="p-select" aria-label="Ciclo"><option value="5h">Ciclo de 5h</option><option value="weekly">Semanal</option></select>' +
+      '        <input id="contas-quick-pct" class="p-input tabular" style="width:82px" type="number" min="0" max="100" placeholder="%" aria-label="Percentual atual" />' +
+      '        <input id="contas-quick-reset" class="p-input" style="width:170px" type="text" placeholder="Reset: 3h30 ou 16:51…" aria-label="Quando reseta" />' +
+      '        <button type="button" id="contas-quick-save" class="p-btn p-btn-primary p-btn-sm">Registrar %</button>' +
+      '      </div>' +
+      '      <button type="button" class="p-btn p-btn-warn p-btn-sm" id="contas-exhaust-btn">Cota acabou → Trocar</button>' +
+      '    </div>' +
+      '  </section>' +
+      '  <section class="p-panel p-stack">' +
+      '    <div class="p-panel-head">' +
+      '      <div>' +
+      '        <h3 class="p-panel-title-sm">Histórico de conferências de cota</h3>' +
+      '        <p class="p-section-sub">Precisão atual das estimativas: <strong id="contas-acc-pct" style="color:var(--ok)">Aprendendo</strong> <span id="contas-acc-meta" class="p-subtle"></span></p>' +
+      '      </div>' +
+      '      <button type="button" class="p-btn p-btn-sm" id="contas-live-inf-btn">Mostrar estimativas ao vivo</button>' +
+      '    </div>' +
+      '    <div class="p-table-wrap">' +
+      '      <table class="p-table">' +
+      '        <thead><tr><th>Horário</th><th>Conta</th><th>Pool / Ciclo</th><th>Origem</th><th>Antes → Agora</th><th>Acertividade</th><th>Ação</th></tr></thead>' +
+      '        <tbody id="contas-cal-tbody" class="tabular"></tbody>' +
+      '      </table>' +
+      '    </div>' +
+      '  </section>' +
+      '</div>'
     );
   }
 
@@ -2287,10 +2553,7 @@
       var wins = core.getAccountQuotaWindows(state, aid, 'gemini');
       var pct = Number(wins.win5h && wins.win5h.estimated_remaining_pct);
       var score = Number.isFinite(pct) ? pct : 100;
-      if (score > bestPct) {
-        bestPct = score;
-        bestId = aid;
-      }
+      if (score > bestPct) { bestPct = score; bestId = aid; }
     });
     return bestId;
   }
@@ -2322,7 +2585,7 @@
           if (accId && newName && ctx.transport && ctx.transport.upsertAccount) {
             ctx.transport.upsertAccount({ account_id: accId, label: newName }).then(function () {
               editingAccountId = null;
-              if (ctx.showToast) ctx.showToast('Conta renomeada', 'ok');
+              if (ctx.showToast) ctx.showToast({ title: 'Conta renomeada', body: 'Nome atualizado para "' + newName + '".', tone: 'ok' });
               ctx.refresh();
             }).catch(function () {
               if (ctx.showToast) ctx.showToast('Erro ao renomear conta', 'danger');
@@ -2330,16 +2593,11 @@
           }
           return;
         }
-        var calBtn = e.target.closest('[data-cal-acc]');
-        if (calBtn && ctx.openCalModal) {
-          ctx.openCalModal(calBtn.getAttribute('data-cal-acc'));
-          return;
-        }
         var swBtn = e.target.closest('[data-switch-acc]');
         if (swBtn && ctx.transport && ctx.transport.switchAccount) {
           var targetId = swBtn.getAttribute('data-switch-acc');
           ctx.transport.switchAccount({ target_account_id: targetId }).then(function () {
-            if (ctx.showToast) ctx.showToast('Conta ativa alterada', 'ok');
+            if (ctx.showToast) ctx.showToast({ title: 'Conta ativa alterada', body: 'Agora acompanhando ' + core.accountLabel(ctx.state, targetId) + '.', tone: 'ok' });
             ctx.refresh();
           }).catch(function () {
             if (ctx.showToast) ctx.showToast('Erro ao trocar conta', 'danger');
@@ -2359,6 +2617,36 @@
       });
     }
 
+    var quickSave = root.querySelector('#contas-quick-save');
+    if (quickSave) {
+      quickSave.addEventListener('click', function () {
+        if (!ctx.transport || !ctx.transport.calibrateQuota) return;
+        var pool = (root.querySelector('#contas-quick-pool') || {}).value || 'gemini';
+        var win = (root.querySelector('#contas-quick-win') || {}).value || '5h';
+        var pctRaw = (root.querySelector('#contas-quick-pct') || {}).value;
+        var resetRaw = (root.querySelector('#contas-quick-reset') || {}).value || '';
+        if (pctRaw === '' && !resetRaw) {
+          if (ctx.showToast) ctx.showToast('Informe o % ou o horário de reset', 'warn');
+          return;
+        }
+        var payload = {
+          account_id: (ctx.state && ctx.state.active_account_id) || '',
+          pool: pool,
+          window: win,
+          reset_only: pctRaw === ''
+        };
+        if (pctRaw !== '') payload.remaining_pct = Math.max(0, Math.min(100, Number(pctRaw)));
+        var parsedReset = ns.overlays && ns.overlays.parseResetInput ? ns.overlays.parseResetInput(resetRaw) : null;
+        if (parsedReset) Object.assign(payload, parsedReset);
+        ctx.transport.calibrateQuota(payload).then(function () {
+          if (ctx.showToast) ctx.showToast({ title: 'Cota calibrada', body: 'Estimativa atualizada para a conta ativa.', tone: 'ok' });
+          ctx.refresh();
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast('Erro ao calibrar cota', 'danger');
+        });
+      });
+    }
+
     var exhaustBtn = root.querySelector('#contas-exhaust-btn');
     if (exhaustBtn) {
       exhaustBtn.addEventListener('click', function () {
@@ -2368,13 +2656,9 @@
           if (ctx.showToast) ctx.showToast('Nenhuma outra conta disponível para trocar', 'warn');
           return;
         }
-        var pool = (ctx.state && ctx.state.selectedPool) || 'gemini';
-        ctx.transport.switchAccount({
-          target_account_id: nextId,
-          exhausted_window: '5h',
-          pool: pool
-        }).then(function () {
-          if (ctx.showToast) ctx.showToast('Cota marcada como esgotada e conta trocada', 'ok');
+        var pool = (root.querySelector('#contas-quick-pool') || {}).value || 'gemini';
+        ctx.transport.switchAccount({ target_account_id: nextId, exhausted_window: '5h', pool: pool }).then(function () {
+          if (ctx.showToast) ctx.showToast({ title: 'Troca registrada', body: 'Cota 5h marcada em 0% e conta trocada para ' + core.accountLabel(ctx.state, nextId) + '.', tone: 'warn' });
           ctx.refresh();
         }).catch(function () {
           if (ctx.showToast) ctx.showToast('Não foi possível trocar automaticamente', 'warn');
@@ -2387,18 +2671,20 @@
       zoomBar.addEventListener('click', function (e) {
         var btn = e.target.closest('[data-zoom]');
         if (!btn) return;
-        timelineZoom = btn.getAttribute('data-zoom') || '24h';
+        timelineZoom = btn.getAttribute('data-zoom') || '7d';
         zoomBar.querySelectorAll('.p-seg-btn').forEach(function (b) {
-          b.classList.toggle('active', b === btn);
+          var act = b === btn;
+          b.classList.toggle('active', act);
+          b.classList.toggle('is-active', act);
         });
         render(ctx, ctx.state);
       });
     }
 
-    var liveInf = root.querySelector('#contas-live-inf');
-    if (liveInf) {
-      liveInf.addEventListener('change', function () {
-        showLiveInference = Boolean(liveInf.checked);
+    var liveBtn = root.querySelector('#contas-live-inf-btn');
+    if (liveBtn) {
+      liveBtn.addEventListener('click', function () {
+        showLiveInference = !showLiveInference;
         render(ctx, ctx.state);
       });
     }
@@ -2408,12 +2694,11 @@
       tbody.addEventListener('click', function (e) {
         var del = e.target.closest('[data-del-cal]');
         if (!del || !ctx.transport || !ctx.transport.deleteCalibration) return;
-        var calId = del.getAttribute('data-del-cal');
-        ctx.transport.deleteCalibration(Number(calId)).then(function () {
-          if (ctx.showToast) ctx.showToast('Calibração removida', 'ok');
+        ctx.transport.deleteCalibration(Number(del.getAttribute('data-del-cal'))).then(function () {
+          if (ctx.showToast) ctx.showToast('Conferência removida', 'ok');
           ctx.refresh();
         }).catch(function () {
-          if (ctx.showToast) ctx.showToast('Erro ao remover calibração', 'danger');
+          if (ctx.showToast) ctx.showToast('Erro ao remover conferência', 'danger');
         });
       });
     }
@@ -2424,6 +2709,9 @@
     var state = globalState || ctx.state || {};
     var accounts = Array.isArray(state.accounts) ? state.accounts : [];
     var activeId = state.active_account_id || '';
+    var defaultColors = ['var(--brand)', 'var(--ok)', 'var(--ink-3)'];
+    var colorByAcc = {};
+    accounts.forEach(function (a, i) { colorByAcc[a.id] = a.color_token || defaultColors[i % defaultColors.length]; });
 
     var chips = root.querySelector('#contas-chips');
     if (chips) {
@@ -2436,87 +2724,116 @@
           var label = acc.label || acc.name || id;
           if (editingAccountId === id) {
             return (
-              '<div class="p-card p-row" style="gap:6px;padding:10px 12px">' +
-              '  <input id="contas-rename-input" class="p-input" style="width:140px" value="' + core.esc(label) + '" maxlength="40">' +
+              '<div class="p-sub p-row" style="gap:6px;padding:6px 10px">' +
+              '  <input id="contas-rename-input" class="p-input" style="width:120px;padding:4px 8px" value="' + core.esc(label) + '" maxlength="40">' +
               '  <button type="button" class="p-btn p-btn-primary p-btn-xs" data-rename-save="' + core.esc(id) + '">Salvar</button>' +
-              '  <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-rename-cancel="1" aria-label="Cancelar">✕</button>' +
+              '  <button type="button" class="p-btn p-btn-xs" data-rename-cancel="1" aria-label="Cancelar">✕</button>' +
               '</div>'
             );
           }
-          var gemWins = core.getAccountQuotaWindows(state, id, 'gemini');
-          var cgWins = core.getAccountQuotaWindows(state, id, 'claude_gpt');
-          var gemPct = gemWins.win5h && gemWins.win5h.estimated_remaining_pct != null ? Math.round(Number(gemWins.win5h.estimated_remaining_pct)) + '%' : '—';
-          var cgPct = cgWins.win5h && cgWins.win5h.estimated_remaining_pct != null ? Math.round(Number(cgWins.win5h.estimated_remaining_pct)) + '%' : '—';
           return (
-            '<div class="p-card" style="padding:12px 14px;min-width:220px;border-color:' + (isAct ? 'var(--brand)' : 'var(--border)') + '">' +
-            '  <div class="p-row-between">' +
-            '    <strong style="font-size:14px">' + core.esc(label) + '</strong>' +
-            '    <div class="p-row" style="gap:4px">' +
-            '      <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-rename-acc="' + core.esc(id) + '" title="Renomear">✎</button>' +
-            (isAct ? '<span class="p-badge p-badge-ok">Ativa</span>' : '<button type="button" class="p-btn p-btn-ghost p-btn-xs" data-switch-acc="' + core.esc(id) + '">Usar</button>') +
-            '    </div>' +
-            '  </div>' +
-            '  <div class="p-muted p-mt-4 tabular" style="font-size:12px">Gemini: <strong>' + gemPct + '</strong> · Claude/GPT: <strong>' + cgPct + '</strong></div>' +
-            '  <div class="p-mt-8"><button type="button" class="p-btn p-btn-secondary p-btn-xs" data-cal-acc="' + core.esc(id) + '">Calibrar</button></div>' +
+            '<div class="p-sub p-row" style="gap:8px;padding:6px 12px;' + (isAct ? 'border-color:var(--brand)' : '') + '">' +
+            '  <span class="p-acc-dot" style="width:8px;height:8px;background:' + core.esc(colorByAcc[id]) + '"></span>' +
+            '  <button type="button" class="p-link-btn" style="color:var(--ink);text-decoration:none" data-switch-acc="' + core.esc(id) + '">' + core.esc(label) + (isAct ? ' (ativa)' : '') + '</button>' +
+            '  <button type="button" class="p-link-btn" style="color:var(--ink-3);text-decoration:none" data-rename-acc="' + core.esc(id) + '" title="Renomear conta">✎</button>' +
             '</div>'
           );
         }).join('');
       }
     }
 
-    var accPctEl = root.querySelector('#contas-acc-pct');
-    if (accPctEl) {
-      var accSummary = state.inference_accuracy_summary || {};
-      accPctEl.textContent = copy.humanizeAccuracy(accSummary.mae_pct, accSummary.evaluated_count);
+    var tlTitle = root.querySelector('#contas-tl-title');
+    if (tlTitle) {
+      var zLbl = timelineZoom === '24h' ? 'últimas 24h' : timelineZoom === '30d' ? 'últimos 30 dias' : 'últimos 7 dias';
+      tlTitle.textContent = 'Linha do tempo multi-conta (' + zLbl + ')';
     }
-
-    var liveInf = root.querySelector('#contas-live-inf');
-    if (liveInf) liveInf.checked = showLiveInference;
+    var tlLegend = root.querySelector('#contas-tl-legend');
+    if (tlLegend) {
+      tlLegend.innerHTML = accounts.map(function (a) {
+        return '<span style="margin-left:8px"><span style="color:' + core.esc(colorByAcc[a.id]) + '">■</span> ' + core.esc(a.label || a.id) + '</span>';
+      }).join('');
+    }
 
     var svg = root.querySelector('#timeline-svg');
     if (svg) {
-      var lanes = accounts.slice(0, 3);
-      var rows = lanes.map(function (acc, idx) {
-        var y = 22 + idx * 34;
-        var id = acc.id || acc.account_id || '';
-        var label = core.esc(acc.label || acc.name || id || ('Conta ' + (idx + 1)));
-        var wins = core.getAccountQuotaWindows(state, id, 'gemini');
-        var rawPct = wins.win5h && wins.win5h.estimated_remaining_pct != null ? Number(wins.win5h.estimated_remaining_pct) : 0;
-        var gemPct = Math.max(0, Math.min(100, rawPct));
-        var barW = Math.round((gemPct / 100) * 500);
-        return (
-          '<text x="8" y="' + (y + 13) + '" font-size="12" fill="var(--ink-2)">' + label + '</text>' +
-          '<rect x="135" y="' + y + '" width="500" height="16" rx="8" fill="var(--surface-2)"></rect>' +
-          '<rect x="135" y="' + y + '" width="' + barW + '" height="16" rx="8" fill="' + (id === activeId ? 'var(--brand)' : 'var(--ok)') + '" opacity="0.88"></rect>' +
-          '<text x="645" y="' + (y + 13) + '" font-size="12" fill="var(--ink)">' + Math.round(gemPct) + '% (' + core.esc(timelineZoom) + ')</text>'
-        );
-      }).join('');
-      svg.innerHTML = rows || '<text x="12" y="60" font-size="12" fill="var(--ink-2)">Sem dados de timeline.</text>';
+      var blocks = (state.timeline && Array.isArray(state.timeline.blocks) && state.timeline.blocks)
+        || (state.active_hours && Array.isArray(state.active_hours.timeline_blocks) && state.active_hours.timeline_blocks)
+        || [];
+      if (blocks.length) {
+        var recent = blocks.slice(-24);
+        var stepW = Math.floor(740 / Math.max(1, recent.length));
+        var rects = recent.map(function (b, idx) {
+          var x = 10 + idx * stepW;
+          var w = Math.max(8, stepW - 4);
+          var fill = colorByAcc[b.account_id] || 'var(--brand)';
+          return '<rect x="' + x + '" y="15" width="' + w + '" height="24" rx="6" fill="' + core.esc(fill) + '" opacity="0.88"><title>' + core.esc(core.accountLabel(state, b.account_id)) + '</title></rect>';
+        }).join('');
+        svg.innerHTML = '<rect x="0" y="10" width="760" height="34" rx="8" fill="var(--surface)" />' + rects;
+      } else {
+        var bars = accounts.slice(0, 3).map(function (a, i) {
+          var wins = core.getAccountQuotaWindows(state, a.id, 'gemini');
+          var pct = wins.win5h && wins.win5h.estimated_remaining_pct != null ? Number(wins.win5h.estimated_remaining_pct) : 0;
+          var x = 12 + i * 246;
+          var w = Math.max(16, Math.round((pct / 100) * 230));
+          return '<rect x="' + x + '" y="15" width="' + w + '" height="24" rx="6" fill="' + core.esc(colorByAcc[a.id]) + '" opacity="0.85"><title>' + core.esc(a.label) + ': ' + Math.round(pct) + '%</title></rect>';
+        }).join('');
+        svg.innerHTML = '<rect x="0" y="10" width="760" height="34" rx="8" fill="var(--surface)" />' + bars;
+      }
     }
 
+    var accPctEl = root.querySelector('#contas-acc-pct');
+    var accMetaEl = root.querySelector('#contas-acc-meta');
+    var accSum = state.inference_accuracy_summary || {};
+    if (accPctEl) {
+      if (accSum.evaluated_count && Number.isFinite(Number(accSum.mae_pct))) {
+        var accNum = Math.max(0, Math.min(100, 100 - Math.abs(Number(accSum.mae_pct)))).toFixed(1);
+        accPctEl.textContent = '~' + accNum + '%';
+        if (accMetaEl) accMetaEl.textContent = '(diferença média de ' + Number(accSum.mae_pct).toFixed(1) + '% nas últimas ' + accSum.evaluated_count + ' conferências)';
+      } else {
+        accPctEl.textContent = 'Aprendendo';
+        if (accMetaEl) accMetaEl.textContent = '';
+      }
+    }
+
+    var rawCals = Array.isArray(state.calibration_history) ? state.calibration_history : [];
+    var liveCount = rawCals.filter(function (c) { return c.is_live_inference; }).length;
+    var liveBtn = root.querySelector('#contas-live-inf-btn');
+    if (liveBtn) {
+      liveBtn.textContent = (showLiveInference ? 'Ocultar estimativas ao vivo' : 'Mostrar estimativas ao vivo') + (liveCount ? ' (' + liveCount + ')' : '');
+    }
+
+    var cals = showLiveInference ? rawCals : rawCals.filter(function (c) { return !c.is_live_inference; });
     var tbody = root.querySelector('#contas-cal-tbody');
     if (tbody) {
-      var rawCals = Array.isArray(state.calibration_history) ? state.calibration_history : Array.isArray(state.calibrations) ? state.calibrations : [];
-      var cals = showLiveInference ? rawCals : rawCals.filter(function (c) { return !c.is_live_inference; });
       if (!cals.length) {
-        tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="text-align:center;padding:16px">Nenhuma conferência registrada ainda.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="text-align:center;padding:16px">Nenhuma conferência registrada ainda.</td></tr>';
       } else {
         tbody.innerHTML = cals.slice(0, 30).map(function (c) {
           var cid = c.id != null ? core.esc(String(c.id)) : '';
-          var dt = core.fmtSpDateTime(c.ts || c.created_at || '');
+          var dt = core.fmtSpDateTime(c.ts || '');
           var accName = c.account_label || core.accountLabel(state, c.account_id || '');
           var poolLbl = c.pool === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
           var winLbl = (c.window_type === 'weekly' || c.window_type === '7d') ? 'Semanal' : '5h';
-          var pctVal = c.remaining_pct != null ? Math.round(Number(c.remaining_pct)) + '%' : (c.pct_remaining != null ? Math.round(Number(c.pct_remaining)) + '%' : '—');
-          var origin = c.origin_label || (c.is_live_inference ? 'Estimativa ao vivo' : 'Manual');
+          var originPill = c.is_live_inference
+            ? '<span class="p-pill p-pill-neutral">Estimativa viva</span>'
+            : '<span class="p-pill p-pill-brand">' + core.esc(c.origin_label || 'Manual') + '</span>';
+          var prev = c.prev_remaining_pct != null ? Math.round(Number(c.prev_remaining_pct)) + '% → ' : '';
+          var now = c.remaining_pct != null ? Math.round(Number(c.remaining_pct)) + '%' : '—';
+          var delta = c.delta_pct != null ? ' (' + (Number(c.delta_pct) > 0 ? '+' : '') + Number(c.delta_pct).toFixed(1) + '%)' : '';
+          var errCell = c.is_live_inference
+            ? '<span class="p-subtle">Em andamento</span>'
+            : (c.inferred_error_pct != null
+                ? '<span class="p-pill ' + (Math.abs(Number(c.inferred_error_pct)) <= 4 ? 'p-pill-ok' : 'p-pill-warn') + '">' + (Math.abs(Number(c.inferred_error_pct)) <= 4 ? 'Precisa' : 'Ajustada') + '</span>'
+                : '<span class="p-subtle">Referência</span>');
           return (
-            '<tr>' +
-            '<td class="tabular">' + core.esc(dt) + '</td>' +
+            '<tr' + (c.is_live_inference ? ' style="opacity:0.8"' : '') + '>' +
+            '<td class="p-muted">' + core.esc(dt) + '</td>' +
             '<td>' + core.esc(accName) + '</td>' +
             '<td>' + core.esc(poolLbl + ' · ' + winLbl) + '</td>' +
-            '<td class="tabular"><strong>' + core.esc(pctVal) + '</strong></td>' +
-            '<td><span class="p-badge ' + (c.is_live_inference ? 'p-badge-pred' : 'p-badge-neutral') + '">' + core.esc(origin) + '</span></td>' +
-            '<td>' + (cid ? '<button type="button" class="p-btn p-btn-ghost p-btn-xs" data-del-cal="' + cid + '">Remover</button>' : '—') + '</td>' +
+            '<td>' + originPill + '</td>' +
+            '<td><strong>' + core.esc(prev + now) + '</strong><span class="p-subtle">' + core.esc(delta) + '</span></td>' +
+            '<td>' + errCell + '</td>' +
+            '<td>' + (cid ? '<button type="button" class="p-btn p-btn-xs" data-del-cal="' + cid + '">Remover</button>' : '—') + '</td>' +
             '</tr>'
           );
         }).join('');
@@ -2536,92 +2853,153 @@
 
   function template() {
     return (
-      '<section class="p-stack" id="ajustes-root">' +
-      '  <div class="p-card">' +
-      '    <div class="p-card-title p-mb-8">Preferências gerais</div>' +
-      '    <div class="p-grid-2">' +
-      '      <label class="p-field"><span>Tema</span><select class="p-select" id="set-themeMode"><option value="auto">Sistema</option><option value="light">Claro</option><option value="dark">Escuro</option></select></label>' +
-      '      <label class="p-field"><span>Prioridade de uso</span><select class="p-select" id="set-lambdaProfile"><option value="balanced">Equilibrado</option><option value="frugal">Economizar cota</option><option value="quality">Máxima qualidade</option></select></label>' +
-      '      <label class="p-field"><span>Rodapé inline no chat</span><select class="p-select" id="set-inlineFooterMode"><option value="always">Sempre</option><option value="compact">Compacto</option><option value="off">Desativado</option></select></label>' +
-      '      <label class="p-field"><span>Alertas proativos</span><select class="p-select" id="set-proactiveNotificationMode"><option value="always">Sempre</option><option value="smart">Inteligentes</option><option value="quiet">Silencioso</option></select></label>' +
-      '      <label class="p-chip p-clickable"><input type="checkbox" id="set-autoLaunchPopup"> Abrir HUD Popup automaticamente</label>' +
-      '      <div class="p-row" style="gap:8px"><label class="p-chip p-clickable"><input type="checkbox" id="set-globalHotkeyEnabled"> Atalho global</label><input class="p-input" id="set-globalHotkey" style="width:140px" placeholder="Ctrl+Alt+P"></div>' +
-      '    </div>' +
-      '    <div class="p-mt-12"><button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-save-btn">Salvar preferências</button></div>' +
+      '<div class="p-view" id="ajustes-root">' +
+      '  <div class="p-grid-2">' +
+      '    <section class="p-panel p-stack-lg">' +
+      '      <h2 class="p-panel-title">Preferências gerais</h2>' +
+      '      <div class="p-stack">' +
+      '        <div class="p-setting-row">' +
+      '          <div><div style="font-size:12.5px;font-weight:600">Aparência</div><div class="p-subtle" style="font-size:12px">Sincroniza com o Antigravity ou fixa Claro/Escuro</div></div>' +
+      '          <select class="p-select" id="set-themeMode"><option value="auto">Seguir sistema</option><option value="light">Claro</option><option value="dark">Escuro</option></select>' +
+      '        </div>' +
+      '        <div class="p-setting-row">' +
+      '          <div><div style="font-size:12.5px;font-weight:600">Prioridade das recomendações</div><div class="p-subtle" style="font-size:12px">Equilíbrio entre economizar cota e qualidade</div></div>' +
+      '          <select class="p-select" id="set-lambdaProfile"><option value="frugal">Economizar cota</option><option value="balanced">Equilibrado</option><option value="quality">Máxima qualidade</option></select>' +
+      '        </div>' +
+      '        <div class="p-setting-row">' +
+      '          <div><div style="font-size:12.5px;font-weight:600">Abrir Popup HUD automaticamente</div><div class="p-subtle" style="font-size:12px">Inicia a janela flutuante junto com o Antigravity</div></div>' +
+      '          <label class="p-switch"><input type="checkbox" id="set-autoLaunchPopup"><span class="p-switch-track"></span></label>' +
+      '        </div>' +
+      '        <div class="p-setting-row">' +
+      '          <div><div style="font-size:12.5px;font-weight:600">Atalho global do Popup</div><div class="p-subtle" style="font-size:12px">Mostra ou oculta a janela em qualquer tela</div></div>' +
+      '          <div class="p-row" style="gap:8px"><label class="p-switch"><input type="checkbox" id="set-globalHotkeyEnabled"><span class="p-switch-track"></span></label><input class="p-input tabular" id="set-globalHotkey" style="width:118px;text-align:center" placeholder="Ctrl+Alt+P"></div>' +
+      '        </div>' +
+      '        <div class="p-setting-row">' +
+      '          <div><div style="font-size:12.5px;font-weight:600">Resumo discreto no chat</div><div class="p-subtle" style="font-size:12px">Exibe aviso compacto quando houver desalinhamento</div></div>' +
+      '          <select class="p-select" id="set-inlineFooterMode"><option value="off">Desligado</option><option value="compact">Só em alertas</option><option value="always">Sempre</option></select>' +
+      '        </div>' +
+      '        <div class="p-setting-row">' +
+      '          <div><div style="font-size:12.5px;font-weight:600">Alertas proativos</div><div class="p-subtle" style="font-size:12px">Frequência de avisos de otimização</div></div>' +
+      '          <select class="p-select" id="set-proactiveNotificationMode"><option value="always">Sempre</option><option value="smart">Inteligentes</option><option value="quiet">Silencioso</option></select>' +
+      '        </div>' +
+      '      </div>' +
+      '      <div style="display:flex;justify-content:flex-end">' +
+      '        <button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-save-btn">Salvar preferências</button>' +
+      '      </div>' +
+      '    </section>' +
+      '    <section class="p-panel p-stack-lg">' +
+      '      <div class="p-panel-head">' +
+      '        <div><h2 class="p-panel-title">Catálogo de modelos e preços</h2><p class="p-section-sub">Usado para calcular economia e comparar modelos.</p></div>' +
+      '        <span class="p-pill p-pill-ok" id="matrix-ttl-badge">Atualizado</span>' +
+      '      </div>' +
+      '      <div id="tiers-list" class="p-stack-sm"></div>' +
+      '      <div class="p-row-actions">' +
+      '        <button type="button" class="p-btn p-btn-sm" id="set-sync-prices">Sincronizar preços</button>' +
+      '        <button type="button" class="p-btn p-btn-soft p-btn-sm" id="set-search-models">Pesquisar modelos novos</button>' +
+      '      </div>' +
+      '    </section>' +
       '  </div>' +
-      '  <div class="p-card">' +
-      '    <div class="p-row-between p-mb-8">' +
-      '      <div><div class="p-card-title">Catálogo de modelos e preços</div><div class="p-card-sub">Atualize preços e modelos disponíveis</div></div>' +
-      '      <div class="p-row" style="gap:8px">' +
-      '        <span class="p-badge" id="matrix-ttl-badge">Atualizado</span>' +
-      '        <button type="button" class="p-btn p-btn-secondary p-btn-sm" id="set-sync-prices">Sincronizar preços</button>' +
-      '        <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="set-search-models">Pesquisar modelos novos</button>' +
+      '  <section class="p-panel p-stack-lg">' +
+      '    <div class="p-panel-head">' +
+      '      <div><h2 class="p-panel-title">Alertas e notificações</h2><p class="p-section-sub">Sincronizado entre Dashboard, Side Panel e Popup HUD.</p></div>' +
+      '      <div class="p-row-actions">' +
+      '        <button type="button" class="p-btn p-btn-sm" id="set-test-sound">Testar alerta</button>' +
+      '        <button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-save-alerts-btn">Salvar alertas</button>' +
       '      </div>' +
       '    </div>' +
-      '    <div id="tiers-list" class="p-stack"></div>' +
-      '  </div>' +
-      '  <div class="p-card">' +
-      '    <div class="p-card-title p-mb-8">Notificações (Agora vs. Antecipados)</div>' +
       '    <div class="p-grid-2">' +
-      '      <label class="p-field"><span>Som de alerta</span><select class="p-select" id="set-soundPreset"><option value="soft">Suave</option><option value="chime">Sino</option><option value="double">Duplo</option><option value="urgent">Urgente</option><option value="none">Mudo</option></select></label>' +
-      '      <label class="p-field"><span>Volume</span><input type="range" id="set-soundVolume" class="p-range" min="0" max="100" value="55"></label>' +
+      '      <div class="p-sub p-stack-sm">' +
+      '        <div style="font-size:12px;font-weight:600">Alertas de agora (reativos)</div>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Cota 5h ou semanal baixa</span><input type="checkbox" id="set-notif-quota" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Chat na zona de compactação (≥ 75%)</span><input type="checkbox" id="set-notif-ctx" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Modelo acima do necessário para a tarefa</span><input type="checkbox" id="set-notif-overkill" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Atividade detectada após cota 0%</span><input type="checkbox" id="set-notif-anomaly" checked></label>' +
+      '      </div>' +
+      '      <div class="p-sub p-stack-sm" style="border-color:var(--pred-border)">' +
+      '        <div class="p-row-between"><span style="font-size:12px;font-weight:600;color:var(--pred)">Alertas antecipados (previsões)</span><span class="p-pill p-pill-pred">Inteligente</span></div>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Cota pode acabar antes do reset</span><input type="checkbox" id="set-pred-runway" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Cota sobrando perto de expirar</span><input type="checkbox" id="set-pred-surplus" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Aviso antecipado de /compact</span><input type="checkbox" id="set-pred-compact" checked></label>' +
+      '        <div class="p-setting-row" style="font-size:12px;padding-top:4px">' +
+      '          <span class="p-muted">Som de alerta</span>' +
+      '          <div class="p-row" style="gap:6px"><select class="p-select" id="set-soundPreset"><option value="soft">Suave</option><option value="chime">Sino</option><option value="double">Duplo</option><option value="none">Silencioso</option></select><input type="range" id="set-soundVolume" class="p-range" style="width:76px" min="0" max="100" value="55"></div>' +
+      '        </div>' +
+      '      </div>' +
       '    </div>' +
-      '    <div class="p-mt-8"><button type="button" class="p-btn p-btn-ghost p-btn-xs" id="set-test-sound">Testar som</button></div>' +
-      '  </div>' +
-      '  <div class="p-card">' +
-      '    <div class="p-card-title p-mb-8">Resumo por tipo de tarefa</div>' +
-      '    <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Tipo de tarefa</th><th>Modelo sugerido</th><th>Amostras</th></tr></thead><tbody id="archetype-body"></tbody></table></div>' +
-      '  </div>' +
-      '  <div class="p-card p-card-muted" id="ajustes-advanced-slot" style="border-style:dashed;opacity:0.88">' +
+      '  </section>' +
+      '  <section class="p-panel p-stack">' +
+      '    <div class="p-panel-head">' +
+      '      <div><h3 class="p-panel-title-sm">Análise profunda com IA (opcional)</h3><p class="p-section-sub">Refina o simulador usando um modelo local (Ollama) ou API própria. Nenhum texto bruto é salvo no banco.</p></div>' +
+      '      <label class="p-switch"><input type="checkbox" id="set-refiner-enabled"><span class="p-switch-track"></span></label>' +
+      '    </div>' +
+      '    <div class="p-grid-3">' +
+      '      <select class="p-select" id="set-refiner-provider" aria-label="Provedor"><option value="ollama">Ollama (Local)</option><option value="gemini">Gemini API</option><option value="openai">OpenAI-compatible</option></select>' +
+      '      <input class="p-input" id="set-refiner-endpoint" placeholder="127.0.0.1:11434" aria-label="Endereço" />' +
+      '      <div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" style="flex:1" placeholder="qwen2.5:3b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div>' +
+      '    </div>' +
+      '  </section>' +
+      '  <section class="p-panel p-stack" id="ajustes-advanced-slot" style="border-style:dashed;border-color:var(--border-strong)">' +
       '    <div class="p-row-between">' +
-      '      <div>' +
-      '        <div class="p-row" style="gap:8px"><span class="p-card-title">Modo Avançado (Laboratório — Em breve)</span><span class="p-badge">Reservado</span></div>' +
-      '        <div class="p-card-sub">Espaço reservado para ajuste fino de parâmetros, pesos de recomendação e calibragem de modelos.</div>' +
-      '      </div>' +
-      '      <label class="p-chip" style="opacity:0.6;cursor:not-allowed"><input type="checkbox" disabled> Ativar</label>' +
+      '      <div class="p-row" style="gap:10px"><h2 class="p-panel-title">Modo Avançado (Laboratório)</h2><span class="p-pill p-pill-neutral">Espaço reservado · Em breve</span></div>' +
+      '      <label class="p-switch" title="Disponível em uma fase futura"><input type="checkbox" disabled><span class="p-switch-track"></span></label>' +
       '    </div>' +
-      '  </div>' +
-      '</section>'
+      '    <p class="p-muted" style="margin:0;font-size:12px">Estrutura já prevista na interface para quem quiser controle total no futuro — sem poluir a experiência diária hoje:</p>' +
+      '    <div class="p-grid-3" style="opacity:0.74;font-size:12px">' +
+      '      <div class="p-sub"><strong>Parâmetros de calibração</strong><div class="p-subtle" style="margin-top:3px">Pesos de economia, suavização de ritmo e sensibilidade de previsão</div></div>' +
+      '      <div class="p-sub"><strong>Métricas detalhadas de auditoria</strong><div class="p-subtle" style="margin-top:3px">Margem de erro detalhada, intervalos de confiança e auditoria por etapa</div></div>' +
+      '      <div class="p-sub"><strong>Regras customizadas</strong><div class="p-subtle" style="margin-top:3px">Overrides manuais por modelo, projeto, teto de contexto e pools</div></div>' +
+      '    </div>' +
+      '  </section>' +
+      '</div>'
     );
+  }
+
+  function _collectSettingsPayload(root, ctx) {
+    var curNotif = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
+    var curPred = (ctx.state && ctx.state.settings && ctx.state.settings.predictor) || {};
+    var volPct = Number((root.querySelector('#set-soundVolume') || {}).value || 55);
+    return {
+      themeMode: (root.querySelector('#set-themeMode') || {}).value || 'auto',
+      lambdaProfile: (root.querySelector('#set-lambdaProfile') || {}).value || 'balanced',
+      inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'always',
+      proactiveNotificationMode: (root.querySelector('#set-proactiveNotificationMode') || {}).value || 'always',
+      autoLaunchPopup: Boolean((root.querySelector('#set-autoLaunchPopup') || {}).checked),
+      globalHotkeyEnabled: Boolean((root.querySelector('#set-globalHotkeyEnabled') || {}).checked),
+      globalHotkey: (root.querySelector('#set-globalHotkey') || {}).value || 'Ctrl+Alt+P',
+      notifications: Object.assign({}, curNotif, {
+        soundPreset: (root.querySelector('#set-soundPreset') || {}).value || 'soft',
+        soundVolume: Math.max(0, Math.min(1, volPct / 100))
+      }),
+      predictor: Object.assign({}, curPred, {
+        llmRefinerEnabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked),
+        llmProvider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
+        llmEndpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
+        llmModel: (root.querySelector('#set-refiner-model') || {}).value || ''
+      })
+    };
   }
 
   function bind(ctx) {
     var root = ctx.root;
-    var saveBtn = root.querySelector('#set-save-btn');
-    if (saveBtn) {
-      saveBtn.addEventListener('click', function () {
-        var curNotif = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
-        var volPct = Number((root.querySelector('#set-soundVolume') || {}).value || 55);
-        var payload = {
-          themeMode: (root.querySelector('#set-themeMode') || {}).value || 'auto',
-          lambdaProfile: (root.querySelector('#set-lambdaProfile') || {}).value || 'balanced',
-          inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'always',
-          proactiveNotificationMode: (root.querySelector('#set-proactiveNotificationMode') || {}).value || 'always',
-          autoLaunchPopup: Boolean((root.querySelector('#set-autoLaunchPopup') || {}).checked),
-          globalHotkeyEnabled: Boolean((root.querySelector('#set-globalHotkeyEnabled') || {}).checked),
-          globalHotkey: (root.querySelector('#set-globalHotkey') || {}).value || 'Ctrl+Alt+P',
-          notifications: Object.assign({}, curNotif, {
-            soundPreset: (root.querySelector('#set-soundPreset') || {}).value || 'soft',
-            soundVolume: Math.max(0, Math.min(1, volPct / 100))
-          })
-        };
-        if (ctx.applyTheme) ctx.applyTheme(payload.themeMode);
-        if (!ctx.transport || !ctx.transport.updateSettings) return;
-        ctx.transport.updateSettings(payload).then(function () {
-          if (ctx.showToast) ctx.showToast('Preferências salvas', 'ok');
-          ctx.refresh();
-        }).catch(function () {
-          if (ctx.showToast) ctx.showToast('Erro ao salvar preferências', 'danger');
-        });
+    var saveHandler = function (title) {
+      var payload = _collectSettingsPayload(root, ctx);
+      if (ctx.applyTheme) ctx.applyTheme(payload.themeMode);
+      if (!ctx.transport || !ctx.transport.updateSettings) return;
+      ctx.transport.updateSettings(payload).then(function () {
+        if (ctx.showToast) ctx.showToast({ title: title, body: 'Aplicadas no Dashboard, Side Panel e Popup.', tone: 'ok' });
+        ctx.refresh();
+      }).catch(function () {
+        if (ctx.showToast) ctx.showToast('Erro ao salvar preferências', 'danger');
       });
-    }
+    };
+
+    var saveBtn = root.querySelector('#set-save-btn');
+    if (saveBtn) saveBtn.addEventListener('click', function () { saveHandler('Preferências salvas'); });
+    var saveAlertsBtn = root.querySelector('#set-save-alerts-btn');
+    if (saveAlertsBtn) saveAlertsBtn.addEventListener('click', function () { saveHandler('Alertas salvos'); });
 
     var syncBtn = root.querySelector('#set-sync-prices');
-    if (syncBtn) {
-      syncBtn.addEventListener('click', function () {
-        if (ctx.openPriceSyncModal) ctx.openPriceSyncModal();
-      });
-    }
+    if (syncBtn) syncBtn.addEventListener('click', function () { if (ctx.openPriceSyncModal) ctx.openPriceSyncModal(); });
 
     var searchBtn = root.querySelector('#set-search-models');
     if (searchBtn) {
@@ -2631,9 +3009,9 @@
           var promptText = res && res.prompt ? res.prompt : '';
           if (promptText && navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(promptText).catch(function () {});
-            if (ctx.showToast) ctx.showToast({ title: 'Prompt de atualização copiado', body: 'Cole no chat para pesquisar e atualizar o catálogo de modelos.', tone: 'ok' });
+            if (ctx.showToast) ctx.showToast({ title: 'Prompt copiado', body: 'Cole no chat para revisar novos modelos disponíveis.', tone: 'ok' });
           } else if (ctx.showToast) {
-            ctx.showToast({ title: 'Verificação de catálogo pronta', body: (res && res.message) || 'Use o comando de atualização no chat.', tone: 'info' });
+            ctx.showToast({ title: 'Verificação pronta', body: (res && res.message) || 'Use o comando de atualização no chat.', tone: 'ok' });
           }
         }).catch(function () {
           if (ctx.showToast) ctx.showToast('Não foi possível iniciar a pesquisa de modelos', 'warn');
@@ -2647,7 +3025,23 @@
         var preset = (root.querySelector('#set-soundPreset') || {}).value || 'soft';
         var vol = Number((root.querySelector('#set-soundVolume') || {}).value || 55) / 100;
         core.playNotificationSound(preset, vol);
-        if (ctx.showToast) ctx.showToast('Teste de notificação sonora', 'info');
+        if (ctx.showToast) ctx.showToast({ title: 'Alerta de teste', body: 'Este é o estilo visual dos cards flutuantes.', tone: 'pred' });
+      });
+    }
+
+    var testRefiner = root.querySelector('#set-test-refiner');
+    if (testRefiner) {
+      testRefiner.addEventListener('click', function () {
+        if (!ctx.transport || !ctx.transport.testLlmRefiner) return;
+        ctx.transport.testLlmRefiner({
+          provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
+          endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
+          model: (root.querySelector('#set-refiner-model') || {}).value || ''
+        }).then(function (res) {
+          if (ctx.showToast) ctx.showToast({ title: res && res.ok ? 'Conexão OK' : 'Sem resposta', body: (res && (res.message || res.error)) || 'Teste concluído.', tone: res && res.ok ? 'ok' : 'warn' });
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast('Falha ao testar conexão de IA', 'danger');
+        });
       });
     }
   }
@@ -2657,62 +3051,47 @@
     var state = globalState || ctx.state || {};
     var s = state.settings || {};
     var nCfg = s.notifications || {};
+    var pCfg = s.predictor || {};
 
-    var setVal = function (id, val) {
-      var el = root.querySelector('#' + id);
-      if (el && val !== undefined && val !== null) el.value = String(val);
-    };
-    var setChk = function (id, val) {
-      var el = root.querySelector('#' + id);
-      if (el) el.checked = Boolean(val);
-    };
+    var setVal = function (id, val) { var el = root.querySelector('#' + id); if (el && val !== undefined && val !== null) el.value = String(val); };
+    var setChk = function (id, val) { var el = root.querySelector('#' + id); if (el) el.checked = Boolean(val); };
 
-    var themeVal = s.themeMode || s.theme_mode || 'auto';
+    var themeVal = s.themeMode || 'auto';
     setVal('set-themeMode', themeVal === 'system' ? 'auto' : themeVal);
-    setVal('set-lambdaProfile', s.lambdaProfile || s.lambda_profile || 'balanced');
-    setVal('set-inlineFooterMode', s.inlineFooterMode || s.inline_footer_mode || 'always');
-    setVal('set-proactiveNotificationMode', s.proactiveNotificationMode || s.proactive_notification_mode || 'always');
-    setChk('set-autoLaunchPopup', s.autoLaunchPopup ?? s.auto_launch_popup);
-    setChk('set-globalHotkeyEnabled', s.globalHotkeyEnabled ?? s.global_hotkey_enabled);
-    setVal('set-globalHotkey', s.globalHotkey || s.global_hotkey || 'Ctrl+Alt+P');
-    setVal('set-soundPreset', nCfg.soundPreset || s.sound_preset || 'soft');
+    setVal('set-lambdaProfile', s.lambdaProfile || 'balanced');
+    setVal('set-inlineFooterMode', s.inlineFooterMode || 'always');
+    setVal('set-proactiveNotificationMode', s.proactiveNotificationMode || 'always');
+    setChk('set-autoLaunchPopup', s.autoLaunchPopup);
+    setChk('set-globalHotkeyEnabled', s.globalHotkeyEnabled);
+    setVal('set-globalHotkey', s.globalHotkey || 'Ctrl+Alt+P');
+    setVal('set-soundPreset', nCfg.soundPreset || 'soft');
     var volRaw = nCfg.soundVolume != null ? (Number(nCfg.soundVolume) <= 1 ? Math.round(Number(nCfg.soundVolume) * 100) : Math.round(Number(nCfg.soundVolume))) : 55;
     setVal('set-soundVolume', volRaw);
+    setChk('set-refiner-enabled', pCfg.llmRefinerEnabled);
+    setVal('set-refiner-provider', pCfg.llmProvider || 'ollama');
+    setVal('set-refiner-endpoint', pCfg.llmEndpoint || '');
+    setVal('set-refiner-model', pCfg.llmModel || '');
 
     var ttlBadge = root.querySelector('#matrix-ttl-badge');
     if (ttlBadge && state.model_matrix_health) {
       var mh = state.model_matrix_health;
       ttlBadge.textContent = mh.stale ? 'Precisa atualizar' : 'Atualizado';
-      ttlBadge.className = 'p-badge ' + (mh.stale ? 'p-badge-warn' : 'p-badge-ok');
+      ttlBadge.className = 'p-pill ' + (mh.stale ? 'p-pill-warn' : 'p-pill-ok');
     }
 
     var tiersList = root.querySelector('#tiers-list');
     if (tiersList) {
       var tiersRaw = state.tiers || {};
-      var tierEntries = Array.isArray(tiersRaw)
-        ? tiersRaw.map(function (t) { return { key: t.tier || t.name || '', role: t.role || '', primary: t.primary || t.model || t.primary_model || '' }; })
-        : Object.keys(tiersRaw).map(function (k) {
-            var obj = tiersRaw[k] || {};
-            return { key: k, role: obj.role || '', primary: obj.primary || obj.model || '' };
-          });
+      var tierEntries = Object.keys(tiersRaw).map(function (k) {
+        var obj = tiersRaw[k] || {};
+        var models = [obj.primary].concat(Array.isArray(obj.escalation) ? obj.escalation.slice(0, 1) : []).filter(Boolean).map(core.modelLabel).join(' · ');
+        return { key: k, models: models || '—' };
+      });
       tiersList.innerHTML = tierEntries.length
         ? tierEntries.map(function (t) {
-          return '<div class="p-row-between" style="padding:6px 0;border-bottom:1px solid var(--border)"><div><strong>' + core.esc(copy.humanizeTier(t.key)) + '</strong>' + (t.role ? ' <span class="p-subtle">· ' + core.esc(t.role) + '</span>' : '') + '</div><span class="p-muted">' + core.esc(core.modelLabel(t.primary)) + '</span></div>';
+          return '<div class="p-sub p-row-between" style="padding:10px 13px;font-size:12px"><div><strong>' + core.esc(copy.humanizeTier(t.key)) + '</strong> <span class="p-subtle">· ' + core.esc(t.key) + '</span></div><span class="p-muted">' + core.esc(t.models) + '</span></div>';
         }).join('')
         : '<div class="p-muted" style="font-size:12px">Catálogo padrão ativo.</div>';
-    }
-
-    var archBody = root.querySelector('#archetype-body');
-    if (archBody) {
-      var archs = Array.isArray(state.archetype_guide) ? state.archetype_guide : Array.isArray(state.archetypes) ? state.archetypes : [];
-      archBody.innerHTML = archs.length
-        ? archs.map(function (a) {
-          var key = a.task_archetype || a.archetype || a.name || '';
-          var mod = a.recommended_model_id || a.recommended_model || '';
-          var cnt = a.arm_samples ?? a.samples ?? 0;
-          return '<tr><td>' + core.esc(copy.humanizeArchetype(key)) + '</td><td>' + core.esc(core.modelLabel(mod)) + '</td><td class="tabular">' + core.esc(String(cnt)) + '</td></tr>';
-        }).join('')
-        : '<tr><td colspan="3" class="p-muted" style="text-align:center;padding:12px">Sem dados por tipo de tarefa ainda.</td></tr>';
     }
   }
 
@@ -2720,31 +3099,61 @@
 })();
 
   /* ===== overlays.js ===== */
-/* Overlays: Alerts Drawer, Quick Calibration Modal, Price Sync Preview, How It Works & Toast Stack */
+/* Overlays: Mockup-aligned Alerts Drawer, Quick Calibration Modal, Price Sync Preview, How It Works & Toast Stack */
 (function () {
   'use strict';
   const ns = (window.__AgyPulseInternal = window.__AgyPulseInternal || {});
 
+  function _parseResetInput(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return null;
+    // Matches "3h30", "3h 34m", "5d 12h", "45m"
+    const durMatch = text.match(/^(?:(\d+)\s*d)?\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m(?:in)?)?$/i);
+    if (durMatch && (durMatch[1] || durMatch[2] || durMatch[3])) {
+      const days = Number(durMatch[1] || 0);
+      const hrs = Number(durMatch[2] || 0);
+      const mins = Number(durMatch[3] || 0);
+      const sec = days * 86400 + hrs * 3600 + mins * 60;
+      if (sec > 0) return { reset_in_sec: sec };
+    }
+    // Matches clock "16:51"
+    const clockMatch = text.match(/^(\d{1,2}):(\d{2})$/);
+    if (clockMatch) {
+      const h = Number(clockMatch[1]);
+      const m = Number(clockMatch[2]);
+      if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+        const now = new Date();
+        const target = new Date(now.getTime());
+        target.setHours(h, m, 0, 0);
+        if (target.getTime() <= now.getTime()) {
+          target.setDate(target.getDate() + 1);
+        }
+        return { reset_time: target.toISOString() };
+      }
+    }
+    return null;
+  }
+
   function template() {
     return `
       <!-- Alerts Drawer -->
-      <div id="alerts-drawer-backdrop" class="p-backdrop" hidden>
+      <div id="alerts-drawer-backdrop" class="p-backdrop p-backdrop-drawer" hidden>
         <aside class="p-drawer" role="dialog" aria-modal="true" aria-label="Central de alertas">
-          <div class="p-modal-head">
+          <div class="p-modal-head" style="margin-bottom:0">
             <div>
-              <h3 class="p-panel-title">Alertas</h3>
-              <p class="p-subtle">Avisos do momento e alertas antecipados</p>
+              <h3 class="p-panel-title-sm">Alertas</h3>
+              <p class="p-section-sub">Avisos do momento e alertas antecipados</p>
             </div>
-            <button type="button" class="p-btn p-btn-ghost p-btn-sm" data-close-overlay="alerts-drawer-backdrop" aria-label="Fechar alertas">✕</button>
+            <button type="button" class="p-btn p-btn-xs" data-close-overlay="alerts-drawer-backdrop" aria-label="Fechar alertas">Fechar</button>
           </div>
 
           <div class="p-row-between">
             <div class="p-seg" role="tablist">
-              <button type="button" class="p-seg-btn is-active" data-notif-tab="active">Ativos</button>
+              <button type="button" class="p-seg-btn active is-active" data-notif-tab="active">Ativos</button>
               <button type="button" class="p-seg-btn" data-notif-tab="history">Histórico</button>
             </div>
             <div class="p-seg" role="tablist">
-              <button type="button" class="p-seg-btn is-active" data-notif-kind="all">Todos</button>
+              <button type="button" class="p-seg-btn active is-active" data-notif-kind="all">Todos</button>
               <button type="button" class="p-seg-btn" data-notif-kind="reactive">Agora</button>
               <button type="button" class="p-seg-btn" data-notif-kind="predictive">Antecipados</button>
             </div>
@@ -2752,9 +3161,9 @@
 
           <div id="alerts-drawer-list" class="p-notif-list"></div>
 
-          <div class="p-modal-foot">
-            <button type="button" id="alerts-mark-all-btn" class="p-btn p-btn-ghost p-btn-sm">Marcar tudo como lido</button>
-            <button type="button" id="alerts-clear-hist-btn" class="p-btn p-btn-ghost p-btn-sm" hidden>Limpar histórico</button>
+          <div class="p-modal-foot" style="margin-top:0">
+            <button type="button" id="alerts-mark-all-btn" class="p-btn p-btn-sm">Marcar tudo como lido</button>
+            <button type="button" id="alerts-clear-hist-btn" class="p-btn p-btn-sm" hidden>Limpar histórico</button>
           </div>
         </aside>
       </div>
@@ -2764,37 +3173,49 @@
         <div class="p-modal" role="dialog" aria-modal="true" aria-label="Calibrar cota e renovação">
           <div class="p-modal-head">
             <div>
-              <h3 class="p-panel-title">Calibrar saldo e renovação</h3>
-              <p id="quick-cal-sub" class="p-subtle">Informe o que aparece na sua conta agora</p>
+              <h3 class="p-panel-title-sm">Calibrar saldo e renovação</h3>
+              <p id="quick-cal-sub" class="p-section-sub">Informe o que aparece no painel do Antigravity agora.</p>
             </div>
-            <button type="button" class="p-btn p-btn-ghost p-btn-sm" data-close-overlay="quick-cal-backdrop" aria-label="Fechar">✕</button>
+            <button type="button" class="p-btn p-btn-xs" data-close-overlay="quick-cal-backdrop" aria-label="Fechar">✕</button>
           </div>
 
           <div class="p-stack">
-            <input type="hidden" id="qcal-account-id" />
-            <input type="hidden" id="qcal-pool" />
-            <input type="hidden" id="qcal-window" />
-
             <div class="p-form-grid">
-              <div class="p-field">
-                <label for="qcal-pct" class="p-label">Cota restante (%)</label>
+              <label class="p-field">
+                <span>Conta</span>
+                <select id="qcal-account-id" class="p-select"></select>
+              </label>
+              <label class="p-field">
+                <span>Pool</span>
+                <select id="qcal-pool" class="p-select">
+                  <option value="gemini">Gemini</option>
+                  <option value="claude_gpt">Claude / GPT</option>
+                </select>
+              </label>
+              <label class="p-field">
+                <span>Ciclo</span>
+                <select id="qcal-window" class="p-select">
+                  <option value="5h">Ciclo de 5h</option>
+                  <option value="weekly">Semanal</option>
+                </select>
+              </label>
+              <label class="p-field">
+                <span>Cota restante (%)</span>
                 <input id="qcal-pct" type="number" min="0" max="100" step="1" class="p-input tabular" placeholder="Ex.: 80" />
-              </div>
-              <div class="p-field">
-                <label for="qcal-reset-hours" class="p-label">Renova em (horas)</label>
-                <input id="qcal-reset-hours" type="number" min="0" max="168" step="1" class="p-input tabular" placeholder="Ex.: 3" />
-              </div>
-              <div class="p-field">
-                <label for="qcal-reset-mins" class="p-label">Minutos</label>
-                <input id="qcal-reset-mins" type="number" min="0" max="59" step="1" class="p-input tabular" placeholder="Ex.: 45" />
-              </div>
+              </label>
             </div>
-            <p class="p-subtle">Dica: se a conta está em 100%, a contagem de renovação só começa no primeiro uso.</p>
+
+            <label class="p-field">
+              <span>Quando reseta (opcional)</span>
+              <input id="qcal-reset-text" type="text" class="p-input" placeholder="Ex.: 3h30, 5d 12h ou 16:51…" />
+              <span class="p-subtle" style="font-size:12px">Se deixar vazio, mantém o relógio atual. Em 100%, a contagem começa sozinha no 1º uso.</span>
+            </label>
           </div>
 
           <div class="p-modal-foot">
-            <button type="button" id="qcal-reset-only-btn" class="p-btn p-btn-secondary">Só atualizar reset</button>
-            <button type="button" id="qcal-save-btn" class="p-btn p-btn-primary">Salvar ajuste</button>
+            <button type="button" class="p-btn p-btn-sm" data-close-overlay="quick-cal-backdrop">Cancelar</button>
+            <button type="button" id="qcal-reset-only-btn" class="p-btn p-btn-soft p-btn-sm">Só atualizar reset</button>
+            <button type="button" id="qcal-save-btn" class="p-btn p-btn-primary p-btn-sm">Salvar ajuste</button>
           </div>
         </div>
       </div>
@@ -2804,45 +3225,46 @@
         <div class="p-modal" role="dialog" aria-modal="true" aria-label="Prévia de atualização de preços">
           <div class="p-modal-head">
             <div>
-              <h3 class="p-panel-title">Atualizar tabela de preços</h3>
-              <p class="p-subtle">Revise as alterações antes de aplicar</p>
+              <h3 class="p-panel-title-sm">Prévia de atualização de preços</h3>
+              <p class="p-section-sub">Revise as alterações encontradas antes de aplicar.</p>
             </div>
-            <button type="button" class="p-btn p-btn-ghost p-btn-sm" data-close-overlay="price-sync-modal" aria-label="Fechar">✕</button>
+            <span id="price-sync-count" class="p-pill p-pill-brand">0 alterações</span>
           </div>
-          <div id="price-sync-body" class="p-stack"></div>
+          <div id="price-sync-body" class="p-stack-sm"></div>
           <div class="p-modal-foot">
-            <button type="button" class="p-btn p-btn-ghost" data-close-overlay="price-sync-modal">Cancelar</button>
-            <button type="button" id="price-sync-apply-btn" class="p-btn p-btn-primary">Aplicar atualização</button>
+            <button type="button" class="p-btn p-btn-sm" data-close-overlay="price-sync-modal">Cancelar</button>
+            <button type="button" id="price-sync-apply-btn" class="p-btn p-btn-primary p-btn-sm">Confirmar e aplicar</button>
           </div>
         </div>
       </div>
 
-      <!-- How It Works Modal -->
+      <!-- How It Works Modal (4 cards matching mockup) -->
       <div id="how-modal" class="p-backdrop" hidden>
-        <div class="p-modal" role="dialog" aria-modal="true" aria-label="Como calculamos">
+        <div class="p-modal p-modal-wide" role="dialog" aria-modal="true" aria-label="Como calculamos">
           <div class="p-modal-head">
             <div>
-              <h3 class="p-panel-title">Como calculamos suas estimativas</h3>
-              <p class="p-subtle">Transparência sem jargão estatístico</p>
+              <h3 class="p-panel-title-sm">Como o Agy Pulse calcula</h3>
+              <p class="p-section-sub">Explicação simples — sem matemática pesada na frente.</p>
             </div>
-            <button type="button" class="p-btn p-btn-ghost p-btn-sm" data-close-overlay="how-modal" aria-label="Fechar">✕</button>
+            <button type="button" class="p-btn p-btn-xs" data-close-overlay="how-modal">Fechar</button>
           </div>
-          <div class="p-stack">
-            <div class="p-card">
-              <strong>1. Cota e renovação por conta</strong>
-              <p class="p-muted">Cada conta acompanha seus próprios ciclos de 5 horas e semanal. Quando uma conta está em 100%, o relógio de 5h só começa a contar no momento da primeira queda de uso.</p>
+          <div class="p-stack-sm" style="font-size:12.5px;line-height:1.5">
+            <div class="p-sub">
+              <strong>1. Cota restante e relógio de reset</strong>
+              <p class="p-muted" style="margin:4px 0 0">Cada tarefa concluída atualiza automaticamente a estimativa com base nas suas conferências manuais. Quando uma conta volta a 100%, o relógio de 5h só dispara na primeira tarefa real.</p>
             </div>
-            <div class="p-card">
-              <strong>2. Previsão de duração</strong>
-              <p class="p-muted">Combinamos o saldo atual com o ritmo recente de consumo e a quantidade de chats abertos em paralelo para estimar se a cota dura até a próxima renovação.</p>
+            <div class="p-sub">
+              <strong>2. Quanto tempo a cota dura (autonomia)</strong>
+              <p class="p-muted" style="margin:4px 0 0">Comparamos o seu ritmo recente com o tempo que falta até o reset, mostrando uma faixa segura do cenário típico até o ritmo mais intenso.</p>
             </div>
-            <div class="p-card">
-              <strong>3. Sugestão de modelo</strong>
-              <p class="p-muted">Aprendemos com suas tarefas anteriores (custo, tempo e se precisou de retrabalho) para indicar o modelo com melhor custo-benefício em cada tipo de pedido.</p>
+            <div class="p-sub">
+              <strong>3. Qual modelo recomendamos</strong>
+              <p class="p-muted" style="margin:4px 0 0">Analisamos quais modelos acertam de primeira em cada tipo de tarefa no seu próprio histórico, equilibrando taxa de sucesso e gasto de cota.</p>
             </div>
-          </div>
-          <div class="p-modal-foot">
-            <button type="button" class="p-btn p-btn-primary" data-close-overlay="how-modal">Entendi</button>
+            <div class="p-sub">
+              <strong>4. Privacidade local</strong>
+              <p class="p-muted" style="margin:4px 0 0">Toda telemetria é processada e salva apenas na sua máquina. Nenhum conteúdo de prompt é enviado para fora, exceto se você ativar a análise profunda por conta própria.</p>
+            </div>
           </div>
         </div>
       </div>
@@ -2862,39 +3284,34 @@
     if (el) el.hidden = true;
   }
 
-  function openAlertsDrawer(ctx) {
-    _open(ctx.root, 'alerts-drawer-backdrop');
-  }
-
-  function openHowModal(ctx) {
-    _open(ctx.root, 'how-modal');
-  }
+  function openAlertsDrawer(ctx) { _open(ctx.root, 'alerts-drawer-backdrop'); }
+  function openHowModal(ctx) { _open(ctx.root, 'how-modal'); }
 
   function openCalModal(ctx, opts) {
     const root = ctx.root;
+    const core = ns.core;
     if (!root) return;
     const o = opts || {};
-    const sub = root.querySelector('#quick-cal-sub');
-    const poolLabel = o.pool === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
-    const winLabel = o.windowType === 'weekly' ? 'Semanal' : 'Ciclo de 5h';
-    if (sub) {
-      sub.textContent = `${o.accountName || 'Conta ativa'} · ${poolLabel} (${winLabel})`;
+    const accSel = root.querySelector('#qcal-account-id');
+    const accounts = (ctx.state && Array.isArray(ctx.state.accounts)) ? ctx.state.accounts : [];
+    const targetAcc = o.accountId || (ctx.state && ctx.state.active_account_id) || (accounts[0] && accounts[0].id) || '';
+    if (accSel) {
+      accSel.innerHTML = accounts.length
+        ? accounts.map((a) => `<option value="${core.esc(a.id)}" ${a.id === targetAcc ? 'selected' : ''}>${core.esc(a.label || a.name || a.id)}</option>`).join('')
+        : `<option value="${core.esc(targetAcc)}">${core.esc(o.accountName || targetAcc || 'Conta ativa')}</option>`;
     }
     const setVal = (id, v) => {
       const el = root.querySelector(`#${id}`);
       if (el) el.value = v;
     };
-    setVal('qcal-account-id', o.accountId || '');
     setVal('qcal-pool', o.pool || 'gemini');
     setVal('qcal-window', o.windowType || '5h');
     setVal('qcal-pct', o.currentPct !== undefined && o.currentPct !== '' ? String(o.currentPct) : '');
     const sec = Number(o.resetSec);
     if (Number.isFinite(sec) && sec > 0) {
-      setVal('qcal-reset-hours', String(Math.floor(sec / 3600)));
-      setVal('qcal-reset-mins', String(Math.floor((sec % 3600) / 60)));
+      setVal('qcal-reset-text', core.fmtResetDuration(sec));
     } else {
-      setVal('qcal-reset-hours', '');
-      setVal('qcal-reset-mins', '');
+      setVal('qcal-reset-text', '');
     }
     _open(root, 'quick-cal-backdrop');
   }
@@ -2904,31 +3321,25 @@
     const core = ns.core;
     if (!root) return;
     const body = root.querySelector('#price-sync-body');
+    const cnt = root.querySelector('#price-sync-count');
     const rawList = (diffData && (diffData.changes || diffData.updates || diffData.diffs)) || [];
     const changes = Array.isArray(rawList) ? rawList : [];
     ctx.state.pendingPriceUpdates = changes;
+    if (cnt) cnt.textContent = `${changes.length} alteraç${changes.length === 1 ? 'ão' : 'ões'}`;
     if (body) {
       if (!changes.length) {
         body.innerHTML = `<div class="p-empty">Sua tabela de preços já está atualizada.</div>`;
       } else {
-        body.innerHTML = `
-          <div class="p-table-wrap">
-            <table class="p-table">
-              <thead>
-                <tr><th>Modelo</th><th>Antes</th><th>Depois</th></tr>
-              </thead>
-              <tbody>
-                ${changes.map((c) => `
-                  <tr>
-                    <td><strong>${core.esc(c.model || c.model_id || c.id || '')}</strong></td>
-                    <td class="tabular">${core.esc(c.before != null ? c.before : (c.old_input_per_1m != null ? `$${c.old_input_per_1m}` : '—'))}</td>
-                    <td class="tabular">${core.esc(c.after != null ? c.after : (c.new_input_per_1m != null ? `$${c.new_input_per_1m}` : '—'))}</td>
-                  </tr>
-                `).join('')}
-              </tbody>
-            </table>
-          </div>
-        `;
+        body.innerHTML = changes.map((c) => {
+          const before = c.before != null ? c.before : (c.old_input_per_1m != null ? `$${c.old_input_per_1m}` : '—');
+          const after = c.after != null ? c.after : (c.new_input_per_1m != null ? `$${c.new_input_per_1m}` : '—');
+          return `
+            <div class="p-sub p-row-between tabular" style="font-size:12px">
+              <div><strong>${core.esc(c.model || c.model_id || c.id || '')}</strong><div class="p-subtle">${core.esc(c.field || 'Entrada / 1M tokens')}</div></div>
+              <div><span class="p-subtle" style="text-decoration:line-through">${core.esc(before)}</span> → <strong style="color:var(--ok)">${core.esc(after)}</strong></div>
+            </div>
+          `;
+        }).join('');
       }
     }
     _open(root, 'price-sync-modal');
@@ -2939,20 +3350,25 @@
     const core = ns.core;
     if (!root || !itemOrMsg) return;
     const item = typeof itemOrMsg === 'string'
-      ? { title: itemOrMsg, tone: kind || 'brand' }
+      ? { title: itemOrMsg, tone: kind || 'ok' }
       : itemOrMsg;
     const stack = root.querySelector('#toast-stack');
     if (!stack) return;
 
-    const tone = item.tone || kind || 'brand';
+    const tone = item.tone || kind || 'ok';
+    const cls = tone === 'pred' ? 'p-notif-pred' : tone === 'warn' ? 'p-notif-reactive' : tone === 'danger' || tone === 'err' ? 'p-notif-critical' : '';
+    const pillCls = tone === 'pred' ? 'p-pill-pred' : tone === 'warn' ? 'p-pill-warn' : tone === 'danger' || tone === 'err' ? 'p-pill-danger' : 'p-pill-ok';
+    const pillTxt = tone === 'pred' ? 'Antecipado' : tone === 'warn' ? 'Atenção' : tone === 'danger' || tone === 'err' ? 'Erro' : 'Atualizado';
+
     const toast = document.createElement('div');
-    toast.className = `p-toast p-toast-${tone}`;
+    toast.className = `p-toast ${cls}`;
     toast.innerHTML = `
-      <div class="p-toast-body">
-        <strong>${core.esc(item.title || 'Aviso')}</strong>
-        ${item.body ? `<span>${core.esc(item.body)}</span>` : ''}
+      <div class="p-row-between">
+        <span class="p-pill ${pillCls}">${pillTxt}</span>
+        <button type="button" class="p-link-btn" aria-label="Fechar">✕</button>
       </div>
-      <button type="button" class="p-btn p-btn-ghost p-btn-xs" aria-label="Fechar">✕</button>
+      <div style="font-size:12.5px;font-weight:600;color:var(--ink)">${core.esc(item.title || 'Aviso')}</div>
+      ${item.body ? `<div class="p-muted" style="font-size:12px">${core.esc(item.body)}</div>` : ''}
     `;
     toast.querySelector('button').addEventListener('click', () => toast.remove());
     stack.appendChild(toast);
@@ -2961,10 +3377,7 @@
     if (item.playSound && !(ctx.state && ctx.state.notifications && ctx.state.notifications.quiet_active)) {
       core.playNotificationSound(soundCfg.soundPreset || 'soft', soundCfg.soundVolume);
     }
-
-    setTimeout(() => {
-      if (toast.parentNode) toast.remove();
-    }, Number(item.durationMs || 4500));
+    setTimeout(() => { if (toast.parentNode) toast.remove(); }, Number(item.durationMs || 4200));
   }
 
   function renderNotifications(ctx, globalOrNotifState) {
@@ -2978,13 +3391,11 @@
 
     const tab = (ctx.state && ctx.state.notifTab) || 'active';
     const kind = (ctx.state && ctx.state.notifKind) || 'all';
-    const parsed = core.getNotificationLists
-      ? core.getNotificationLists(
-          globalOrNotifState && (globalOrNotifState.notifications !== undefined)
-            ? globalOrNotifState
-            : { notifications: globalOrNotifState }
-        )
-      : { active: [], history: [] };
+    const parsed = core.getNotificationLists(
+      globalOrNotifState && globalOrNotifState.notifications !== undefined
+        ? globalOrNotifState
+        : { notifications: globalOrNotifState }
+    );
     if (ctx.state) ctx.state.lastNotifications = parsed;
     const items = tab === 'history' ? parsed.history : parsed.active;
 
@@ -3006,21 +3417,22 @@
     listEl.innerHTML = filtered.map((n) => {
       const nid = n.id || n.notification_id || '';
       const isPred = String(n.kind || n.category || '').toLowerCase() === 'predictive' || Boolean(n.predictive);
-      const cls = isPred ? 'p-notif-pred' : 'p-notif-reactive';
-      const badge = isPred ? 'Antecipado' : 'Agora';
+      const isCrit = String(n.severity || '').toLowerCase() === 'critical';
+      const cls = isPred ? 'p-notif-pred' : isCrit ? 'p-notif-critical' : 'p-notif-reactive';
+      const pill = isPred ? '<span class="p-pill p-pill-pred">Antecipado</span>' : isCrit ? '<span class="p-pill p-pill-danger">Crítico</span>' : '<span class="p-pill p-pill-warn">Agora</span>';
       return `
-        <div class="p-card p-notif-item ${cls} ${n.read ? 'is-read' : ''}">
-          <div class="p-notif-top">
-            <span class="p-badge ${isPred ? 'p-badge-pred' : 'p-badge-warn'}">${badge}</span>
-            <span class="p-subtle">${core.fmtSpDateTime(n.created_at || n.timestamp)}</span>
+        <div class="p-notif-item ${cls} ${n.read ? 'is-read' : ''}">
+          <div class="p-row-between">
+            ${pill}
+            <span class="p-subtle tabular" style="font-size:12px">${core.fmtSpDateTime(n.created_at || n.timestamp)}</span>
           </div>
-          <strong>${core.esc(n.title || 'Alerta')}</strong>
-          <p class="p-muted">${core.esc(n.message || n.body || '')}</p>
+          <strong style="font-size:12.5px">${core.esc(n.title || 'Alerta')}</strong>
+          <p class="p-muted" style="margin:0;font-size:12px">${core.esc(n.body || n.message || '')}</p>
           <div class="p-row-actions">
             ${tab === 'active'
-              ? `<button type="button" class="p-btn p-btn-ghost p-btn-xs" data-notif-act="read" data-notif-id="${core.esc(nid)}">Marcar lido</button>
+              ? `<button type="button" class="p-btn p-btn-xs" data-notif-act="read" data-notif-id="${core.esc(nid)}">Marcar lido</button>
                  <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-notif-act="dismiss" data-notif-id="${core.esc(nid)}">Dispensar</button>`
-              : `<button type="button" class="p-btn p-btn-ghost p-btn-xs" data-notif-act="restore" data-notif-id="${core.esc(nid)}">Restaurar</button>`}
+              : `<button type="button" class="p-btn p-btn-xs" data-notif-act="restore" data-notif-id="${core.esc(nid)}">Restaurar</button>`}
           </div>
         </div>
       `;
@@ -3037,7 +3449,6 @@
         _close(root, closeBtn.getAttribute('data-close-overlay'));
         return;
       }
-
       if (ev.target.classList && ev.target.classList.contains('p-backdrop')) {
         ev.target.hidden = true;
         return;
@@ -3046,16 +3457,22 @@
       const tabBtn = ev.target.closest('[data-notif-tab]');
       if (tabBtn) {
         ctx.state.notifTab = tabBtn.getAttribute('data-notif-tab') || 'active';
-        root.querySelectorAll('[data-notif-tab]').forEach((b) => b.classList.toggle('is-active', b === tabBtn));
-        renderNotifications(ctx, ctx.state.lastNotifications);
+        root.querySelectorAll('[data-notif-tab]').forEach((b) => {
+          b.classList.toggle('active', b === tabBtn);
+          b.classList.toggle('is-active', b === tabBtn);
+        });
+        renderNotifications(ctx, ctx.state);
         return;
       }
 
       const kindBtn = ev.target.closest('[data-notif-kind]');
       if (kindBtn) {
         ctx.state.notifKind = kindBtn.getAttribute('data-notif-kind') || 'all';
-        root.querySelectorAll('[data-notif-kind]').forEach((b) => b.classList.toggle('is-active', b === kindBtn));
-        renderNotifications(ctx, ctx.state.lastNotifications);
+        root.querySelectorAll('[data-notif-kind]').forEach((b) => {
+          b.classList.toggle('active', b === kindBtn);
+          b.classList.toggle('is-active', b === kindBtn);
+        });
+        renderNotifications(ctx, ctx.state);
         return;
       }
 
@@ -3092,9 +3509,8 @@
         const pool = (root.querySelector('#qcal-pool') || {}).value || 'gemini';
         const windowType = (root.querySelector('#qcal-window') || {}).value || '5h';
         const pctRaw = (root.querySelector('#qcal-pct') || {}).value;
-        const hrs = Number((root.querySelector('#qcal-reset-hours') || {}).value || 0);
-        const mins = Number((root.querySelector('#qcal-reset-mins') || {}).value || 0);
-        const resetSec = hrs * 3600 + mins * 60;
+        const resetRaw = (root.querySelector('#qcal-reset-text') || {}).value || '';
+        const parsedReset = _parseResetInput(resetRaw);
 
         const payload = {
           account_id: accountId || undefined,
@@ -3105,15 +3521,14 @@
         if (!resetOnly && pctRaw !== '') {
           payload.remaining_pct = Math.max(0, Math.min(100, Number(pctRaw)));
         }
-        if (resetSec > 0) {
-          payload.reset_in_sec = resetSec;
+        if (parsedReset) {
+          Object.assign(payload, parsedReset);
         }
-
         if (!ctx.transport) return;
         try {
           await ctx.transport.calibrateQuota(payload);
           _close(root, 'quick-cal-backdrop');
-          showToast(ctx, { title: 'Calibração salva', body: 'Estimativas atualizadas.', tone: 'ok' });
+          showToast(ctx, { title: resetOnly ? 'Reset atualizado' : 'Cota calibrada', body: 'Estimativas e autonomia recalculadas imediatamente.', tone: 'ok' });
           if (ctx.refresh) await ctx.refresh();
         } catch (err) {
           showToast(ctx, { title: 'Erro ao calibrar', body: String(err.message || err), tone: 'danger' });
@@ -3127,7 +3542,7 @@
         try {
           await ctx.transport.applyPriceSync((ctx.state && ctx.state.pendingPriceUpdates) || []);
           _close(root, 'price-sync-modal');
-          showToast(ctx, { title: 'Preços atualizados', body: 'Tabela sincronizada com sucesso.', tone: 'ok' });
+          showToast(ctx, { title: 'Preços sincronizados', body: 'Catálogo atualizado com os novos valores.', tone: 'ok' });
           if (ctx.refresh) await ctx.refresh();
         } catch (err) {
           showToast(ctx, { title: 'Falha ao aplicar preços', body: String(err.message || err), tone: 'danger' });
@@ -3138,9 +3553,7 @@
     });
 
     document.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape') {
-        closeAll(ctx);
-      }
+      if (ev.key === 'Escape') closeAll(ctx);
     });
   }
 
@@ -3160,6 +3573,7 @@
     openAlertsDrawer,
     closeAll,
     showToast,
+    parseResetInput: _parseResetInput,
   };
 })();
 
@@ -3229,11 +3643,9 @@
 
     function applyTheme(mode) {
       var resolved = core.applyThemePreference(mode || 'auto', hostTheme);
-      var btn = rootEl.querySelector('#hdr-theme-btn');
-      if (btn) {
-        btn.textContent = resolved === 'dark' ? 'Claro' : 'Escuro';
-        btn.setAttribute('aria-label', resolved === 'dark' ? 'Alternar para tema claro' : 'Alternar para tema escuro');
-      }
+      rootEl.querySelectorAll('[data-hdr-theme]').forEach(function (b) {
+        b.classList.toggle('active', b.getAttribute('data-hdr-theme') === resolved);
+      });
       return resolved;
     }
     ctx.applyTheme = applyTheme;
@@ -3243,33 +3655,46 @@
       '<div class="p-shell">' +
       '  <header class="p-header">' +
       '    <div class="p-brand">' +
-      '      <span class="p-brand-mark" aria-hidden="true">AP</span>' +
-      '      <div>' +
-      '        <h1 class="p-brand-title">Agy Pulse</h1>' +
-      '        <p class="p-brand-sub" id="hdr-active-account">Conta: —</p>' +
+      '      <div class="p-brand-mark" aria-hidden="true">AP</div>' +
+      '      <div style="min-width:0">' +
+      '        <div class="p-brand-title-row">' +
+      '          <h1 class="p-brand-title">Agy Pulse</h1>' +
+      '          <span class="p-pill p-pill-brand" id="hdr-active-account">—</span>' +
+      '        </div>' +
+      '        <p class="p-brand-sub p-truncate">Acompanhamento de cota, autonomia e eficiência dos agentes</p>' +
       '      </div>' +
-      '      <button type="button" class="p-btn p-btn-ghost p-btn-xs" id="hdr-mode-slot" title="Ver espaço reservado do Modo Avançado em Ajustes">Modo Simples · Avançado em breve</button>' +
       '    </div>' +
       '    <div class="p-header-actions">' +
-      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-theme-btn">Escuro</button>' +
-      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-alerts-btn">Alertas <span class="p-badge" id="hdr-alerts-count">0</span></button>' +
-      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-how-btn">Como calculamos?</button>' +
-      '      <button type="button" class="p-btn p-btn-secondary p-btn-sm" id="hdr-refresh-btn">Atualizar</button>' +
-      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-hud-btn">Popup HUD</button>' +
+      '      <button type="button" class="p-btn p-btn-sm sp-hide-narrow" id="hdr-mode-slot" title="Espaço reservado para o futuro Modo Avançado">' +
+      '        <span class="p-muted">Modo Simples</span>' +
+      '        <span class="p-mode-tag">Avançado em breve</span>' +
+      '      </button>' +
+      '      <div class="p-seg" role="group" aria-label="Tema">' +
+      '        <button type="button" class="p-seg-btn" data-hdr-theme="light">Claro</button>' +
+      '        <button type="button" class="p-seg-btn" data-hdr-theme="dark">Escuro</button>' +
+      '      </div>' +
+      '      <button type="button" class="p-btn p-btn-sm" id="hdr-alerts-btn" aria-label="Abrir central de alertas">' +
+      '        <span>Alertas</span>' +
+      '        <span class="p-alert-count tabular is-zero" id="hdr-alerts-count">0</span>' +
+      '      </button>' +
+      '      <button type="button" class="p-btn p-btn-sm" id="hdr-refresh-btn" title="Atualizar dados">Atualizar</button>' +
+      '      <button type="button" class="p-btn p-btn-sm sp-hide-narrow" id="hdr-restart-btn" title="Recarregar módulos Python do plugin">Reiniciar</button>' +
+      '      <button type="button" class="p-btn p-btn-primary p-btn-sm" id="hdr-hud-btn">Popup HUD</button>' +
       '    </div>' +
       '  </header>' +
       '  <div class="p-nav-wrap">' +
-      '    <nav class="p-nav" id="app-nav" role="tablist" aria-label="Navegação principal">' +
+      '    <nav class="p-nav" id="app-nav" role="tablist" aria-label="Seções principais">' +
       '      <div class="p-nav-indicator" id="app-nav-indicator"></div>' +
       TABS.map(function (t) {
         var isAct = t.id === activeTab;
         return '<button type="button" class="p-nav-btn' + (isAct ? ' active' : '') + '" data-tab="' + t.id + '" role="tab" aria-selected="' + (isAct ? 'true' : 'false') + '">' + t.label + '</button>';
       }).join('') +
       '    </nav>' +
+      '    <button type="button" class="p-link-btn" id="hdr-how-btn">Como calculamos?</button>' +
       '  </div>' +
       '  <main class="p-main">' +
       TABS.map(function (t) {
-        return '<div class="p-pane' + (t.id === activeTab ? ' active' : '') + '" id="pane-' + t.id + '">' + (t.view ? t.view.template() : '') + '</div>';
+        return '<section class="p-pane' + (t.id === activeTab ? ' active' : '') + '" id="pane-' + t.id + '" role="tabpanel">' + (t.view ? t.view.template() : '') + '</section>';
       }).join('') +
       '  </main>' +
       '</div>' +
@@ -3301,7 +3726,11 @@
       rootEl.querySelectorAll('.p-pane').forEach(function (p) {
         p.classList.toggle('active', p.id === 'pane-' + activeTab);
       });
-      updateNavIndicator();
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(updateNavIndicator);
+      } else {
+        updateNavIndicator();
+      }
       if (activeTab === 'planejar' && effectiveSub && viewsPlanejar && viewsPlanejar.setSubTab) {
         viewsPlanejar.setSubTab(ctx, effectiveSub);
       }
@@ -3321,13 +3750,13 @@
 
       var accEl = rootEl.querySelector('#hdr-active-account');
       if (accEl) {
-        var accName = core.accountLabel(state, state.active_account_id);
-        accEl.textContent = 'Conta ativa: ' + accName;
+        accEl.textContent = core.accountLabel(state, state.active_account_id);
       }
       var alertCnt = rootEl.querySelector('#hdr-alerts-count');
       if (alertCnt) {
         var notifs = core.getNotificationLists(state);
         alertCnt.textContent = String(notifs.unreadCount);
+        alertCnt.classList.toggle('is-zero', notifs.unreadCount === 0);
       }
       TABS.forEach(function (t) {
         if (t.view && t.view.render) t.view.render(ctx, state, state.latest_chat);
@@ -3352,6 +3781,7 @@
           chatPinned: Boolean(prev.chatPinned),
           notifTab: prev.notifTab || 'active',
           notifKind: prev.notifKind || 'all',
+          advDismissed: Boolean(prev.advDismissed),
           pendingPriceUpdates: prev.pendingPriceUpdates || []
         });
         if (!prefsMigrated && !opts.initialTab && !savedTab) {
@@ -3430,16 +3860,15 @@
       });
     }
 
-    var themeBtn = rootEl.querySelector('#hdr-theme-btn');
-    if (themeBtn) {
-      themeBtn.addEventListener('click', function () {
-        var current = document.documentElement.getAttribute('data-theme') || 'light';
-        var next = current === 'dark' ? 'light' : 'dark';
+    rootEl.addEventListener('click', function (e) {
+      var thBtn = e.target.closest('[data-hdr-theme]');
+      if (thBtn) {
+        var next = thBtn.getAttribute('data-hdr-theme') || 'dark';
         applyTheme(next);
         if (ctx.state && ctx.state.settings) ctx.state.settings.themeMode = next;
         transport.updateSettings({ themeMode: next }).catch(function () {});
-      });
-    }
+      }
+    });
 
     var alertsBtn = rootEl.querySelector('#hdr-alerts-btn');
     if (alertsBtn) alertsBtn.addEventListener('click', ctx.openAlertsDrawer);
@@ -3447,6 +3876,21 @@
     if (howBtn) howBtn.addEventListener('click', ctx.openHowModal);
     var refBtn = rootEl.querySelector('#hdr-refresh-btn');
     if (refBtn) refBtn.addEventListener('click', refresh);
+    var restartBtn = rootEl.querySelector('#hdr-restart-btn');
+    if (restartBtn) {
+      restartBtn.addEventListener('click', function () {
+        if (!transport.restartPlugin) return;
+        restartBtn.disabled = true;
+        transport.restartPlugin().then(function () {
+          ctx.showToast({ title: 'Plugin recarregado', body: 'Módulos Python atualizados em memória.', tone: 'ok' });
+          return refresh();
+        }).catch(function () {
+          ctx.showToast({ title: 'Falha ao reiniciar', body: 'Verifique se o servidor está ativo.', tone: 'warn' });
+        }).finally(function () {
+          restartBtn.disabled = false;
+        });
+      });
+    }
     var hudBtn = rootEl.querySelector('#hdr-hud-btn');
     if (hudBtn) {
       hudBtn.addEventListener('click', function () {
@@ -3470,7 +3914,11 @@
     };
 
     applyTheme('auto');
-    updateNavIndicator();
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(updateNavIndicator);
+    } else {
+      updateNavIndicator();
+    }
     if (initialSpec.openHow && overlays && overlays.openHowModal) {
       overlays.openHowModal(ctx);
     }

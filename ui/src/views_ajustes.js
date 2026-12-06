@@ -6,92 +6,153 @@
 
   function template() {
     return (
-      '<section class="p-stack" id="ajustes-root">' +
-      '  <div class="p-card">' +
-      '    <div class="p-card-title p-mb-8">Preferências gerais</div>' +
-      '    <div class="p-grid-2">' +
-      '      <label class="p-field"><span>Tema</span><select class="p-select" id="set-themeMode"><option value="auto">Sistema</option><option value="light">Claro</option><option value="dark">Escuro</option></select></label>' +
-      '      <label class="p-field"><span>Prioridade de uso</span><select class="p-select" id="set-lambdaProfile"><option value="balanced">Equilibrado</option><option value="frugal">Economizar cota</option><option value="quality">Máxima qualidade</option></select></label>' +
-      '      <label class="p-field"><span>Rodapé inline no chat</span><select class="p-select" id="set-inlineFooterMode"><option value="always">Sempre</option><option value="compact">Compacto</option><option value="off">Desativado</option></select></label>' +
-      '      <label class="p-field"><span>Alertas proativos</span><select class="p-select" id="set-proactiveNotificationMode"><option value="always">Sempre</option><option value="smart">Inteligentes</option><option value="quiet">Silencioso</option></select></label>' +
-      '      <label class="p-chip p-clickable"><input type="checkbox" id="set-autoLaunchPopup"> Abrir HUD Popup automaticamente</label>' +
-      '      <div class="p-row" style="gap:8px"><label class="p-chip p-clickable"><input type="checkbox" id="set-globalHotkeyEnabled"> Atalho global</label><input class="p-input" id="set-globalHotkey" style="width:140px" placeholder="Ctrl+Alt+P"></div>' +
-      '    </div>' +
-      '    <div class="p-mt-12"><button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-save-btn">Salvar preferências</button></div>' +
+      '<div class="p-view" id="ajustes-root">' +
+      '  <div class="p-grid-2">' +
+      '    <section class="p-panel p-stack-lg">' +
+      '      <h2 class="p-panel-title">Preferências gerais</h2>' +
+      '      <div class="p-stack">' +
+      '        <div class="p-setting-row">' +
+      '          <div><div style="font-size:12.5px;font-weight:600">Aparência</div><div class="p-subtle" style="font-size:12px">Sincroniza com o Antigravity ou fixa Claro/Escuro</div></div>' +
+      '          <select class="p-select" id="set-themeMode"><option value="auto">Seguir sistema</option><option value="light">Claro</option><option value="dark">Escuro</option></select>' +
+      '        </div>' +
+      '        <div class="p-setting-row">' +
+      '          <div><div style="font-size:12.5px;font-weight:600">Prioridade das recomendações</div><div class="p-subtle" style="font-size:12px">Equilíbrio entre economizar cota e qualidade</div></div>' +
+      '          <select class="p-select" id="set-lambdaProfile"><option value="frugal">Economizar cota</option><option value="balanced">Equilibrado</option><option value="quality">Máxima qualidade</option></select>' +
+      '        </div>' +
+      '        <div class="p-setting-row">' +
+      '          <div><div style="font-size:12.5px;font-weight:600">Abrir Popup HUD automaticamente</div><div class="p-subtle" style="font-size:12px">Inicia a janela flutuante junto com o Antigravity</div></div>' +
+      '          <label class="p-switch"><input type="checkbox" id="set-autoLaunchPopup"><span class="p-switch-track"></span></label>' +
+      '        </div>' +
+      '        <div class="p-setting-row">' +
+      '          <div><div style="font-size:12.5px;font-weight:600">Atalho global do Popup</div><div class="p-subtle" style="font-size:12px">Mostra ou oculta a janela em qualquer tela</div></div>' +
+      '          <div class="p-row" style="gap:8px"><label class="p-switch"><input type="checkbox" id="set-globalHotkeyEnabled"><span class="p-switch-track"></span></label><input class="p-input tabular" id="set-globalHotkey" style="width:118px;text-align:center" placeholder="Ctrl+Alt+P"></div>' +
+      '        </div>' +
+      '        <div class="p-setting-row">' +
+      '          <div><div style="font-size:12.5px;font-weight:600">Resumo discreto no chat</div><div class="p-subtle" style="font-size:12px">Exibe aviso compacto quando houver desalinhamento</div></div>' +
+      '          <select class="p-select" id="set-inlineFooterMode"><option value="off">Desligado</option><option value="compact">Só em alertas</option><option value="always">Sempre</option></select>' +
+      '        </div>' +
+      '        <div class="p-setting-row">' +
+      '          <div><div style="font-size:12.5px;font-weight:600">Alertas proativos</div><div class="p-subtle" style="font-size:12px">Frequência de avisos de otimização</div></div>' +
+      '          <select class="p-select" id="set-proactiveNotificationMode"><option value="always">Sempre</option><option value="smart">Inteligentes</option><option value="quiet">Silencioso</option></select>' +
+      '        </div>' +
+      '      </div>' +
+      '      <div style="display:flex;justify-content:flex-end">' +
+      '        <button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-save-btn">Salvar preferências</button>' +
+      '      </div>' +
+      '    </section>' +
+      '    <section class="p-panel p-stack-lg">' +
+      '      <div class="p-panel-head">' +
+      '        <div><h2 class="p-panel-title">Catálogo de modelos e preços</h2><p class="p-section-sub">Usado para calcular economia e comparar modelos.</p></div>' +
+      '        <span class="p-pill p-pill-ok" id="matrix-ttl-badge">Atualizado</span>' +
+      '      </div>' +
+      '      <div id="tiers-list" class="p-stack-sm"></div>' +
+      '      <div class="p-row-actions">' +
+      '        <button type="button" class="p-btn p-btn-sm" id="set-sync-prices">Sincronizar preços</button>' +
+      '        <button type="button" class="p-btn p-btn-soft p-btn-sm" id="set-search-models">Pesquisar modelos novos</button>' +
+      '      </div>' +
+      '    </section>' +
       '  </div>' +
-      '  <div class="p-card">' +
-      '    <div class="p-row-between p-mb-8">' +
-      '      <div><div class="p-card-title">Catálogo de modelos e preços</div><div class="p-card-sub">Atualize preços e modelos disponíveis</div></div>' +
-      '      <div class="p-row" style="gap:8px">' +
-      '        <span class="p-badge" id="matrix-ttl-badge">Atualizado</span>' +
-      '        <button type="button" class="p-btn p-btn-secondary p-btn-sm" id="set-sync-prices">Sincronizar preços</button>' +
-      '        <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="set-search-models">Pesquisar modelos novos</button>' +
+      '  <section class="p-panel p-stack-lg">' +
+      '    <div class="p-panel-head">' +
+      '      <div><h2 class="p-panel-title">Alertas e notificações</h2><p class="p-section-sub">Sincronizado entre Dashboard, Side Panel e Popup HUD.</p></div>' +
+      '      <div class="p-row-actions">' +
+      '        <button type="button" class="p-btn p-btn-sm" id="set-test-sound">Testar alerta</button>' +
+      '        <button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-save-alerts-btn">Salvar alertas</button>' +
       '      </div>' +
       '    </div>' +
-      '    <div id="tiers-list" class="p-stack"></div>' +
-      '  </div>' +
-      '  <div class="p-card">' +
-      '    <div class="p-card-title p-mb-8">Notificações (Agora vs. Antecipados)</div>' +
       '    <div class="p-grid-2">' +
-      '      <label class="p-field"><span>Som de alerta</span><select class="p-select" id="set-soundPreset"><option value="soft">Suave</option><option value="chime">Sino</option><option value="double">Duplo</option><option value="urgent">Urgente</option><option value="none">Mudo</option></select></label>' +
-      '      <label class="p-field"><span>Volume</span><input type="range" id="set-soundVolume" class="p-range" min="0" max="100" value="55"></label>' +
+      '      <div class="p-sub p-stack-sm">' +
+      '        <div style="font-size:12px;font-weight:600">Alertas de agora (reativos)</div>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Cota 5h ou semanal baixa</span><input type="checkbox" id="set-notif-quota" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Chat na zona de compactação (≥ 75%)</span><input type="checkbox" id="set-notif-ctx" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Modelo acima do necessário para a tarefa</span><input type="checkbox" id="set-notif-overkill" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Atividade detectada após cota 0%</span><input type="checkbox" id="set-notif-anomaly" checked></label>' +
+      '      </div>' +
+      '      <div class="p-sub p-stack-sm" style="border-color:var(--pred-border)">' +
+      '        <div class="p-row-between"><span style="font-size:12px;font-weight:600;color:var(--pred)">Alertas antecipados (previsões)</span><span class="p-pill p-pill-pred">Inteligente</span></div>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Cota pode acabar antes do reset</span><input type="checkbox" id="set-pred-runway" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Cota sobrando perto de expirar</span><input type="checkbox" id="set-pred-surplus" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Aviso antecipado de /compact</span><input type="checkbox" id="set-pred-compact" checked></label>' +
+      '        <div class="p-setting-row" style="font-size:12px;padding-top:4px">' +
+      '          <span class="p-muted">Som de alerta</span>' +
+      '          <div class="p-row" style="gap:6px"><select class="p-select" id="set-soundPreset"><option value="soft">Suave</option><option value="chime">Sino</option><option value="double">Duplo</option><option value="none">Silencioso</option></select><input type="range" id="set-soundVolume" class="p-range" style="width:76px" min="0" max="100" value="55"></div>' +
+      '        </div>' +
+      '      </div>' +
       '    </div>' +
-      '    <div class="p-mt-8"><button type="button" class="p-btn p-btn-ghost p-btn-xs" id="set-test-sound">Testar som</button></div>' +
-      '  </div>' +
-      '  <div class="p-card">' +
-      '    <div class="p-card-title p-mb-8">Resumo por tipo de tarefa</div>' +
-      '    <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Tipo de tarefa</th><th>Modelo sugerido</th><th>Amostras</th></tr></thead><tbody id="archetype-body"></tbody></table></div>' +
-      '  </div>' +
-      '  <div class="p-card p-card-muted" id="ajustes-advanced-slot" style="border-style:dashed;opacity:0.88">' +
+      '  </section>' +
+      '  <section class="p-panel p-stack">' +
+      '    <div class="p-panel-head">' +
+      '      <div><h3 class="p-panel-title-sm">Análise profunda com IA (opcional)</h3><p class="p-section-sub">Refina o simulador usando um modelo local (Ollama) ou API própria. Nenhum texto bruto é salvo no banco.</p></div>' +
+      '      <label class="p-switch"><input type="checkbox" id="set-refiner-enabled"><span class="p-switch-track"></span></label>' +
+      '    </div>' +
+      '    <div class="p-grid-3">' +
+      '      <select class="p-select" id="set-refiner-provider" aria-label="Provedor"><option value="ollama">Ollama (Local)</option><option value="gemini">Gemini API</option><option value="openai">OpenAI-compatible</option></select>' +
+      '      <input class="p-input" id="set-refiner-endpoint" placeholder="127.0.0.1:11434" aria-label="Endereço" />' +
+      '      <div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" style="flex:1" placeholder="qwen2.5:3b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div>' +
+      '    </div>' +
+      '  </section>' +
+      '  <section class="p-panel p-stack" id="ajustes-advanced-slot" style="border-style:dashed;border-color:var(--border-strong)">' +
       '    <div class="p-row-between">' +
-      '      <div>' +
-      '        <div class="p-row" style="gap:8px"><span class="p-card-title">Modo Avançado (Laboratório — Em breve)</span><span class="p-badge">Reservado</span></div>' +
-      '        <div class="p-card-sub">Espaço reservado para ajuste fino de parâmetros, pesos de recomendação e calibragem de modelos.</div>' +
-      '      </div>' +
-      '      <label class="p-chip" style="opacity:0.6;cursor:not-allowed"><input type="checkbox" disabled> Ativar</label>' +
+      '      <div class="p-row" style="gap:10px"><h2 class="p-panel-title">Modo Avançado (Laboratório)</h2><span class="p-pill p-pill-neutral">Espaço reservado · Em breve</span></div>' +
+      '      <label class="p-switch" title="Disponível em uma fase futura"><input type="checkbox" disabled><span class="p-switch-track"></span></label>' +
       '    </div>' +
-      '  </div>' +
-      '</section>'
+      '    <p class="p-muted" style="margin:0;font-size:12px">Estrutura já prevista na interface para quem quiser controle total no futuro — sem poluir a experiência diária hoje:</p>' +
+      '    <div class="p-grid-3" style="opacity:0.74;font-size:12px">' +
+      '      <div class="p-sub"><strong>Parâmetros de calibração</strong><div class="p-subtle" style="margin-top:3px">Pesos de economia, suavização de ritmo e sensibilidade de previsão</div></div>' +
+      '      <div class="p-sub"><strong>Métricas detalhadas de auditoria</strong><div class="p-subtle" style="margin-top:3px">Margem de erro detalhada, intervalos de confiança e auditoria por etapa</div></div>' +
+      '      <div class="p-sub"><strong>Regras customizadas</strong><div class="p-subtle" style="margin-top:3px">Overrides manuais por modelo, projeto, teto de contexto e pools</div></div>' +
+      '    </div>' +
+      '  </section>' +
+      '</div>'
     );
+  }
+
+  function _collectSettingsPayload(root, ctx) {
+    var curNotif = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
+    var curPred = (ctx.state && ctx.state.settings && ctx.state.settings.predictor) || {};
+    var volPct = Number((root.querySelector('#set-soundVolume') || {}).value || 55);
+    return {
+      themeMode: (root.querySelector('#set-themeMode') || {}).value || 'auto',
+      lambdaProfile: (root.querySelector('#set-lambdaProfile') || {}).value || 'balanced',
+      inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'always',
+      proactiveNotificationMode: (root.querySelector('#set-proactiveNotificationMode') || {}).value || 'always',
+      autoLaunchPopup: Boolean((root.querySelector('#set-autoLaunchPopup') || {}).checked),
+      globalHotkeyEnabled: Boolean((root.querySelector('#set-globalHotkeyEnabled') || {}).checked),
+      globalHotkey: (root.querySelector('#set-globalHotkey') || {}).value || 'Ctrl+Alt+P',
+      notifications: Object.assign({}, curNotif, {
+        soundPreset: (root.querySelector('#set-soundPreset') || {}).value || 'soft',
+        soundVolume: Math.max(0, Math.min(1, volPct / 100))
+      }),
+      predictor: Object.assign({}, curPred, {
+        llmRefinerEnabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked),
+        llmProvider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
+        llmEndpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
+        llmModel: (root.querySelector('#set-refiner-model') || {}).value || ''
+      })
+    };
   }
 
   function bind(ctx) {
     var root = ctx.root;
-    var saveBtn = root.querySelector('#set-save-btn');
-    if (saveBtn) {
-      saveBtn.addEventListener('click', function () {
-        var curNotif = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
-        var volPct = Number((root.querySelector('#set-soundVolume') || {}).value || 55);
-        var payload = {
-          themeMode: (root.querySelector('#set-themeMode') || {}).value || 'auto',
-          lambdaProfile: (root.querySelector('#set-lambdaProfile') || {}).value || 'balanced',
-          inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'always',
-          proactiveNotificationMode: (root.querySelector('#set-proactiveNotificationMode') || {}).value || 'always',
-          autoLaunchPopup: Boolean((root.querySelector('#set-autoLaunchPopup') || {}).checked),
-          globalHotkeyEnabled: Boolean((root.querySelector('#set-globalHotkeyEnabled') || {}).checked),
-          globalHotkey: (root.querySelector('#set-globalHotkey') || {}).value || 'Ctrl+Alt+P',
-          notifications: Object.assign({}, curNotif, {
-            soundPreset: (root.querySelector('#set-soundPreset') || {}).value || 'soft',
-            soundVolume: Math.max(0, Math.min(1, volPct / 100))
-          })
-        };
-        if (ctx.applyTheme) ctx.applyTheme(payload.themeMode);
-        if (!ctx.transport || !ctx.transport.updateSettings) return;
-        ctx.transport.updateSettings(payload).then(function () {
-          if (ctx.showToast) ctx.showToast('Preferências salvas', 'ok');
-          ctx.refresh();
-        }).catch(function () {
-          if (ctx.showToast) ctx.showToast('Erro ao salvar preferências', 'danger');
-        });
+    var saveHandler = function (title) {
+      var payload = _collectSettingsPayload(root, ctx);
+      if (ctx.applyTheme) ctx.applyTheme(payload.themeMode);
+      if (!ctx.transport || !ctx.transport.updateSettings) return;
+      ctx.transport.updateSettings(payload).then(function () {
+        if (ctx.showToast) ctx.showToast({ title: title, body: 'Aplicadas no Dashboard, Side Panel e Popup.', tone: 'ok' });
+        ctx.refresh();
+      }).catch(function () {
+        if (ctx.showToast) ctx.showToast('Erro ao salvar preferências', 'danger');
       });
-    }
+    };
+
+    var saveBtn = root.querySelector('#set-save-btn');
+    if (saveBtn) saveBtn.addEventListener('click', function () { saveHandler('Preferências salvas'); });
+    var saveAlertsBtn = root.querySelector('#set-save-alerts-btn');
+    if (saveAlertsBtn) saveAlertsBtn.addEventListener('click', function () { saveHandler('Alertas salvos'); });
 
     var syncBtn = root.querySelector('#set-sync-prices');
-    if (syncBtn) {
-      syncBtn.addEventListener('click', function () {
-        if (ctx.openPriceSyncModal) ctx.openPriceSyncModal();
-      });
-    }
+    if (syncBtn) syncBtn.addEventListener('click', function () { if (ctx.openPriceSyncModal) ctx.openPriceSyncModal(); });
 
     var searchBtn = root.querySelector('#set-search-models');
     if (searchBtn) {
@@ -101,9 +162,9 @@
           var promptText = res && res.prompt ? res.prompt : '';
           if (promptText && navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(promptText).catch(function () {});
-            if (ctx.showToast) ctx.showToast({ title: 'Prompt de atualização copiado', body: 'Cole no chat para pesquisar e atualizar o catálogo de modelos.', tone: 'ok' });
+            if (ctx.showToast) ctx.showToast({ title: 'Prompt copiado', body: 'Cole no chat para revisar novos modelos disponíveis.', tone: 'ok' });
           } else if (ctx.showToast) {
-            ctx.showToast({ title: 'Verificação de catálogo pronta', body: (res && res.message) || 'Use o comando de atualização no chat.', tone: 'info' });
+            ctx.showToast({ title: 'Verificação pronta', body: (res && res.message) || 'Use o comando de atualização no chat.', tone: 'ok' });
           }
         }).catch(function () {
           if (ctx.showToast) ctx.showToast('Não foi possível iniciar a pesquisa de modelos', 'warn');
@@ -117,7 +178,23 @@
         var preset = (root.querySelector('#set-soundPreset') || {}).value || 'soft';
         var vol = Number((root.querySelector('#set-soundVolume') || {}).value || 55) / 100;
         core.playNotificationSound(preset, vol);
-        if (ctx.showToast) ctx.showToast('Teste de notificação sonora', 'info');
+        if (ctx.showToast) ctx.showToast({ title: 'Alerta de teste', body: 'Este é o estilo visual dos cards flutuantes.', tone: 'pred' });
+      });
+    }
+
+    var testRefiner = root.querySelector('#set-test-refiner');
+    if (testRefiner) {
+      testRefiner.addEventListener('click', function () {
+        if (!ctx.transport || !ctx.transport.testLlmRefiner) return;
+        ctx.transport.testLlmRefiner({
+          provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
+          endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
+          model: (root.querySelector('#set-refiner-model') || {}).value || ''
+        }).then(function (res) {
+          if (ctx.showToast) ctx.showToast({ title: res && res.ok ? 'Conexão OK' : 'Sem resposta', body: (res && (res.message || res.error)) || 'Teste concluído.', tone: res && res.ok ? 'ok' : 'warn' });
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast('Falha ao testar conexão de IA', 'danger');
+        });
       });
     }
   }
@@ -127,62 +204,47 @@
     var state = globalState || ctx.state || {};
     var s = state.settings || {};
     var nCfg = s.notifications || {};
+    var pCfg = s.predictor || {};
 
-    var setVal = function (id, val) {
-      var el = root.querySelector('#' + id);
-      if (el && val !== undefined && val !== null) el.value = String(val);
-    };
-    var setChk = function (id, val) {
-      var el = root.querySelector('#' + id);
-      if (el) el.checked = Boolean(val);
-    };
+    var setVal = function (id, val) { var el = root.querySelector('#' + id); if (el && val !== undefined && val !== null) el.value = String(val); };
+    var setChk = function (id, val) { var el = root.querySelector('#' + id); if (el) el.checked = Boolean(val); };
 
-    var themeVal = s.themeMode || s.theme_mode || 'auto';
+    var themeVal = s.themeMode || 'auto';
     setVal('set-themeMode', themeVal === 'system' ? 'auto' : themeVal);
-    setVal('set-lambdaProfile', s.lambdaProfile || s.lambda_profile || 'balanced');
-    setVal('set-inlineFooterMode', s.inlineFooterMode || s.inline_footer_mode || 'always');
-    setVal('set-proactiveNotificationMode', s.proactiveNotificationMode || s.proactive_notification_mode || 'always');
-    setChk('set-autoLaunchPopup', s.autoLaunchPopup ?? s.auto_launch_popup);
-    setChk('set-globalHotkeyEnabled', s.globalHotkeyEnabled ?? s.global_hotkey_enabled);
-    setVal('set-globalHotkey', s.globalHotkey || s.global_hotkey || 'Ctrl+Alt+P');
-    setVal('set-soundPreset', nCfg.soundPreset || s.sound_preset || 'soft');
+    setVal('set-lambdaProfile', s.lambdaProfile || 'balanced');
+    setVal('set-inlineFooterMode', s.inlineFooterMode || 'always');
+    setVal('set-proactiveNotificationMode', s.proactiveNotificationMode || 'always');
+    setChk('set-autoLaunchPopup', s.autoLaunchPopup);
+    setChk('set-globalHotkeyEnabled', s.globalHotkeyEnabled);
+    setVal('set-globalHotkey', s.globalHotkey || 'Ctrl+Alt+P');
+    setVal('set-soundPreset', nCfg.soundPreset || 'soft');
     var volRaw = nCfg.soundVolume != null ? (Number(nCfg.soundVolume) <= 1 ? Math.round(Number(nCfg.soundVolume) * 100) : Math.round(Number(nCfg.soundVolume))) : 55;
     setVal('set-soundVolume', volRaw);
+    setChk('set-refiner-enabled', pCfg.llmRefinerEnabled);
+    setVal('set-refiner-provider', pCfg.llmProvider || 'ollama');
+    setVal('set-refiner-endpoint', pCfg.llmEndpoint || '');
+    setVal('set-refiner-model', pCfg.llmModel || '');
 
     var ttlBadge = root.querySelector('#matrix-ttl-badge');
     if (ttlBadge && state.model_matrix_health) {
       var mh = state.model_matrix_health;
       ttlBadge.textContent = mh.stale ? 'Precisa atualizar' : 'Atualizado';
-      ttlBadge.className = 'p-badge ' + (mh.stale ? 'p-badge-warn' : 'p-badge-ok');
+      ttlBadge.className = 'p-pill ' + (mh.stale ? 'p-pill-warn' : 'p-pill-ok');
     }
 
     var tiersList = root.querySelector('#tiers-list');
     if (tiersList) {
       var tiersRaw = state.tiers || {};
-      var tierEntries = Array.isArray(tiersRaw)
-        ? tiersRaw.map(function (t) { return { key: t.tier || t.name || '', role: t.role || '', primary: t.primary || t.model || t.primary_model || '' }; })
-        : Object.keys(tiersRaw).map(function (k) {
-            var obj = tiersRaw[k] || {};
-            return { key: k, role: obj.role || '', primary: obj.primary || obj.model || '' };
-          });
+      var tierEntries = Object.keys(tiersRaw).map(function (k) {
+        var obj = tiersRaw[k] || {};
+        var models = [obj.primary].concat(Array.isArray(obj.escalation) ? obj.escalation.slice(0, 1) : []).filter(Boolean).map(core.modelLabel).join(' · ');
+        return { key: k, models: models || '—' };
+      });
       tiersList.innerHTML = tierEntries.length
         ? tierEntries.map(function (t) {
-          return '<div class="p-row-between" style="padding:6px 0;border-bottom:1px solid var(--border)"><div><strong>' + core.esc(copy.humanizeTier(t.key)) + '</strong>' + (t.role ? ' <span class="p-subtle">· ' + core.esc(t.role) + '</span>' : '') + '</div><span class="p-muted">' + core.esc(core.modelLabel(t.primary)) + '</span></div>';
+          return '<div class="p-sub p-row-between" style="padding:10px 13px;font-size:12px"><div><strong>' + core.esc(copy.humanizeTier(t.key)) + '</strong> <span class="p-subtle">· ' + core.esc(t.key) + '</span></div><span class="p-muted">' + core.esc(t.models) + '</span></div>';
         }).join('')
         : '<div class="p-muted" style="font-size:12px">Catálogo padrão ativo.</div>';
-    }
-
-    var archBody = root.querySelector('#archetype-body');
-    if (archBody) {
-      var archs = Array.isArray(state.archetype_guide) ? state.archetype_guide : Array.isArray(state.archetypes) ? state.archetypes : [];
-      archBody.innerHTML = archs.length
-        ? archs.map(function (a) {
-          var key = a.task_archetype || a.archetype || a.name || '';
-          var mod = a.recommended_model_id || a.recommended_model || '';
-          var cnt = a.arm_samples ?? a.samples ?? 0;
-          return '<tr><td>' + core.esc(copy.humanizeArchetype(key)) + '</td><td>' + core.esc(core.modelLabel(mod)) + '</td><td class="tabular">' + core.esc(String(cnt)) + '</td></tr>';
-        }).join('')
-        : '<tr><td colspan="3" class="p-muted" style="text-align:center;padding:12px">Sem dados por tipo de tarefa ainda.</td></tr>';
     }
   }
 

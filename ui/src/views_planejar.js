@@ -1,171 +1,216 @@
-/* Tab 2: Planejar — Simulator (3 modes), Model Guide + Pareto SVG, Cycle Forecasts */
+/* Tab 2: Planejar — Mockup-aligned Simulator, Model Guide + Efficiency Map SVG, Cycle Forecasts */
 (function () {
   'use strict';
   const ns = (window.__AgyPulseInternal = window.__AgyPulseInternal || {});
 
   function template() {
     return `
-      <section class="p-view p-stack" data-view="planejar">
-        <div class="p-subtabs" role="tablist" aria-label="Ferramentas de planejamento">
-          <button type="button" class="p-subtab is-active" data-planejar-sub="sim" role="tab" aria-selected="true">Testar antes de enviar</button>
-          <button type="button" class="p-subtab" data-planejar-sub="models" role="tab" aria-selected="false">Qual modelo usar</button>
-          <button type="button" class="p-subtab" data-planejar-sub="runway" role="tab" aria-selected="false">Previsão dos ciclos</button>
+      <div class="p-view" data-view="planejar">
+        <div class="p-row-between">
+          <div class="p-seg" role="tablist" aria-label="Subtelas de Planejar">
+            <button type="button" class="p-seg-btn active is-active" data-planejar-sub="sim" role="tab" aria-selected="true">Testar antes de enviar</button>
+            <button type="button" class="p-seg-btn" data-planejar-sub="models" role="tab" aria-selected="false">Qual modelo usar</button>
+            <button type="button" class="p-seg-btn" data-planejar-sub="runway" role="tab" aria-selected="false">Previsão dos ciclos</button>
+          </div>
+          <span id="planejar-sample-count" class="p-subtle tabular" style="font-size:12px">Baseado no seu histórico real</span>
         </div>
 
-        <!-- 2A: Simulador -->
-        <div class="p-subpanel" data-planejar-panel="sim">
-          <article class="p-panel p-stack">
+        <!-- 2A: Simulador Pré-voo -->
+        <div class="p-subpanel p-stack" data-planejar-panel="sim">
+          <section class="p-panel p-stack">
             <div class="p-panel-head">
               <div>
-                <h2 class="p-panel-title">Testar antes de enviar</h2>
-                <p class="p-subtle">Veja quanto de cota uma tarefa ou lote consome antes de rodar</p>
+                <h2 class="p-panel-title">Testar custo antes de enviar</h2>
+                <p class="p-section-sub">Estime quanto da cota uma tarefa ou plano vai consumir antes de rodar — sem gastar tokens.</p>
               </div>
-              <div class="p-seg" role="tablist" aria-label="Modo de simulação">
-                <button type="button" class="p-seg-btn is-active" data-sim-mode="single">Prompt único</button>
-                <button type="button" class="p-seg-btn" data-sim-mode="batch">Lista de tarefas</button>
+              <div class="p-seg" role="group" aria-label="Modo de simulação">
+                <button type="button" class="p-seg-btn active is-active" data-sim-mode="single">Prompt único</button>
+                <button type="button" class="p-seg-btn" data-sim-mode="batch">Lista / Plano</button>
                 <button type="button" class="p-seg-btn" data-sim-mode="concurrency">Chats em paralelo</button>
               </div>
             </div>
 
-            <div id="sim-input-single" class="p-field">
-              <label for="sim-prompt-text" class="p-label">Descreva o que você quer pedir ao agente</label>
-              <textarea id="sim-prompt-text" class="p-textarea" rows="3" placeholder="Ex.: Refatorar autenticação e adicionar testes unitários em 4 arquivos..."></textarea>
+            <div id="sim-input-single">
+              <textarea id="sim-prompt-text" class="p-textarea" rows="3" aria-label="Descreva o pedido ao agente" placeholder="Descreva ou cole o que pretende pedir ao agente…"></textarea>
             </div>
 
-            <div id="sim-input-batch" class="p-field" hidden>
-              <label for="sim-batch-text" class="p-label">Cole uma tarefa por linha</label>
-              <textarea id="sim-batch-text" class="p-textarea" rows="4" placeholder="1. Criar endpoint de exportação&#10;2. Ajustar layout mobile&#10;3. Rodar suite de testes"></textarea>
+            <div id="sim-input-batch" hidden>
+              <textarea id="sim-batch-text" class="p-textarea" rows="4" aria-label="Lista de tarefas" placeholder="1. Criar endpoint de exportação&#10;2. Ajustar layout responsivo&#10;3. Rodar suite de testes"></textarea>
             </div>
 
-            <div id="sim-input-concurrency" class="p-field" hidden>
-              <label for="sim-parallel-count" class="p-label">Quantos chats extras rodando ao mesmo tempo?</label>
-              <div class="p-row-actions">
-                <input id="sim-parallel-count" type="range" min="1" max="6" value="2" class="p-range" />
-                <strong id="sim-parallel-val" class="tabular">+2 chats</strong>
-              </div>
-            </div>
-
-            <div class="p-form-grid">
-              <div class="p-field">
-                <label for="sim-pool-sel" class="p-label">Conjunto de modelos</label>
+            <div id="sim-input-concurrency" class="p-sub p-grid-3" hidden>
+              <label class="p-field">
+                <span>Quantos chats extras em paralelo?</span>
+                <input id="sim-parallel-count" type="number" min="1" max="10" value="2" class="p-input tabular" />
+              </label>
+              <label class="p-field">
+                <span>Pool usado</span>
                 <select id="sim-pool-sel" class="p-select">
                   <option value="gemini">Gemini</option>
                   <option value="claude_gpt">Claude / GPT</option>
                 </select>
-              </div>
-              <div class="p-field">
-                <label for="sim-priority-sel" class="p-label">Prioridade</label>
-                <select id="sim-priority-sel" class="p-select">
-                  <option value="equilibrado">Equilibrado</option>
-                  <option value="economico">Economizar cota</option>
-                  <option value="qualidade">Máxima qualidade</option>
+              </label>
+              <label class="p-field">
+                <span>Nível dos modelos</span>
+                <select id="sim-tier-sel" class="p-select">
+                  <option value="">Equilibrado (recomendado)</option>
+                  <option value="T1">Máxima capacidade</option>
+                  <option value="T3">Rápido / econômico</option>
                 </select>
-              </div>
-              <div class="p-field">
-                <label for="sim-complexity-sel" class="p-label">Tamanho da tarefa</label>
+              </label>
+            </div>
+
+            <div class="p-grid-5">
+              <label class="p-field">
+                <span>Projeto</span>
+                <select id="sim-project-sel" class="p-select">
+                  <option value="">Automático</option>
+                </select>
+              </label>
+              <label class="p-field">
+                <span>Memória do chat</span>
+                <select id="sim-ctx-sel" class="p-select">
+                  <option value="0">Chat novo (0%)</option>
+                  <option value="90000" selected>Chat médio (45%)</option>
+                  <option value="160000">Chat cheio (80%)</option>
+                </select>
+              </label>
+              <label class="p-field">
+                <span>Tipo de tarefa</span>
+                <select id="sim-cat-sel" class="p-select">
+                  <option value="">Detectar automaticamente</option>
+                  <option value="ui_frontend">Interface / Frontend</option>
+                  <option value="backend_logic">Backend / Lógica</option>
+                  <option value="plan_design">Planejamento</option>
+                  <option value="debug_fix">Correção de bug</option>
+                  <option value="test_verify">Testes e QA</option>
+                </select>
+              </label>
+              <label class="p-field">
+                <span>Tamanho</span>
                 <select id="sim-complexity-sel" class="p-select">
                   <option value="auto">Detectar automaticamente</option>
-                  <option value="small">Curta / pontual</option>
-                  <option value="medium">Média (alguns arquivos)</option>
-                  <option value="large">Grande / arquitetural</option>
+                  <option value="small">Pequena</option>
+                  <option value="medium">Média</option>
+                  <option value="large">Grande</option>
                 </select>
+              </label>
+              <label class="p-field">
+                <span>Forma de execução</span>
+                <select id="sim-exec-sel" class="p-select">
+                  <option value="auto">Automático</option>
+                  <option value="single">Só agente principal</option>
+                  <option value="subagents">Com subagentes</option>
+                  <option value="swarm">Múltiplos agentes</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="p-row-between">
+              <div class="p-row-actions">
+                <button type="button" id="sim-run-free-btn" class="p-btn p-btn-primary">Estimar agora (grátis)</button>
+                <button type="button" id="sim-run-ai-btn" class="p-btn p-btn-soft">Análise profunda com IA</button>
               </div>
+              <span id="sim-status-hint" class="p-subtle" style="font-size:12px">Cálculo instantâneo · 0 tokens gastos</span>
             </div>
 
-            <div class="p-row-actions">
-              <button type="button" id="sim-run-free-btn" class="p-btn p-btn-primary">Estimar agora (grátis)</button>
-              <button type="button" id="sim-run-ai-btn" class="p-btn p-btn-secondary">Análise profunda com IA</button>
-            </div>
-
-            <div id="sim-result-box" class="p-sim-result" hidden></div>
-          </article>
+            <div id="sim-result-box" class="p-stack" hidden></div>
+          </section>
         </div>
 
         <!-- 2B: Guia de Modelos -->
-        <div class="p-subpanel" data-planejar-panel="models" hidden>
-          <article class="p-panel p-stack">
+        <div class="p-subpanel p-stack" data-planejar-panel="models" hidden>
+          <section class="p-panel p-stack">
             <div class="p-panel-head">
               <div>
-                <h2 class="p-panel-title">Qual modelo usar em cada tipo de tarefa</h2>
-                <p class="p-subtle">Recomendações aprendidas com seu histórico real de acertos e custo</p>
+                <h2 class="p-panel-title">Melhor modelo para cada tipo de tarefa</h2>
+                <p class="p-section-sub">Clique em um tipo de trabalho para comparar acerto de primeira e economia de cota.</p>
               </div>
               <div class="p-row-actions">
-                <div class="p-seg" role="tablist" aria-label="Nível de detalhe">
-                  <button type="button" class="p-seg-btn is-active" data-models-detail="task">Por tarefa</button>
+                <div class="p-seg" role="group" aria-label="Nível de detalhe">
+                  <button type="button" class="p-seg-btn active is-active" data-models-detail="task">Por tarefa</button>
                   <button type="button" class="p-seg-btn" data-models-detail="stage">Por etapa</button>
                   <button type="button" class="p-seg-btn" data-models-detail="overview">Visão geral</button>
                 </div>
                 <select id="models-priority-sel" class="p-select" aria-label="Prioridade de recomendação">
-                  <option value="balanced">Equilibrado</option>
-                  <option value="frugal">Economizar cota</option>
-                  <option value="quality">Máxima qualidade</option>
+                  <option value="balanced">Prioridade: Equilibrado</option>
+                  <option value="frugal">Prioridade: Economizar cota</option>
+                  <option value="quality">Prioridade: Máxima qualidade</option>
                 </select>
               </div>
             </div>
 
-            <div id="archetype-guide-grid" class="p-guide-grid"></div>
+            <div id="archetype-guide-grid" class="p-grid-3"></div>
 
-            <div id="bandit-evidence" class="p-card p-stack">
-              <div class="p-panel-head">
+            <div id="bandit-evidence" class="p-sub p-stack">
+              <div class="p-row-between">
                 <div>
-                  <h3 class="p-panel-title">Evidências do histórico</h3>
-                  <p id="recommendations-hub" class="p-subtle">Selecione um tipo de tarefa acima para ver o comparativo</p>
+                  <div id="recommendations-hub" class="p-panel-title-sm">Selecione um tipo de tarefa acima</div>
+                  <p id="recommendations-sub" class="p-section-sub">Comparativo de acerto de primeira e gasto médio no seu histórico.</p>
                 </div>
-                <span id="bandit-progress-badge" class="p-badge p-badge-neutral">Aprendendo</span>
+                <span id="bandit-progress-badge" class="p-pill p-pill-ok">Aprendendo</span>
               </div>
               <div class="p-table-wrap">
                 <table class="p-table">
                   <thead>
                     <tr>
                       <th>Modelo</th>
-                      <th>Taxa de acerto</th>
-                      <th>Custo médio</th>
-                      <th>Amostras</th>
-                      <th>Status</th>
+                      <th>Perfil</th>
+                      <th>Acerto de 1ª</th>
+                      <th>Cota por tarefa</th>
+                      <th>Rendimento / ciclo 5h</th>
                     </tr>
                   </thead>
-                  <tbody id="bandit-ranking-body"></tbody>
+                  <tbody id="bandit-ranking-body" class="tabular"></tbody>
                 </table>
               </div>
             </div>
+          </section>
 
-            <div class="p-card p-stack">
-              <div class="p-panel-head">
-                <div>
-                  <h3 class="p-panel-title">Mapa de eficiência · Custo × Taxa de acerto</h3>
-                  <p class="p-subtle">Quanto mais acima e à esquerda, melhor o custo-benefício</p>
-                </div>
+          <section class="p-panel p-stack">
+            <div class="p-panel-head">
+              <div>
+                <h3 class="p-panel-title-sm">Mapa de eficiência · Custo × Taxa de acerto</h3>
+                <p class="p-section-sub">Quanto mais para o canto superior esquerdo (menos cota, mais acerto), melhor o custo-benefício.</p>
               </div>
-              <div class="p-chart-wrap">
-                <svg id="pareto-svg" viewBox="0 0 560 220" width="100%" height="220" role="img" aria-label="Mapa de eficiência de custo por taxa de acerto"></svg>
+              <div class="p-row" style="gap:12px;font-size:12px;color:var(--ink-2)">
+                <span><span style="color:var(--brand)">●</span> Agente único</span>
+                <span><span style="color:var(--warn)">◆</span> Com subagentes</span>
+                <span><span style="color:var(--pred)">▲</span> Vários agentes</span>
               </div>
             </div>
-          </article>
+            <svg id="pareto-svg" viewBox="0 0 640 190" style="width:100%;height:190px;border-radius:12px;background:var(--surface-2);display:block" role="img" aria-label="Mapa de eficiência de custo por taxa de acerto"></svg>
+          </section>
         </div>
 
-        <!-- 2C: Previsão dos ciclos -->
+        <!-- 2C: Previsão dos ciclos (2 painéis lado a lado como no mockup) -->
         <div class="p-subpanel" data-planejar-panel="runway" hidden>
-          <article class="p-panel p-stack">
-            <div class="p-panel-head">
-              <div>
-                <h2 class="p-panel-title">Previsão dos ciclos</h2>
-                <p class="p-subtle">Veja se a cota atual dura até a renovação ou quanto vai sobrar</p>
+          <div class="p-grid-2">
+            <section class="p-panel p-stack">
+              <div class="p-row-between">
+                <div>
+                  <h3 class="p-panel-title-sm">Autonomia até o reset (por conta e pool)</h3>
+                  <p class="p-section-sub">A linha vertical indica o horário em que a cota renova.</p>
+                </div>
+                <span id="runway-status-pill" class="p-pill p-pill-ok">Estável</span>
               </div>
-            </div>
-            <div id="runway-tracks-list" class="p-stack"></div>
-          </article>
+              <div id="runway-tracks-list" class="p-stack-lg"></div>
+            </section>
 
-          <article class="p-panel p-stack">
-            <div class="p-panel-head">
+            <section class="p-panel p-stack">
               <div>
-                <h3 class="p-panel-title">Planos e metas em andamento</h3>
-                <p class="p-subtle">Acompanhamento de entregas estimadas dentro do ciclo</p>
+                <h3 class="p-panel-title-sm">Sobra de cota e planos em andamento</h3>
+                <p class="p-section-sub">Onde você tem cota parada perto de expirar e quanto falta nos seus planos atuais.</p>
               </div>
-            </div>
-            <div id="pred-burndown-list" class="p-stack"></div>
-          </article>
+              <div id="runway-surplus-box" class="p-sub p-stack-sm"></div>
+              <div class="p-stack-sm">
+                <div style="font-size:12px;font-weight:600">Planos em andamento</div>
+                <div id="pred-burndown-list" class="p-stack-sm"></div>
+              </div>
+            </section>
+          </div>
         </div>
-      </section>
+      </div>
     `;
   }
 
@@ -176,6 +221,7 @@
     ctx.state.planejarSub = target;
     root.querySelectorAll('[data-planejar-sub]').forEach((btn) => {
       const active = btn.getAttribute('data-planejar-sub') === target;
+      btn.classList.toggle('active', active);
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
@@ -188,7 +234,9 @@
     const m = mode === 'batch' || mode === 'concurrency' ? mode : 'single';
     ctx.state.simMode = m;
     root.querySelectorAll('[data-sim-mode]').forEach((b) => {
-      b.classList.toggle('is-active', b.getAttribute('data-sim-mode') === m);
+      const act = b.getAttribute('data-sim-mode') === m;
+      b.classList.toggle('active', act);
+      b.classList.toggle('is-active', act);
     });
     const elSingle = root.querySelector('#sim-input-single');
     const elBatch = root.querySelector('#sim-input-batch');
@@ -211,11 +259,11 @@
         const baseMin = p.baseline_exhaust_minutes_p50 != null ? core.fmtDurationMin(p.baseline_exhaust_minutes_p50) : 'Dura até renovar';
         const projMin = p.projected_exhaust_minutes_p50 != null ? core.fmtDurationMin(p.projected_exhaust_minutes_p50) : 'Dura até renovar';
         const breach = p.projected_breach_prob_pct != null ? `${Math.round(Number(p.projected_breach_prob_pct))}%` : '—';
-        return `<tr><td><strong>${label}</strong></td><td class="tabular">${core.esc(baseMin)}</td><td class="tabular">${core.esc(projMin)}</td><td class="tabular">${breach}</td></tr>`;
+        return `<tr><td><strong>${label}</strong></td><td>${core.esc(baseMin)}</td><td>${core.esc(projMin)}</td><td>${breach}</td></tr>`;
       }).join('');
       box.innerHTML = `
-        <div class="p-banner p-banner-info"><div class="p-banner-body"><strong>Impacto de +${Number(data.hypothetical_chat_count || 0)} chat(s) em paralelo</strong><span>Comparação da autonomia estimada antes e depois de abrir novos chats.</span></div></div>
-        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Pool</th><th>Autonomia atual</th><th>Autonomia projetada</th><th>Risco de zerar antes do reset</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <div class="p-sub"><strong>Impacto de +${Number(data.hypothetical_chat_count || 0)} chat(s) em paralelo</strong></div>
+        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Pool</th><th>Autonomia atual</th><th>Autonomia projetada</th><th>Risco antes do reset</th></tr></thead><tbody class="tabular">${rows}</tbody></table></div>
       `;
       return;
     }
@@ -226,68 +274,42 @@
         <tr>
           <td><strong>${core.esc(it.prompt_preview || it.prompt_text || `Tarefa ${idx + 1}`)}</strong></td>
           <td>${core.esc(it.recommended_model_name || core.modelLabel(it.recommended_model_id || ''))}</td>
-          <td class="tabular">${core.fmtUsd(it.usd_p50 ?? it.estimated_cost_usd ?? 0)}</td>
-          <td class="tabular">${it.quota_5h_p50 != null ? `${Number(it.quota_5h_p50).toFixed(1)}%` : '—'}</td>
+          <td>${core.fmtUsd(it.usd_p50 ?? 0)}</td>
+          <td>${it.quota_5h_p50 != null ? `${Number(it.quota_5h_p50).toFixed(1)}%` : '—'}</td>
         </tr>
       `).join('');
-      const totQ = totals.quota_5h_p50 != null ? `${Number(totals.quota_5h_p50).toFixed(1)}% da cota de 5h` : '';
-      const split = data.pool_split_suggestion ? ` · ${data.pool_split_suggestion}` : '';
       box.innerHTML = `
-        <div class="p-banner p-banner-info"><div class="p-banner-body"><strong>Lote de ${data.items.length} tarefa(s)</strong><span>Total estimado: ${core.fmtUsd(totals.usd_p50 || 0)}${totQ ? ` · ${totQ}` : ''}${core.esc(split)}</span></div></div>
-        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Tarefa</th><th>Modelo sugerido</th><th>Custo est.</th><th>Impacto 5h</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <div class="p-sub"><strong>Lote de ${data.items.length} tarefa(s)</strong> · Total estimado: <strong>${core.fmtUsd(totals.usd_p50 || 0)}</strong>${totals.quota_5h_p50 != null ? ` (~${Number(totals.quota_5h_p50).toFixed(1)}% da cota 5h)` : ''}</div>
+        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Tarefa</th><th>Modelo sugerido</th><th>Custo est.</th><th>Impacto 5h</th></tr></thead><tbody class="tabular">${rows}</tbody></table></div>
       `;
       return;
     }
 
-    const models = Array.isArray(data.models) ? data.models : Array.isArray(data.comparisons) ? data.comparisons : [];
+    const models = Array.isArray(data.models) ? data.models : [];
     const recId = data.recommended_model_id || '';
-    const recModelObj = models.find((m) => (m.model_id || m.model) === recId) || data.recommended || data.best || {};
-    const recName = data.recommended_model_name || recModelObj.display_name || core.modelLabel(recId || recModelObj.model || '');
+    const recModelObj = models.find((m) => (m.model_id || m.model) === recId) || {};
+    const recName = data.recommended_model_name || recModelObj.display_name || core.modelLabel(recId);
     const clsLabel = data.classification && data.classification.category_label ? ` (${data.classification.category_label})` : '';
-    const summaryText = data.summary || (recName && recName !== '—'
-      ? `Melhor opção${clsLabel}: ${recName} · ${core.fmtUsd(recModelObj.usd_p50 ?? recModelObj.estimated_cost_usd ?? 0)} · ~${Number(recModelObj.quota_5h_p50 ?? recModelObj.quota_impact_pct ?? 0).toFixed(1)}% da cota de 5h.`
-      : 'Estimativa concluída.');
+    const summaryText = `Melhor opção${clsLabel}: ${recName} · ${core.fmtUsd(recModelObj.usd_p50 ?? 0)} · ~${Number(recModelObj.quota_5h_p50 ?? 0).toFixed(1)}% da cota de 5h.`;
 
     const rowsHtml = models.map((m) => {
-      const mId = m.model_id || m.model || '';
+      const mId = m.model_id || '';
       const isRec = Boolean(m.recommended) || (recId && mId === recId);
-      const fpRaw = m.first_pass_rate ?? m.success_prob_pct ?? m.accuracy_pct;
+      const fpRaw = m.first_pass_rate;
       const fpPct = fpRaw != null ? (Number(fpRaw) <= 1 ? Number(fpRaw) * 100 : Number(fpRaw)) : NaN;
-      const qImpact = m.quota_5h_p50 ?? m.quota_impact_pct;
       return `
         <tr>
-          <td><strong>${core.esc(m.display_name || core.modelLabel(mId || m.name || 'Modelo'))}</strong></td>
-          <td class="tabular">${core.fmtUsd(m.usd_p50 ?? m.estimated_cost_usd ?? m.cost_usd ?? 0)}</td>
-          <td class="tabular">${qImpact != null && Number.isFinite(Number(qImpact)) ? `${Number(qImpact).toFixed(1)}%` : '—'}</td>
-          <td class="tabular">${Number.isFinite(fpPct) ? `${Math.round(fpPct)}%` : '—'}</td>
-          <td><span class="p-badge ${isRec ? 'p-badge-ok' : 'p-badge-neutral'}">${core.esc(m.note || (isRec ? 'Recomendado' : 'Alternativa'))}</span></td>
+          <td><strong>${core.esc(m.display_name || core.modelLabel(mId))}</strong> ${isRec ? '<span class="p-pill p-pill-brand">Recomendado</span>' : ''}</td>
+          <td>${core.fmtUsd(m.usd_p50 ?? 0)}</td>
+          <td>${m.quota_5h_p50 != null ? `${Number(m.quota_5h_p50).toFixed(1)}%` : '—'}</td>
+          <td style="color:var(--ok);font-weight:600">${Number.isFinite(fpPct) ? `${Math.round(fpPct)}%` : '—'}</td>
         </tr>
       `;
     }).join('');
 
     box.innerHTML = `
-      <div class="p-banner p-banner-info">
-        <div class="p-banner-body">
-          <strong>Resultado da simulação</strong>
-          <span>${core.esc(summaryText)}</span>
-        </div>
-      </div>
-      ${rowsHtml ? `
-        <div class="p-table-wrap">
-          <table class="p-table">
-            <thead>
-              <tr>
-                <th>Modelo</th>
-                <th>Custo est.</th>
-                <th>Impacto 5h</th>
-                <th>Acerto est.</th>
-                <th>Nota</th>
-              </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-        </div>
-      ` : ''}
+      <div class="p-banner p-banner-brand"><div class="p-banner-body"><div class="p-banner-title">Resultado da simulação</div><div class="p-banner-text">${core.esc(summaryText)}</div></div></div>
+      ${rowsHtml ? `<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Modelo</th><th>Custo est.</th><th>Impacto 5h</th><th>Acerto est.</th></tr></thead><tbody class="tabular">${rowsHtml}</tbody></table></div>` : ''}
     `;
   }
 
@@ -295,40 +317,41 @@
     const core = ns.core;
     const svg = root.querySelector('#pareto-svg');
     if (!svg) return;
-    const list = Array.isArray(points) ? points.filter((p) => Number.isFinite(Number(p.cost_usd ?? p.avg_cost_usd)) && Number.isFinite(Number(p.accuracy_pct ?? p.success_rate_pct))) : [];
+    const list = Array.isArray(points) ? points.filter((p) => Number.isFinite(Number(p.avg_cost_usd)) && Number.isFinite(Number(p.accuracy_pct))) : [];
     if (!list.length) {
-      svg.innerHTML = `<text x="280" y="112" text-anchor="middle" fill="var(--ink-3)" font-size="13">Sem amostras suficientes ainda para traçar o mapa.</text>`;
+      svg.innerHTML = `<text x="320" y="98" text-anchor="middle" fill="var(--ink-3)" font-size="13">Sem amostras suficientes ainda para traçar o mapa.</text>`;
       return;
     }
 
-    const padL = 48;
-    const padR = 24;
-    const padT = 18;
-    const padB = 34;
-    const w = 560 - padL - padR;
-    const h = 220 - padT - padB;
-    const maxCost = Math.max(0.05, ...list.map((p) => Number(p.cost_usd ?? p.avg_cost_usd ?? 0)));
+    const padL = 54, padR = 25, padT = 20, padB = 35;
+    const w = 640 - padL - padR;
+    const h = 190 - padT - padB;
+    const maxCost = Math.max(0.05, ...list.map((p) => Number(p.avg_cost_usd || 0)));
 
     const dots = list.map((p) => {
-      const cost = Number(p.cost_usd ?? p.avg_cost_usd ?? 0);
-      const acc = Math.max(0, Math.min(100, Number(p.accuracy_pct ?? p.success_rate_pct ?? 0)));
-      const cx = padL + (cost / maxCost) * w;
-      const cy = padT + (1 - acc / 100) * h;
-      const label = String(p.model || p.name || '').split('/').pop().slice(0, 18);
-      const fill = p.recommended ? 'var(--ok)' : 'var(--brand)';
+      const cost = Number(p.avg_cost_usd || 0);
+      const acc = Math.max(0, Math.min(100, Number(p.accuracy_pct || 0)));
+      const cx = padL + 10 + (cost / maxCost) * (w - 90);
+      const cy = padT + (1 - acc / 100) * (h - 10);
+      const label = `${String(p.model || '').slice(0, 18)} (${Math.round(acc)}%)`;
+      const fill = p.recommended ? 'var(--brand)' : 'var(--ok)';
       return `
         <g>
-          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${p.recommended ? 7 : 5}" fill="${fill}" opacity="0.9"></circle>
-          <text x="${(cx + 9).toFixed(1)}" y="${(cy + 4).toFixed(1)}" fill="var(--ink-2)" font-size="11">${core.esc(label)}</text>
+          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${p.recommended ? 7 : 5.5}" fill="${fill}" opacity="${p.recommended ? '1' : '0.82'}" />
+          <text x="${(cx + 10).toFixed(1)}" y="${(cy + 4).toFixed(1)}" fill="${p.recommended ? 'var(--ink)' : 'var(--ink-2)'}" font-size="12" font-weight="${p.recommended ? '600' : '400'}">${core.esc(label)}</text>
         </g>
       `;
     }).join('');
 
     svg.innerHTML = `
-      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + h}" stroke="var(--border-strong)" stroke-width="1" />
-      <line x1="${padL}" y1="${padT + h}" x2="${padL + w}" y2="${padT + h}" stroke="var(--border-strong)" stroke-width="1" />
-      <text x="${padL + w / 2}" y="212" text-anchor="middle" fill="var(--ink-3)" font-size="11">Custo médio por tarefa (menor à esquerda)</text>
-      <text x="14" y="${padT + h / 2}" text-anchor="middle" fill="var(--ink-3)" font-size="11" transform="rotate(-90 14 ${padT + h / 2})">Acerto (%)</text>
+      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + h}" stroke="currentColor" stroke-opacity="0.16" />
+      <line x1="${padL}" y1="${padT + h}" x2="615" y2="${padT + h}" stroke="currentColor" stroke-opacity="0.16" />
+      <line x1="${padL}" y1="60" x2="615" y2="60" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="4 4" />
+      <line x1="${padL}" y1="108" x2="615" y2="108" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="4 4" />
+      <rect x="58" y="22" width="220" height="58" rx="10" fill="var(--ok-soft)" opacity="0.72" />
+      <text x="68" y="39" fill="var(--ok)" font-size="12" font-weight="600">Zona ideal (barato + confiável)</text>
+      <text x="58" y="177" fill="var(--ink-3)" font-size="12">Menor custo de cota → Maior custo</text>
+      <text x="14" y="92" fill="var(--ink-3)" font-size="12" transform="rotate(-90 16 92)">Acerto 1ª</text>
       ${dots}
     `;
   }
@@ -339,6 +362,7 @@
     const grid = root.querySelector('#archetype-guide-grid');
     const tbody = root.querySelector('#bandit-ranking-body');
     const hub = root.querySelector('#recommendations-hub');
+    const sub = root.querySelector('#recommendations-sub');
     const badge = root.querySelector('#bandit-progress-badge');
     const prioSel = root.querySelector('#models-priority-sel');
     if (prioSel && globalState && globalState.settings && globalState.settings.lambdaProfile) {
@@ -359,6 +383,8 @@
     const guides = rawGuides.map((g) => {
       const key = g.task_archetype || g.category_key || g.scope_key || g.archetype || g.key || 'general';
       const meta = catMeta[key] || {};
+      const fpRaw = g.first_pass_rate;
+      const hitPct = fpRaw != null ? Math.round(Number(fpRaw) <= 1 ? Number(fpRaw) * 100 : Number(fpRaw)) : null;
       return {
         key,
         label: g.category_label || meta.label || copy.humanizeArchetype(key),
@@ -366,27 +392,30 @@
         modelId: g.recommended_model_id || g.recommended_model || g.model || '',
         samples: Number(g.arm_samples ?? g.samples ?? 0),
         quotaPerTask: g.estimated_quota_5h_per_task_pct,
-        reason: g.reason || (g.arm_samples ? `${g.arm_samples} tarefas observadas` : 'Baseado no catálogo inicial'),
+        hitPct,
       };
     });
 
     const selectedKey = ctx.state.selectedArchetype || (guides[0] && guides[0].key) || '';
-
     if (grid) {
       if (!guides.length) {
         grid.innerHTML = `<div class="p-empty">Continue usando os agentes para montar seu guia personalizado por tipo de tarefa.</div>`;
       } else {
-        grid.innerHTML = guides.slice(0, 12).map((g) => {
+        grid.innerHTML = guides.slice(0, 9).map((g) => {
           const isSel = g.key === selectedKey;
-          const qHint = g.quotaPerTask != null ? ` · ~${Number(g.quotaPerTask).toFixed(1)}% da cota 5h` : '';
+          const qTxt = g.quotaPerTask != null ? `~${Number(g.quotaPerTask).toFixed(1)}% / tarefa` : copy.humanizeTier(g.tier);
+          const hitTxt = g.hitPct != null ? `${g.hitPct}% acerto 1ª` : copy.humanizeTier(g.tier);
           return `
-            <button type="button" class="p-card p-guide-card ${isSel ? 'is-active' : ''}" data-select-archetype="${core.esc(g.key)}">
-              <div class="p-guide-top">
-                <strong>${core.esc(g.label)}</strong>
-                <span class="p-badge p-badge-brand">${core.esc(copy.humanizeTier(g.tier))}</span>
+            <button type="button" class="p-rec-card ${isSel ? 'selected is-active' : ''}" data-select-archetype="${core.esc(g.key)}">
+              <div class="p-row-between">
+                <span class="p-muted" style="font-size:12px;font-weight:500">${core.esc(g.label)}</span>
+                <span class="p-subtle tabular" style="font-size:12px">${g.samples} tarefas</span>
               </div>
-              <div class="p-guide-model">${core.esc(core.modelLabel(g.modelId) || 'Automático')}</div>
-              <span class="p-subtle">${core.esc(g.reason + qHint)}</span>
+              <div style="font-size:14px;font-weight:600">${core.esc(core.modelLabel(g.modelId) || 'Automático')}</div>
+              <div class="p-row-between tabular" style="font-size:12px">
+                <span style="color:var(--ok);font-weight:600">${core.esc(hitTxt)}</span>
+                <span class="p-muted">${core.esc(qTxt)}</span>
+              </div>
             </button>
           `;
         }).join('');
@@ -397,50 +426,52 @@
     const matrix = Array.isArray(globalState && globalState.archetype_matrix) ? globalState.archetype_matrix : [];
     let rows = activeGuide ? matrix.filter((r) => r.task_archetype === activeGuide.key) : [];
     if (!rows.length) {
-      // Aggregate across all archetypes by model_id so the table & efficiency map always show real data
       const byModel = {};
       matrix.forEach((r) => {
         const mid = r.model_id || '';
         if (!mid) return;
-        if (!byModel[mid]) byModel[mid] = { model_id: mid, task_count: 0, fp_sum: 0, usd_sum: 0 };
+        if (!byModel[mid]) byModel[mid] = { model_id: mid, tier: r.tier || 'T2', task_count: 0, fp_sum: 0, usd_sum: 0, q_sum: 0 };
         const cnt = Number(r.task_count || 0);
         byModel[mid].task_count += cnt;
         byModel[mid].fp_sum += Number(r.first_pass_rate || 0) * cnt;
         byModel[mid].usd_sum += Number(r.avg_usd || 0) * cnt;
+        byModel[mid].q_sum += Number(r.avg_quota_5h_pct || 0) * cnt;
       });
       rows = Object.keys(byModel).map((mid) => {
-        const agg = byModel[mid];
-        const denom = Math.max(1, agg.task_count);
-        return {
-          model_id: mid,
-          task_count: agg.task_count,
-          first_pass_rate: agg.fp_sum / denom,
-          avg_usd: agg.usd_sum / denom,
-        };
+        const a = byModel[mid];
+        const d = Math.max(1, a.task_count);
+        return { model_id: mid, tier: a.tier, task_count: a.task_count, first_pass_rate: a.fp_sum / d, avg_usd: a.usd_sum / d, avg_quota_5h_pct: a.q_sum / d };
       });
     }
 
     const ranking = rows.map((r) => {
-      const mid = r.model_id || r.model || '';
-      const fp = Number(r.first_pass_rate ?? r.accuracy_pct ?? 0);
+      const mid = r.model_id || '';
+      const fp = Number(r.first_pass_rate || 0);
+      const qPct = Number(r.avg_quota_5h_pct || 0);
       return {
         model: core.modelLabel(mid),
-        model_id: mid,
+        tier: r.tier || 'T2',
         accuracy_pct: fp <= 1 ? fp * 100 : fp,
-        avg_cost_usd: Number(r.avg_usd ?? r.avg_cost_usd ?? r.cost_usd ?? 0),
-        samples: Number(r.task_count ?? r.samples ?? 0),
+        avg_cost_usd: Number(r.avg_usd || 0),
+        quota_pct: qPct,
+        tasks_per_cycle: qPct > 0 ? Math.round(100 / qPct) : null,
+        samples: Number(r.task_count || 0),
         recommended: Boolean(activeGuide && activeGuide.modelId && mid === activeGuide.modelId),
       };
     }).sort((a, b) => b.samples - a.samples);
 
     if (hub) {
-      hub.textContent = activeGuide
-        ? `Comparativo para ${activeGuide.label}`
+      hub.innerHTML = activeGuide
+        ? `${core.esc(activeGuide.label)} → Recomendado: <span style="color:var(--brand-ink)">${core.esc(core.modelLabel(activeGuide.modelId))}</span>`
         : 'Comparativo geral dos modelos usados recentemente';
     }
+    if (sub) {
+      sub.textContent = 'Comparativo real de taxa de acerto de primeira, impacto na cota de 5h e rendimento por ciclo.';
+    }
     if (badge) {
-      const totalSamples = ranking.reduce((acc, r) => acc + Number(r.samples || 0), 0);
-      badge.textContent = totalSamples >= 15 ? `Confiável (${totalSamples} amostras)` : `Aprendendo (${totalSamples} amostras)`;
+      const totalSamples = ranking.reduce((acc, r) => acc + r.samples, 0);
+      badge.className = `p-pill ${totalSamples >= 15 ? 'p-pill-ok' : 'p-pill-neutral'}`;
+      badge.textContent = totalSamples >= 15 ? `Base confiável (${totalSamples} tarefas)` : `Aprendendo (${totalSamples} tarefas)`;
     }
     if (tbody) {
       if (!ranking.length) {
@@ -448,11 +479,11 @@
       } else {
         tbody.innerHTML = ranking.map((r) => `
           <tr>
-            <td><strong>${core.esc(r.model || 'Modelo')}</strong></td>
-            <td class="tabular">${Number.isFinite(r.accuracy_pct) ? `${Math.round(r.accuracy_pct)}%` : '—'}</td>
-            <td class="tabular">${core.fmtUsd(r.avg_cost_usd)}</td>
-            <td class="tabular">${r.samples}</td>
-            <td><span class="p-badge ${r.recommended ? 'p-badge-ok' : 'p-badge-neutral'}">${r.recommended ? 'Recomendado' : 'Observado'}</span></td>
+            <td><strong>${core.esc(r.model)}</strong> ${r.recommended ? '<span class="p-pill p-pill-brand">Recomendado</span>' : ''}</td>
+            <td class="p-muted">${core.esc(copy.humanizeTier(r.tier))}</td>
+            <td style="color:var(--ok);font-weight:600">${Math.round(r.accuracy_pct)}%</td>
+            <td>${r.quota_pct > 0 ? `${r.quota_pct.toFixed(1)}%` : core.fmtUsd(r.avg_cost_usd)}</td>
+            <td class="p-muted">${r.tasks_per_cycle ? `~${r.tasks_per_cycle} tarefas` : `${r.samples} amostras`}</td>
           </tr>
         `).join('');
       }
@@ -466,76 +497,86 @@
     const copy = ns.copy;
     const tracksEl = root.querySelector('#runway-tracks-list');
     const plansEl = root.querySelector('#pred-burndown-list');
+    const surplusEl = root.querySelector('#runway-surplus-box');
+    const statusPill = root.querySelector('#runway-status-pill');
 
     const accounts = Array.isArray(globalState && globalState.accounts) ? globalState.accounts : [];
     const activeId = (globalState && globalState.active_account_id) || '';
     const predRunway = (globalState && globalState.predictions && globalState.predictions.runway_by_pool) || {};
 
+    let warnings = 0;
     if (tracksEl) {
       if (!accounts.length) {
         tracksEl.innerHTML = `<div class="p-empty">Cadastre suas contas para ver a previsão de cada ciclo.</div>`;
       } else {
         tracksEl.innerHTML = accounts.map((acc) => {
           const accId = acc.id || acc.account_id || '';
-          const accName = acc.label || acc.display_name || acc.name || accId;
+          const accName = acc.label || acc.name || accId;
           const isActive = accId === activeId;
-          const rows = ['gemini', 'claude_gpt'].map((poolKey) => {
-            const wins = core.getAccountQuotaWindows(globalState, accId, poolKey);
-            const win5h = wins.win5h || {};
-            const pct = win5h.estimated_remaining_pct != null ? Number(win5h.estimated_remaining_pct) : NaN;
-            const rw = isActive ? (predRunway[poolKey] || {}) : {};
-            const rwInfo = copy.humanizeRunway(rw, win5h);
-            const resetInfo = copy.humanizeReset(win5h);
-            const surplus = Number(rw.surplus_pct_at_reset);
-            const hoursLeft = Number(rw.hours_to_reset);
-            const resetMarkerPct = Number.isFinite(hoursLeft) && hoursLeft > 0
-              ? Math.max(12, Math.min(95, 100 - (hoursLeft / 5) * 100))
-              : 75;
-            return `
-              <div class="p-runway-row">
-                <div class="p-runway-head">
-                  <span><strong>${poolKey === 'claude_gpt' ? 'Claude / GPT' : 'Gemini'}</strong> · ${core.esc(rwInfo.text)}</span>
-                  <span class="p-subtle">${core.esc(resetInfo.text)}${Number.isFinite(surplus) && surplus > 0 ? ` · Cota sobrando antes do reset: ~${Math.round(surplus)}%` : ''}</span>
-                </div>
-                <div class="p-runway-track">
-                  <div class="p-bar-fill p-fill-${rwInfo.tone}" style="width:${Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0}%"></div>
-                  <span class="p-runway-marker" style="left:${resetMarkerPct.toFixed(0)}%" title="Progresso da janela até renovação"></span>
-                </div>
-              </div>
-            `;
-          }).join('');
+          const wins = core.getAccountQuotaWindows(globalState, accId, 'gemini');
+          const win5h = wins.win5h || {};
+          const pct = win5h.estimated_remaining_pct != null ? Number(win5h.estimated_remaining_pct) : 0;
+          const rw = isActive ? (predRunway.gemini || {}) : {};
+          const rwInfo = copy.humanizeRunway(rw, win5h);
+          const resetInfo = copy.humanizeReset(win5h);
+          if (rwInfo.tone === 'warn' || rwInfo.tone === 'danger') warnings++;
+          const fillColor = rwInfo.tone === 'danger' ? 'var(--danger)' : rwInfo.tone === 'warn' ? 'var(--warn)' : 'var(--ok)';
+          const hoursLeft = Number(rw.hours_to_reset);
+          const markerLeft = Number.isFinite(hoursLeft) && hoursLeft > 0 ? Math.max(12, Math.min(94, 100 - (hoursLeft / 5) * 100)) : 0;
           return `
-            <div class="p-card p-stack">
-              <div class="p-row-between"><strong>${core.esc(accName)}</strong>${isActive ? '<span class="p-badge p-badge-brand">Ativa</span>' : ''}</div>
-              ${rows}
+            <div class="p-stack-sm" style="font-size:12px">
+              <div class="p-row-between">
+                <strong>${core.esc(accName)} · Gemini 5h</strong>
+                <span class="tabular" style="color:${fillColor};font-weight:600">${core.esc(rwInfo.text)} · ${core.esc(resetInfo.text)}</span>
+              </div>
+              <div class="p-runway-track">
+                <div class="p-runway-bar" style="width:${Math.max(0, Math.min(100, pct))}%;background:${fillColor}"></div>
+                ${markerLeft > 0 ? `<div class="p-runway-marker" style="left:${markerLeft.toFixed(0)}%" title="Horário estimado de renovação"></div>` : ''}
+              </div>
             </div>
           `;
         }).join('');
       }
     }
 
+    if (statusPill) {
+      statusPill.className = `p-pill ${warnings > 0 ? 'p-pill-warn' : 'p-pill-ok'}`;
+      statusPill.textContent = warnings > 0 ? `${warnings} atenção` : 'Estável';
+    }
+
+    if (surplusEl) {
+      const cgWins = core.getAccountQuotaWindows(globalState, activeId, 'claude_gpt');
+      const cgPct = cgWins.win5h && cgWins.win5h.estimated_remaining_pct != null ? Math.round(Number(cgWins.win5h.estimated_remaining_pct)) : 100;
+      const activeName = core.accountLabel(globalState, activeId);
+      surplusEl.innerHTML = `
+        <div class="p-row-between">
+          <span style="font-size:12px;font-weight:600">Cota sobrando antes do reset</span>
+          <span class="p-pill p-pill-ok">Oportunidade</span>
+        </div>
+        <p class="p-muted" style="margin:0;font-size:12px;line-height:1.5">
+          O pool <strong style="color:var(--ink)">Claude / GPT</strong> de ${core.esc(activeName)} está em <strong style="color:var(--ink)">${cgPct}%</strong>. Use esse espaço em revisões complexas sem encostar no pool Gemini.
+        </p>
+      `;
+    }
+
     if (plansEl) {
       const plans = Array.isArray(globalState && globalState.predictions && globalState.predictions.active_plans_burndown)
         ? globalState.predictions.active_plans_burndown
-        : Array.isArray(globalState && globalState.active_plans) ? globalState.active_plans : [];
+        : [];
       if (!plans.length) {
         plansEl.innerHTML = `<div class="p-empty">Nenhum plano ativo detectado no momento.</div>`;
       } else {
         plansEl.innerHTML = plans.map((pl) => {
-          const steps = Array.isArray(pl.steps) ? pl.steps : [];
-          const remSteps = Number(pl.remaining_steps_count ?? steps.length);
-          const estPct = Number(pl.total_remaining_plan_pct_p50 ?? 0);
-          const pct = Number.isFinite(Number(pl.progress_pct)) ? Number(pl.progress_pct) : Math.max(8, Math.min(100, estPct));
+          const remSteps = Number(pl.remaining_steps_count || 0);
+          const estPct = Number(pl.total_remaining_plan_pct_p50 || 0);
+          const barW = Math.max(12, Math.min(100, 100 - remSteps * 15));
           return `
-            <div class="p-card p-stack">
-              <div class="p-quota-row-top">
-                <strong>${core.esc(pl.chat_label || pl.title || pl.name || 'Plano ativo')}</strong>
-                <span class="tabular p-muted">${remSteps} etapa(s) restante(s) · ~${estPct.toFixed(1)}% da cota 5h</span>
+            <div class="p-sub p-stack-sm">
+              <div class="p-row-between" style="font-size:12px">
+                <strong>${core.esc(pl.chat_label || pl.project_scope || 'Plano em andamento')}</strong>
+                <span class="p-muted tabular">${remSteps} etapa(s) restante(s) · est. ~${estPct.toFixed(1)}% cota</span>
               </div>
-              <div class="p-bar">
-                <div class="p-bar-fill p-fill-brand" style="width:${Math.max(0, Math.min(100, pct))}%"></div>
-              </div>
-              <span class="p-subtle">${core.esc(pl.project_scope ? `Projeto: ${pl.project_scope}` : (pl.eta_label || 'Em andamento'))}</span>
+              <div class="p-bar p-bar-sm"><div class="p-bar-fill p-fill-brand" style="width:${barW}%"></div></div>
             </div>
           `;
         }).join('');
@@ -564,7 +605,9 @@
       if (detailBtn) {
         ctx.state.modelsDetail = detailBtn.getAttribute('data-models-detail') || 'task';
         root.querySelectorAll('[data-models-detail]').forEach((b) => {
-          b.classList.toggle('is-active', b === detailBtn);
+          const act = b === detailBtn;
+          b.classList.toggle('active', act);
+          b.classList.toggle('is-active', act);
         });
         if (ctx.rerender) ctx.rerender();
         return;
@@ -585,14 +628,28 @@
         const rawBatch = (root.querySelector('#sim-batch-text') || {}).value || '';
         const parallelChats = Number((root.querySelector('#sim-parallel-count') || {}).value || 2);
         const pool = (root.querySelector('#sim-pool-sel') || {}).value || 'gemini';
+        const tier = (root.querySelector('#sim-tier-sel') || {}).value || '';
+        const project = (root.querySelector('#sim-project-sel') || {}).value || '';
+        const ctxTokens = Number((root.querySelector('#sim-ctx-sel') || {}).value || 0);
+        const category = (root.querySelector('#sim-cat-sel') || {}).value || '';
         const complexity = (root.querySelector('#sim-complexity-sel') || {}).value || 'auto';
+        const execMode = (root.querySelector('#sim-exec-sel') || {}).value || 'auto';
 
         if (!ctx.transport) return;
-        const payload = { mode, pool, use_llm_refiner: useAi };
+        const payload = {
+          mode,
+          pool,
+          project_name: project,
+          context_tokens: ctxTokens,
+          category,
+          execution_mode: execMode,
+          use_llm_refiner: useAi,
+        };
         if (mode === 'batch') {
           payload.prompts = rawBatch.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
         } else if (mode === 'concurrency') {
           payload.extra_chats = parallelChats;
+          if (tier) payload.tier = tier;
         } else {
           payload.prompt_text = rawSingle;
           if (complexity !== 'auto') {
@@ -602,21 +659,14 @@
         btn.disabled = true;
         try {
           const res = await ctx.transport.simulatePrompt(payload);
+          const hint = root.querySelector('#sim-status-hint');
+          if (hint) hint.textContent = useAi ? 'Refinado com análise profunda' : 'Recalculado agora · 0 tokens gastos';
           _renderSimResult(root, res || {}, mode);
         } catch (err) {
-          if (ctx.showToast) {
-            ctx.showToast({ title: 'Falha na simulação', body: String(err.message || err), tone: 'danger' });
-          }
+          if (ctx.showToast) ctx.showToast({ title: 'Falha na simulação', body: String(err.message || err), tone: 'danger' });
         } finally {
           btn.disabled = false;
         }
-      }
-    });
-
-    root.addEventListener('input', (ev) => {
-      if (ev.target && ev.target.id === 'sim-parallel-count') {
-        const valEl = root.querySelector('#sim-parallel-val');
-        if (valEl) valEl.textContent = `+${ev.target.value} chats`;
       }
     });
 
@@ -637,6 +687,25 @@
     if (ctx.state.pendingSimMode) {
       _setSimMode(ctx, root, ctx.state.pendingSimMode);
       ctx.state.pendingSimMode = null;
+    }
+    const sampleEl = root.querySelector('#planejar-sample-count');
+    const totalTasks = Number((globalState && globalState.kpis && globalState.kpis.total_tasks) || 0);
+    if (sampleEl) {
+      sampleEl.textContent = totalTasks > 0 ? `Baseado em ${totalTasks} tarefas reais do seu histórico` : 'Baseado no catálogo inicial';
+    }
+    const projSel = root.querySelector('#sim-project-sel');
+    if (projSel && projSel.options.length <= 1 && globalState && Array.isArray(globalState.recent_sessions)) {
+      const seen = {};
+      globalState.recent_sessions.forEach((s) => {
+        const p = s.repo_name || s.project_name || '';
+        if (p && !seen[p]) {
+          seen[p] = true;
+          const opt = document.createElement('option');
+          opt.value = p;
+          opt.textContent = p;
+          projSel.appendChild(opt);
+        }
+      });
     }
     setSubTab(ctx, ctx.state.planejarSub || 'sim');
     _renderModelsGuide(ctx, root, globalState || {});

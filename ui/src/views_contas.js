@@ -4,42 +4,60 @@
   var copy = ns.copy;
   var core = ns.core;
 
-  var timelineZoom = '24h';
+  var timelineZoom = '7d';
   var editingAccountId = null;
-  var showLiveInference = true;
+  var showLiveInference = false;
 
   function template() {
     return (
-      '<section class="p-stack" id="contas-root">' +
-      '  <div class="p-card">' +
-      '    <div class="p-row-between p-mb-8">' +
-      '      <div><div class="p-card-title">Contas configuradas</div><div class="p-card-sub">Renomeie contas, alterne a conta ativa ou calibre manualmente.</div></div>' +
-      '      <button type="button" class="p-btn p-btn-secondary p-btn-sm" id="contas-exhaust-btn">Cota acabou → Trocar</button>' +
-      '    </div>' +
-      '    <div class="p-row" style="gap:10px;flex-wrap:wrap" id="contas-chips"></div>' +
-      '  </div>' +
-      '  <div class="p-banner p-banner-info" id="contas-accuracy-banner">' +
-      '    <div style="flex:1"><strong>Precisão das estimativas: <span id="contas-acc-pct">Aprendendo</span></strong> — quanto mais você calibra quando necessário, mais exata fica a previsão de autonomia.</div>' +
-      '    <label class="p-chip p-clickable"><input type="checkbox" id="contas-live-inf" checked> Mostrar inferências ao vivo</label>' +
-      '  </div>' +
-      '  <div class="p-card">' +
-      '    <div class="p-row-between p-mb-8">' +
-      '      <div><div class="p-card-title">Linha do tempo multi-conta</div><div class="p-card-sub">Saldo atual e ritmo das contas no ciclo de 5h</div></div>' +
-      '      <div class="p-seg" id="contas-timeline-zoom">' +
-      '        <button type="button" class="p-seg-btn active" data-zoom="24h">24h</button>' +
-      '        <button type="button" class="p-seg-btn" data-zoom="7d">7d</button>' +
-      '        <button type="button" class="p-seg-btn" data-zoom="30d">30d</button>' +
+      '<div class="p-view" id="contas-root">' +
+      '  <section class="p-panel p-stack-lg">' +
+      '    <div class="p-panel-head">' +
+      '      <div>' +
+      '        <h2 class="p-panel-title">Contas e linha do tempo de uso</h2>' +
+      '        <p class="p-section-sub">Alterne entre contas, edite nomes ou registre o percentual real exibido no painel do Antigravity.</p>' +
+      '      </div>' +
+      '      <div class="p-seg" id="contas-timeline-zoom" role="group" aria-label="Zoom da linha do tempo">' +
+      '        <button type="button" class="p-seg-btn" data-zoom="24h">24h</button>' +
+      '        <button type="button" class="p-seg-btn active is-active" data-zoom="7d">7 dias</button>' +
+      '        <button type="button" class="p-seg-btn" data-zoom="30d">30 dias</button>' +
       '      </div>' +
       '    </div>' +
-      '    <svg id="timeline-svg" viewBox="0 0 720 120" style="width:100%;height:120px;display:block"></svg>' +
-      '  </div>' +
-      '  <div class="p-card">' +
-      '    <div class="p-card-title p-mb-8">Histórico de conferências de cota</div>' +
-      '    <div class="p-table-wrap"><table class="p-table"><thead><tr>' +
-      '      <th>Data</th><th>Conta</th><th>Pool / Janela</th><th>Saldo</th><th>Origem</th><th>Ação</th>' +
-      '    </tr></thead><tbody id="contas-cal-tbody"></tbody></table></div>' +
-      '  </div>' +
-      '</section>'
+      '    <div id="contas-chips" class="p-row" style="gap:10px"></div>' +
+      '    <div class="p-sub p-stack-sm">' +
+      '      <div class="p-row-between p-subtle" style="font-size:12px">' +
+      '        <span id="contas-tl-title">Linha do tempo multi-conta (últimos 7 dias)</span>' +
+      '        <span id="contas-tl-legend"></span>' +
+      '      </div>' +
+      '      <svg id="timeline-svg" viewBox="0 0 760 54" style="width:100%;height:50px;display:block"></svg>' +
+      '    </div>' +
+      '    <div class="p-sub p-row-between" style="gap:10px">' +
+      '      <div class="p-row" style="gap:8px">' +
+      '        <select id="contas-quick-pool" class="p-select" aria-label="Pool"><option value="gemini">Pool: Gemini</option><option value="claude_gpt">Pool: Claude / GPT</option></select>' +
+      '        <select id="contas-quick-win" class="p-select" aria-label="Ciclo"><option value="5h">Ciclo de 5h</option><option value="weekly">Semanal</option></select>' +
+      '        <input id="contas-quick-pct" class="p-input tabular" style="width:82px" type="number" min="0" max="100" placeholder="%" aria-label="Percentual atual" />' +
+      '        <input id="contas-quick-reset" class="p-input" style="width:170px" type="text" placeholder="Reset: 3h30 ou 16:51…" aria-label="Quando reseta" />' +
+      '        <button type="button" id="contas-quick-save" class="p-btn p-btn-primary p-btn-sm">Registrar %</button>' +
+      '      </div>' +
+      '      <button type="button" class="p-btn p-btn-warn p-btn-sm" id="contas-exhaust-btn">Cota acabou → Trocar</button>' +
+      '    </div>' +
+      '  </section>' +
+      '  <section class="p-panel p-stack">' +
+      '    <div class="p-panel-head">' +
+      '      <div>' +
+      '        <h3 class="p-panel-title-sm">Histórico de conferências de cota</h3>' +
+      '        <p class="p-section-sub">Precisão atual das estimativas: <strong id="contas-acc-pct" style="color:var(--ok)">Aprendendo</strong> <span id="contas-acc-meta" class="p-subtle"></span></p>' +
+      '      </div>' +
+      '      <button type="button" class="p-btn p-btn-sm" id="contas-live-inf-btn">Mostrar estimativas ao vivo</button>' +
+      '    </div>' +
+      '    <div class="p-table-wrap">' +
+      '      <table class="p-table">' +
+      '        <thead><tr><th>Horário</th><th>Conta</th><th>Pool / Ciclo</th><th>Origem</th><th>Antes → Agora</th><th>Acertividade</th><th>Ação</th></tr></thead>' +
+      '        <tbody id="contas-cal-tbody" class="tabular"></tbody>' +
+      '      </table>' +
+      '    </div>' +
+      '  </section>' +
+      '</div>'
     );
   }
 
@@ -54,10 +72,7 @@
       var wins = core.getAccountQuotaWindows(state, aid, 'gemini');
       var pct = Number(wins.win5h && wins.win5h.estimated_remaining_pct);
       var score = Number.isFinite(pct) ? pct : 100;
-      if (score > bestPct) {
-        bestPct = score;
-        bestId = aid;
-      }
+      if (score > bestPct) { bestPct = score; bestId = aid; }
     });
     return bestId;
   }
@@ -89,7 +104,7 @@
           if (accId && newName && ctx.transport && ctx.transport.upsertAccount) {
             ctx.transport.upsertAccount({ account_id: accId, label: newName }).then(function () {
               editingAccountId = null;
-              if (ctx.showToast) ctx.showToast('Conta renomeada', 'ok');
+              if (ctx.showToast) ctx.showToast({ title: 'Conta renomeada', body: 'Nome atualizado para "' + newName + '".', tone: 'ok' });
               ctx.refresh();
             }).catch(function () {
               if (ctx.showToast) ctx.showToast('Erro ao renomear conta', 'danger');
@@ -97,16 +112,11 @@
           }
           return;
         }
-        var calBtn = e.target.closest('[data-cal-acc]');
-        if (calBtn && ctx.openCalModal) {
-          ctx.openCalModal(calBtn.getAttribute('data-cal-acc'));
-          return;
-        }
         var swBtn = e.target.closest('[data-switch-acc]');
         if (swBtn && ctx.transport && ctx.transport.switchAccount) {
           var targetId = swBtn.getAttribute('data-switch-acc');
           ctx.transport.switchAccount({ target_account_id: targetId }).then(function () {
-            if (ctx.showToast) ctx.showToast('Conta ativa alterada', 'ok');
+            if (ctx.showToast) ctx.showToast({ title: 'Conta ativa alterada', body: 'Agora acompanhando ' + core.accountLabel(ctx.state, targetId) + '.', tone: 'ok' });
             ctx.refresh();
           }).catch(function () {
             if (ctx.showToast) ctx.showToast('Erro ao trocar conta', 'danger');
@@ -126,6 +136,36 @@
       });
     }
 
+    var quickSave = root.querySelector('#contas-quick-save');
+    if (quickSave) {
+      quickSave.addEventListener('click', function () {
+        if (!ctx.transport || !ctx.transport.calibrateQuota) return;
+        var pool = (root.querySelector('#contas-quick-pool') || {}).value || 'gemini';
+        var win = (root.querySelector('#contas-quick-win') || {}).value || '5h';
+        var pctRaw = (root.querySelector('#contas-quick-pct') || {}).value;
+        var resetRaw = (root.querySelector('#contas-quick-reset') || {}).value || '';
+        if (pctRaw === '' && !resetRaw) {
+          if (ctx.showToast) ctx.showToast('Informe o % ou o horário de reset', 'warn');
+          return;
+        }
+        var payload = {
+          account_id: (ctx.state && ctx.state.active_account_id) || '',
+          pool: pool,
+          window: win,
+          reset_only: pctRaw === ''
+        };
+        if (pctRaw !== '') payload.remaining_pct = Math.max(0, Math.min(100, Number(pctRaw)));
+        var parsedReset = ns.overlays && ns.overlays.parseResetInput ? ns.overlays.parseResetInput(resetRaw) : null;
+        if (parsedReset) Object.assign(payload, parsedReset);
+        ctx.transport.calibrateQuota(payload).then(function () {
+          if (ctx.showToast) ctx.showToast({ title: 'Cota calibrada', body: 'Estimativa atualizada para a conta ativa.', tone: 'ok' });
+          ctx.refresh();
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast('Erro ao calibrar cota', 'danger');
+        });
+      });
+    }
+
     var exhaustBtn = root.querySelector('#contas-exhaust-btn');
     if (exhaustBtn) {
       exhaustBtn.addEventListener('click', function () {
@@ -135,13 +175,9 @@
           if (ctx.showToast) ctx.showToast('Nenhuma outra conta disponível para trocar', 'warn');
           return;
         }
-        var pool = (ctx.state && ctx.state.selectedPool) || 'gemini';
-        ctx.transport.switchAccount({
-          target_account_id: nextId,
-          exhausted_window: '5h',
-          pool: pool
-        }).then(function () {
-          if (ctx.showToast) ctx.showToast('Cota marcada como esgotada e conta trocada', 'ok');
+        var pool = (root.querySelector('#contas-quick-pool') || {}).value || 'gemini';
+        ctx.transport.switchAccount({ target_account_id: nextId, exhausted_window: '5h', pool: pool }).then(function () {
+          if (ctx.showToast) ctx.showToast({ title: 'Troca registrada', body: 'Cota 5h marcada em 0% e conta trocada para ' + core.accountLabel(ctx.state, nextId) + '.', tone: 'warn' });
           ctx.refresh();
         }).catch(function () {
           if (ctx.showToast) ctx.showToast('Não foi possível trocar automaticamente', 'warn');
@@ -154,18 +190,20 @@
       zoomBar.addEventListener('click', function (e) {
         var btn = e.target.closest('[data-zoom]');
         if (!btn) return;
-        timelineZoom = btn.getAttribute('data-zoom') || '24h';
+        timelineZoom = btn.getAttribute('data-zoom') || '7d';
         zoomBar.querySelectorAll('.p-seg-btn').forEach(function (b) {
-          b.classList.toggle('active', b === btn);
+          var act = b === btn;
+          b.classList.toggle('active', act);
+          b.classList.toggle('is-active', act);
         });
         render(ctx, ctx.state);
       });
     }
 
-    var liveInf = root.querySelector('#contas-live-inf');
-    if (liveInf) {
-      liveInf.addEventListener('change', function () {
-        showLiveInference = Boolean(liveInf.checked);
+    var liveBtn = root.querySelector('#contas-live-inf-btn');
+    if (liveBtn) {
+      liveBtn.addEventListener('click', function () {
+        showLiveInference = !showLiveInference;
         render(ctx, ctx.state);
       });
     }
@@ -175,12 +213,11 @@
       tbody.addEventListener('click', function (e) {
         var del = e.target.closest('[data-del-cal]');
         if (!del || !ctx.transport || !ctx.transport.deleteCalibration) return;
-        var calId = del.getAttribute('data-del-cal');
-        ctx.transport.deleteCalibration(Number(calId)).then(function () {
-          if (ctx.showToast) ctx.showToast('Calibração removida', 'ok');
+        ctx.transport.deleteCalibration(Number(del.getAttribute('data-del-cal'))).then(function () {
+          if (ctx.showToast) ctx.showToast('Conferência removida', 'ok');
           ctx.refresh();
         }).catch(function () {
-          if (ctx.showToast) ctx.showToast('Erro ao remover calibração', 'danger');
+          if (ctx.showToast) ctx.showToast('Erro ao remover conferência', 'danger');
         });
       });
     }
@@ -191,6 +228,9 @@
     var state = globalState || ctx.state || {};
     var accounts = Array.isArray(state.accounts) ? state.accounts : [];
     var activeId = state.active_account_id || '';
+    var defaultColors = ['var(--brand)', 'var(--ok)', 'var(--ink-3)'];
+    var colorByAcc = {};
+    accounts.forEach(function (a, i) { colorByAcc[a.id] = a.color_token || defaultColors[i % defaultColors.length]; });
 
     var chips = root.querySelector('#contas-chips');
     if (chips) {
@@ -203,87 +243,116 @@
           var label = acc.label || acc.name || id;
           if (editingAccountId === id) {
             return (
-              '<div class="p-card p-row" style="gap:6px;padding:10px 12px">' +
-              '  <input id="contas-rename-input" class="p-input" style="width:140px" value="' + core.esc(label) + '" maxlength="40">' +
+              '<div class="p-sub p-row" style="gap:6px;padding:6px 10px">' +
+              '  <input id="contas-rename-input" class="p-input" style="width:120px;padding:4px 8px" value="' + core.esc(label) + '" maxlength="40">' +
               '  <button type="button" class="p-btn p-btn-primary p-btn-xs" data-rename-save="' + core.esc(id) + '">Salvar</button>' +
-              '  <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-rename-cancel="1" aria-label="Cancelar">✕</button>' +
+              '  <button type="button" class="p-btn p-btn-xs" data-rename-cancel="1" aria-label="Cancelar">✕</button>' +
               '</div>'
             );
           }
-          var gemWins = core.getAccountQuotaWindows(state, id, 'gemini');
-          var cgWins = core.getAccountQuotaWindows(state, id, 'claude_gpt');
-          var gemPct = gemWins.win5h && gemWins.win5h.estimated_remaining_pct != null ? Math.round(Number(gemWins.win5h.estimated_remaining_pct)) + '%' : '—';
-          var cgPct = cgWins.win5h && cgWins.win5h.estimated_remaining_pct != null ? Math.round(Number(cgWins.win5h.estimated_remaining_pct)) + '%' : '—';
           return (
-            '<div class="p-card" style="padding:12px 14px;min-width:220px;border-color:' + (isAct ? 'var(--brand)' : 'var(--border)') + '">' +
-            '  <div class="p-row-between">' +
-            '    <strong style="font-size:14px">' + core.esc(label) + '</strong>' +
-            '    <div class="p-row" style="gap:4px">' +
-            '      <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-rename-acc="' + core.esc(id) + '" title="Renomear">✎</button>' +
-            (isAct ? '<span class="p-badge p-badge-ok">Ativa</span>' : '<button type="button" class="p-btn p-btn-ghost p-btn-xs" data-switch-acc="' + core.esc(id) + '">Usar</button>') +
-            '    </div>' +
-            '  </div>' +
-            '  <div class="p-muted p-mt-4 tabular" style="font-size:12px">Gemini: <strong>' + gemPct + '</strong> · Claude/GPT: <strong>' + cgPct + '</strong></div>' +
-            '  <div class="p-mt-8"><button type="button" class="p-btn p-btn-secondary p-btn-xs" data-cal-acc="' + core.esc(id) + '">Calibrar</button></div>' +
+            '<div class="p-sub p-row" style="gap:8px;padding:6px 12px;' + (isAct ? 'border-color:var(--brand)' : '') + '">' +
+            '  <span class="p-acc-dot" style="width:8px;height:8px;background:' + core.esc(colorByAcc[id]) + '"></span>' +
+            '  <button type="button" class="p-link-btn" style="color:var(--ink);text-decoration:none" data-switch-acc="' + core.esc(id) + '">' + core.esc(label) + (isAct ? ' (ativa)' : '') + '</button>' +
+            '  <button type="button" class="p-link-btn" style="color:var(--ink-3);text-decoration:none" data-rename-acc="' + core.esc(id) + '" title="Renomear conta">✎</button>' +
             '</div>'
           );
         }).join('');
       }
     }
 
-    var accPctEl = root.querySelector('#contas-acc-pct');
-    if (accPctEl) {
-      var accSummary = state.inference_accuracy_summary || {};
-      accPctEl.textContent = copy.humanizeAccuracy(accSummary.mae_pct, accSummary.evaluated_count);
+    var tlTitle = root.querySelector('#contas-tl-title');
+    if (tlTitle) {
+      var zLbl = timelineZoom === '24h' ? 'últimas 24h' : timelineZoom === '30d' ? 'últimos 30 dias' : 'últimos 7 dias';
+      tlTitle.textContent = 'Linha do tempo multi-conta (' + zLbl + ')';
     }
-
-    var liveInf = root.querySelector('#contas-live-inf');
-    if (liveInf) liveInf.checked = showLiveInference;
+    var tlLegend = root.querySelector('#contas-tl-legend');
+    if (tlLegend) {
+      tlLegend.innerHTML = accounts.map(function (a) {
+        return '<span style="margin-left:8px"><span style="color:' + core.esc(colorByAcc[a.id]) + '">■</span> ' + core.esc(a.label || a.id) + '</span>';
+      }).join('');
+    }
 
     var svg = root.querySelector('#timeline-svg');
     if (svg) {
-      var lanes = accounts.slice(0, 3);
-      var rows = lanes.map(function (acc, idx) {
-        var y = 22 + idx * 34;
-        var id = acc.id || acc.account_id || '';
-        var label = core.esc(acc.label || acc.name || id || ('Conta ' + (idx + 1)));
-        var wins = core.getAccountQuotaWindows(state, id, 'gemini');
-        var rawPct = wins.win5h && wins.win5h.estimated_remaining_pct != null ? Number(wins.win5h.estimated_remaining_pct) : 0;
-        var gemPct = Math.max(0, Math.min(100, rawPct));
-        var barW = Math.round((gemPct / 100) * 500);
-        return (
-          '<text x="8" y="' + (y + 13) + '" font-size="12" fill="var(--ink-2)">' + label + '</text>' +
-          '<rect x="135" y="' + y + '" width="500" height="16" rx="8" fill="var(--surface-2)"></rect>' +
-          '<rect x="135" y="' + y + '" width="' + barW + '" height="16" rx="8" fill="' + (id === activeId ? 'var(--brand)' : 'var(--ok)') + '" opacity="0.88"></rect>' +
-          '<text x="645" y="' + (y + 13) + '" font-size="12" fill="var(--ink)">' + Math.round(gemPct) + '% (' + core.esc(timelineZoom) + ')</text>'
-        );
-      }).join('');
-      svg.innerHTML = rows || '<text x="12" y="60" font-size="12" fill="var(--ink-2)">Sem dados de timeline.</text>';
+      var blocks = (state.timeline && Array.isArray(state.timeline.blocks) && state.timeline.blocks)
+        || (state.active_hours && Array.isArray(state.active_hours.timeline_blocks) && state.active_hours.timeline_blocks)
+        || [];
+      if (blocks.length) {
+        var recent = blocks.slice(-24);
+        var stepW = Math.floor(740 / Math.max(1, recent.length));
+        var rects = recent.map(function (b, idx) {
+          var x = 10 + idx * stepW;
+          var w = Math.max(8, stepW - 4);
+          var fill = colorByAcc[b.account_id] || 'var(--brand)';
+          return '<rect x="' + x + '" y="15" width="' + w + '" height="24" rx="6" fill="' + core.esc(fill) + '" opacity="0.88"><title>' + core.esc(core.accountLabel(state, b.account_id)) + '</title></rect>';
+        }).join('');
+        svg.innerHTML = '<rect x="0" y="10" width="760" height="34" rx="8" fill="var(--surface)" />' + rects;
+      } else {
+        var bars = accounts.slice(0, 3).map(function (a, i) {
+          var wins = core.getAccountQuotaWindows(state, a.id, 'gemini');
+          var pct = wins.win5h && wins.win5h.estimated_remaining_pct != null ? Number(wins.win5h.estimated_remaining_pct) : 0;
+          var x = 12 + i * 246;
+          var w = Math.max(16, Math.round((pct / 100) * 230));
+          return '<rect x="' + x + '" y="15" width="' + w + '" height="24" rx="6" fill="' + core.esc(colorByAcc[a.id]) + '" opacity="0.85"><title>' + core.esc(a.label) + ': ' + Math.round(pct) + '%</title></rect>';
+        }).join('');
+        svg.innerHTML = '<rect x="0" y="10" width="760" height="34" rx="8" fill="var(--surface)" />' + bars;
+      }
     }
 
+    var accPctEl = root.querySelector('#contas-acc-pct');
+    var accMetaEl = root.querySelector('#contas-acc-meta');
+    var accSum = state.inference_accuracy_summary || {};
+    if (accPctEl) {
+      if (accSum.evaluated_count && Number.isFinite(Number(accSum.mae_pct))) {
+        var accNum = Math.max(0, Math.min(100, 100 - Math.abs(Number(accSum.mae_pct)))).toFixed(1);
+        accPctEl.textContent = '~' + accNum + '%';
+        if (accMetaEl) accMetaEl.textContent = '(diferença média de ' + Number(accSum.mae_pct).toFixed(1) + '% nas últimas ' + accSum.evaluated_count + ' conferências)';
+      } else {
+        accPctEl.textContent = 'Aprendendo';
+        if (accMetaEl) accMetaEl.textContent = '';
+      }
+    }
+
+    var rawCals = Array.isArray(state.calibration_history) ? state.calibration_history : [];
+    var liveCount = rawCals.filter(function (c) { return c.is_live_inference; }).length;
+    var liveBtn = root.querySelector('#contas-live-inf-btn');
+    if (liveBtn) {
+      liveBtn.textContent = (showLiveInference ? 'Ocultar estimativas ao vivo' : 'Mostrar estimativas ao vivo') + (liveCount ? ' (' + liveCount + ')' : '');
+    }
+
+    var cals = showLiveInference ? rawCals : rawCals.filter(function (c) { return !c.is_live_inference; });
     var tbody = root.querySelector('#contas-cal-tbody');
     if (tbody) {
-      var rawCals = Array.isArray(state.calibration_history) ? state.calibration_history : Array.isArray(state.calibrations) ? state.calibrations : [];
-      var cals = showLiveInference ? rawCals : rawCals.filter(function (c) { return !c.is_live_inference; });
       if (!cals.length) {
-        tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="text-align:center;padding:16px">Nenhuma conferência registrada ainda.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="text-align:center;padding:16px">Nenhuma conferência registrada ainda.</td></tr>';
       } else {
         tbody.innerHTML = cals.slice(0, 30).map(function (c) {
           var cid = c.id != null ? core.esc(String(c.id)) : '';
-          var dt = core.fmtSpDateTime(c.ts || c.created_at || '');
+          var dt = core.fmtSpDateTime(c.ts || '');
           var accName = c.account_label || core.accountLabel(state, c.account_id || '');
           var poolLbl = c.pool === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
           var winLbl = (c.window_type === 'weekly' || c.window_type === '7d') ? 'Semanal' : '5h';
-          var pctVal = c.remaining_pct != null ? Math.round(Number(c.remaining_pct)) + '%' : (c.pct_remaining != null ? Math.round(Number(c.pct_remaining)) + '%' : '—');
-          var origin = c.origin_label || (c.is_live_inference ? 'Estimativa ao vivo' : 'Manual');
+          var originPill = c.is_live_inference
+            ? '<span class="p-pill p-pill-neutral">Estimativa viva</span>'
+            : '<span class="p-pill p-pill-brand">' + core.esc(c.origin_label || 'Manual') + '</span>';
+          var prev = c.prev_remaining_pct != null ? Math.round(Number(c.prev_remaining_pct)) + '% → ' : '';
+          var now = c.remaining_pct != null ? Math.round(Number(c.remaining_pct)) + '%' : '—';
+          var delta = c.delta_pct != null ? ' (' + (Number(c.delta_pct) > 0 ? '+' : '') + Number(c.delta_pct).toFixed(1) + '%)' : '';
+          var errCell = c.is_live_inference
+            ? '<span class="p-subtle">Em andamento</span>'
+            : (c.inferred_error_pct != null
+                ? '<span class="p-pill ' + (Math.abs(Number(c.inferred_error_pct)) <= 4 ? 'p-pill-ok' : 'p-pill-warn') + '">' + (Math.abs(Number(c.inferred_error_pct)) <= 4 ? 'Precisa' : 'Ajustada') + '</span>'
+                : '<span class="p-subtle">Referência</span>');
           return (
-            '<tr>' +
-            '<td class="tabular">' + core.esc(dt) + '</td>' +
+            '<tr' + (c.is_live_inference ? ' style="opacity:0.8"' : '') + '>' +
+            '<td class="p-muted">' + core.esc(dt) + '</td>' +
             '<td>' + core.esc(accName) + '</td>' +
             '<td>' + core.esc(poolLbl + ' · ' + winLbl) + '</td>' +
-            '<td class="tabular"><strong>' + core.esc(pctVal) + '</strong></td>' +
-            '<td><span class="p-badge ' + (c.is_live_inference ? 'p-badge-pred' : 'p-badge-neutral') + '">' + core.esc(origin) + '</span></td>' +
-            '<td>' + (cid ? '<button type="button" class="p-btn p-btn-ghost p-btn-xs" data-del-cal="' + cid + '">Remover</button>' : '—') + '</td>' +
+            '<td>' + originPill + '</td>' +
+            '<td><strong>' + core.esc(prev + now) + '</strong><span class="p-subtle">' + core.esc(delta) + '</span></td>' +
+            '<td>' + errCell + '</td>' +
+            '<td>' + (cid ? '<button type="button" class="p-btn p-btn-xs" data-del-cal="' + cid + '">Remover</button>' : '—') + '</td>' +
             '</tr>'
           );
         }).join('');

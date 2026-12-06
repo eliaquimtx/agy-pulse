@@ -63,11 +63,9 @@
 
     function applyTheme(mode) {
       var resolved = core.applyThemePreference(mode || 'auto', hostTheme);
-      var btn = rootEl.querySelector('#hdr-theme-btn');
-      if (btn) {
-        btn.textContent = resolved === 'dark' ? 'Claro' : 'Escuro';
-        btn.setAttribute('aria-label', resolved === 'dark' ? 'Alternar para tema claro' : 'Alternar para tema escuro');
-      }
+      rootEl.querySelectorAll('[data-hdr-theme]').forEach(function (b) {
+        b.classList.toggle('active', b.getAttribute('data-hdr-theme') === resolved);
+      });
       return resolved;
     }
     ctx.applyTheme = applyTheme;
@@ -77,33 +75,46 @@
       '<div class="p-shell">' +
       '  <header class="p-header">' +
       '    <div class="p-brand">' +
-      '      <span class="p-brand-mark" aria-hidden="true">AP</span>' +
-      '      <div>' +
-      '        <h1 class="p-brand-title">Agy Pulse</h1>' +
-      '        <p class="p-brand-sub" id="hdr-active-account">Conta: —</p>' +
+      '      <div class="p-brand-mark" aria-hidden="true">AP</div>' +
+      '      <div style="min-width:0">' +
+      '        <div class="p-brand-title-row">' +
+      '          <h1 class="p-brand-title">Agy Pulse</h1>' +
+      '          <span class="p-pill p-pill-brand" id="hdr-active-account">—</span>' +
+      '        </div>' +
+      '        <p class="p-brand-sub p-truncate">Acompanhamento de cota, autonomia e eficiência dos agentes</p>' +
       '      </div>' +
-      '      <button type="button" class="p-btn p-btn-ghost p-btn-xs" id="hdr-mode-slot" title="Ver espaço reservado do Modo Avançado em Ajustes">Modo Simples · Avançado em breve</button>' +
       '    </div>' +
       '    <div class="p-header-actions">' +
-      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-theme-btn">Escuro</button>' +
-      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-alerts-btn">Alertas <span class="p-badge" id="hdr-alerts-count">0</span></button>' +
-      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-how-btn">Como calculamos?</button>' +
-      '      <button type="button" class="p-btn p-btn-secondary p-btn-sm" id="hdr-refresh-btn">Atualizar</button>' +
-      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-hud-btn">Popup HUD</button>' +
+      '      <button type="button" class="p-btn p-btn-sm sp-hide-narrow" id="hdr-mode-slot" title="Espaço reservado para o futuro Modo Avançado">' +
+      '        <span class="p-muted">Modo Simples</span>' +
+      '        <span class="p-mode-tag">Avançado em breve</span>' +
+      '      </button>' +
+      '      <div class="p-seg" role="group" aria-label="Tema">' +
+      '        <button type="button" class="p-seg-btn" data-hdr-theme="light">Claro</button>' +
+      '        <button type="button" class="p-seg-btn" data-hdr-theme="dark">Escuro</button>' +
+      '      </div>' +
+      '      <button type="button" class="p-btn p-btn-sm" id="hdr-alerts-btn" aria-label="Abrir central de alertas">' +
+      '        <span>Alertas</span>' +
+      '        <span class="p-alert-count tabular is-zero" id="hdr-alerts-count">0</span>' +
+      '      </button>' +
+      '      <button type="button" class="p-btn p-btn-sm" id="hdr-refresh-btn" title="Atualizar dados">Atualizar</button>' +
+      '      <button type="button" class="p-btn p-btn-sm sp-hide-narrow" id="hdr-restart-btn" title="Recarregar módulos Python do plugin">Reiniciar</button>' +
+      '      <button type="button" class="p-btn p-btn-primary p-btn-sm" id="hdr-hud-btn">Popup HUD</button>' +
       '    </div>' +
       '  </header>' +
       '  <div class="p-nav-wrap">' +
-      '    <nav class="p-nav" id="app-nav" role="tablist" aria-label="Navegação principal">' +
+      '    <nav class="p-nav" id="app-nav" role="tablist" aria-label="Seções principais">' +
       '      <div class="p-nav-indicator" id="app-nav-indicator"></div>' +
       TABS.map(function (t) {
         var isAct = t.id === activeTab;
         return '<button type="button" class="p-nav-btn' + (isAct ? ' active' : '') + '" data-tab="' + t.id + '" role="tab" aria-selected="' + (isAct ? 'true' : 'false') + '">' + t.label + '</button>';
       }).join('') +
       '    </nav>' +
+      '    <button type="button" class="p-link-btn" id="hdr-how-btn">Como calculamos?</button>' +
       '  </div>' +
       '  <main class="p-main">' +
       TABS.map(function (t) {
-        return '<div class="p-pane' + (t.id === activeTab ? ' active' : '') + '" id="pane-' + t.id + '">' + (t.view ? t.view.template() : '') + '</div>';
+        return '<section class="p-pane' + (t.id === activeTab ? ' active' : '') + '" id="pane-' + t.id + '" role="tabpanel">' + (t.view ? t.view.template() : '') + '</section>';
       }).join('') +
       '  </main>' +
       '</div>' +
@@ -135,7 +146,11 @@
       rootEl.querySelectorAll('.p-pane').forEach(function (p) {
         p.classList.toggle('active', p.id === 'pane-' + activeTab);
       });
-      updateNavIndicator();
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(updateNavIndicator);
+      } else {
+        updateNavIndicator();
+      }
       if (activeTab === 'planejar' && effectiveSub && viewsPlanejar && viewsPlanejar.setSubTab) {
         viewsPlanejar.setSubTab(ctx, effectiveSub);
       }
@@ -155,13 +170,13 @@
 
       var accEl = rootEl.querySelector('#hdr-active-account');
       if (accEl) {
-        var accName = core.accountLabel(state, state.active_account_id);
-        accEl.textContent = 'Conta ativa: ' + accName;
+        accEl.textContent = core.accountLabel(state, state.active_account_id);
       }
       var alertCnt = rootEl.querySelector('#hdr-alerts-count');
       if (alertCnt) {
         var notifs = core.getNotificationLists(state);
         alertCnt.textContent = String(notifs.unreadCount);
+        alertCnt.classList.toggle('is-zero', notifs.unreadCount === 0);
       }
       TABS.forEach(function (t) {
         if (t.view && t.view.render) t.view.render(ctx, state, state.latest_chat);
@@ -186,6 +201,7 @@
           chatPinned: Boolean(prev.chatPinned),
           notifTab: prev.notifTab || 'active',
           notifKind: prev.notifKind || 'all',
+          advDismissed: Boolean(prev.advDismissed),
           pendingPriceUpdates: prev.pendingPriceUpdates || []
         });
         if (!prefsMigrated && !opts.initialTab && !savedTab) {
@@ -264,16 +280,15 @@
       });
     }
 
-    var themeBtn = rootEl.querySelector('#hdr-theme-btn');
-    if (themeBtn) {
-      themeBtn.addEventListener('click', function () {
-        var current = document.documentElement.getAttribute('data-theme') || 'light';
-        var next = current === 'dark' ? 'light' : 'dark';
+    rootEl.addEventListener('click', function (e) {
+      var thBtn = e.target.closest('[data-hdr-theme]');
+      if (thBtn) {
+        var next = thBtn.getAttribute('data-hdr-theme') || 'dark';
         applyTheme(next);
         if (ctx.state && ctx.state.settings) ctx.state.settings.themeMode = next;
         transport.updateSettings({ themeMode: next }).catch(function () {});
-      });
-    }
+      }
+    });
 
     var alertsBtn = rootEl.querySelector('#hdr-alerts-btn');
     if (alertsBtn) alertsBtn.addEventListener('click', ctx.openAlertsDrawer);
@@ -281,6 +296,21 @@
     if (howBtn) howBtn.addEventListener('click', ctx.openHowModal);
     var refBtn = rootEl.querySelector('#hdr-refresh-btn');
     if (refBtn) refBtn.addEventListener('click', refresh);
+    var restartBtn = rootEl.querySelector('#hdr-restart-btn');
+    if (restartBtn) {
+      restartBtn.addEventListener('click', function () {
+        if (!transport.restartPlugin) return;
+        restartBtn.disabled = true;
+        transport.restartPlugin().then(function () {
+          ctx.showToast({ title: 'Plugin recarregado', body: 'Módulos Python atualizados em memória.', tone: 'ok' });
+          return refresh();
+        }).catch(function () {
+          ctx.showToast({ title: 'Falha ao reiniciar', body: 'Verifique se o servidor está ativo.', tone: 'warn' });
+        }).finally(function () {
+          restartBtn.disabled = false;
+        });
+      });
+    }
     var hudBtn = rootEl.querySelector('#hdr-hud-btn');
     if (hudBtn) {
       hudBtn.addEventListener('click', function () {
@@ -304,7 +334,11 @@
     };
 
     applyTheme('auto');
-    updateNavIndicator();
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(updateNavIndicator);
+    } else {
+      updateNavIndicator();
+    }
     if (initialSpec.openHow && overlays && overlays.openHowModal) {
       overlays.openHowModal(ctx);
     }

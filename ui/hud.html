@@ -8,88 +8,104 @@
   <style>
     html, body { margin: 0; padding: 0; background: var(--canvas); color: var(--ink); font-family: var(--font-sans); overflow-x: hidden; }
     .hud-wrap { padding: 8px 10px; }
-    .hud-compact { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 36px; }
-    .hud-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--ok); display: inline-block; flex-shrink: 0; }
-    .hud-mode-bar { display: flex; gap: 4px; align-items: center; }
-    .hud-ess-tabs { display: flex; gap: 4px; margin: 8px 0; }
-    .hud-ess-pane { display: none; }
-    .hud-ess-pane.active { display: block; }
-    .hud-quota-item { padding: 8px 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); cursor: pointer; margin-bottom: 6px; }
-    .hud-quota-item:hover { border-color: var(--brand); }
-    .hud-bar { height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; margin-top: 4px; }
-    .hud-bar-fill { height: 100%; background: var(--brand); border-radius: 999px; transition: width .25s var(--ease); }
+    .hud-compact-pill { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 12px; border-radius: 16px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-card); }
+    .hud-dot { width: 9px; height: 9px; border-radius: 999px; background: var(--ok); display: inline-block; flex-shrink: 0; }
+    .hud-ess-topbar { padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--surface); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .hud-ess-body { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .hud-ess-pane { display: none; flex-direction: column; gap: 10px; }
+    .hud-ess-pane.active { display: flex; }
   </style>
 </head>
 <body class="pulse-ui pulse-surface-hud">
+  <!-- MODO 1: COMPACTO (Pill) -->
   <div id="hud-compact-view" class="hud-wrap" style="display:none">
-    <div class="hud-compact">
-      <div class="p-row" style="gap:6px;min-width:0;flex-wrap:nowrap">
+    <div class="hud-compact-pill">
+      <div class="p-row-nowrap" style="gap:6px">
         <span class="hud-dot" id="cmp-dot"></span>
-        <strong id="cmp-acc" style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">—</strong>
-        <span id="cmp-pct" class="tabular" style="font-size:12px;font-weight:700;color:var(--brand)">—%</span>
-        <span id="cmp-ctx" class="p-badge tabular" title="Contexto do chat">—</span>
+        <strong id="cmp-acc" class="p-truncate" style="font-size:12px">—</strong>
+        <span id="cmp-pct" class="p-pill p-pill-ok tabular">—%</span>
+        <span id="cmp-ctx" class="p-pill p-pill-neutral tabular" title="Memória do chat">—</span>
       </div>
-      <div class="hud-mode-bar">
-        <span class="p-badge tabular" id="cmp-alerts">0</span>
-        <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-hud-mode="compact" title="Compacto">P</button>
-        <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-hud-mode="essential" title="Essencial">M</button>
-        <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-hud-mode="full" title="Completo">G</button>
+      <div class="p-row-nowrap" style="gap:6px;flex-shrink:0">
+        <button type="button" class="p-btn p-btn-xs tabular" id="cmp-alerts-btn" title="Ver alertas">0</button>
+        <div class="p-seg" style="padding:2px">
+          <button type="button" class="p-seg-btn active" style="padding:3px 7px" data-hud-mode="compact" title="Compacto">P</button>
+          <button type="button" class="p-seg-btn" style="padding:3px 7px" data-hud-mode="essential" title="Essencial">M</button>
+          <button type="button" class="p-seg-btn" style="padding:3px 7px" data-hud-mode="full" title="Completo">G</button>
+        </div>
       </div>
     </div>
   </div>
 
-  <div id="hud-essential-view" class="hud-wrap" style="display:none">
-    <div class="p-row-between">
+  <!-- MODO 2: ESSENCIAL -->
+  <div id="hud-essential-view" style="display:none">
+    <div class="hud-ess-topbar">
       <div class="p-row" style="gap:6px">
-        <strong style="font-size:13px">Agy Pulse</strong>
-        <span class="p-badge" id="ess-active-acc">—</span>
+        <strong style="font-size:13.5px">Agy Pulse</strong>
+        <span class="p-pill p-pill-brand" id="ess-active-acc">—</span>
       </div>
-      <div class="hud-mode-bar">
-        <button type="button" class="p-btn p-btn-ghost p-btn-xs" id="ess-pin-btn" title="Sempre no topo" aria-pressed="false">📌</button>
-        <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-hud-mode="compact" title="Compacto">P</button>
-        <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-hud-mode="essential" title="Essencial">M</button>
-        <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-hud-mode="full" title="Completo">G</button>
-      </div>
-    </div>
-
-    <div class="p-seg hud-ess-tabs" id="ess-tabs" role="tablist">
-      <button type="button" class="p-seg-btn active" data-ess="resumo" role="tab" aria-selected="true">Resumo</button>
-      <button type="button" class="p-seg-btn" data-ess="modelo" role="tab" aria-selected="false">Modelo</button>
-      <button type="button" class="p-seg-btn" data-ess="alertas" role="tab" aria-selected="false">Alertas</button>
-      <button type="button" class="p-seg-btn" data-ess="rapido" role="tab" aria-selected="false">Rápido</button>
-    </div>
-
-    <div class="hud-ess-pane active" id="ess-pane-resumo">
-      <div id="ess-quotas"></div>
-      <div class="p-card p-mt-8" id="ess-insight-card" style="padding:10px">
-        <div style="font-size:12px;font-weight:700;color:var(--brand)">Dica para agora</div>
-        <div id="ess-insight-text" style="font-size:12px;margin-top:2px">Analisando uso...</div>
-      </div>
-      <div class="p-card p-mt-8" style="padding:10px">
-        <div class="p-row-between" style="font-size:12px"><span>Memória do chat</span><strong id="ess-ctx-pct" class="tabular">—</strong></div>
-        <div class="hud-bar"><div class="hud-bar-fill" id="ess-ctx-bar" style="width:0%"></div></div>
+      <div class="p-row" style="gap:6px">
+        <button type="button" class="p-btn p-btn-xs" id="ess-pin-btn" title="Sempre no topo" aria-pressed="false">Fixar</button>
+        <div class="p-seg" style="padding:2px">
+          <button type="button" class="p-seg-btn" style="padding:3px 7px" data-hud-mode="compact" title="Compacto">P</button>
+          <button type="button" class="p-seg-btn active" style="padding:3px 7px" data-hud-mode="essential" title="Essencial">M</button>
+          <button type="button" class="p-seg-btn" style="padding:3px 7px" data-hud-mode="full" title="Completo">G</button>
+        </div>
       </div>
     </div>
 
-    <div class="hud-ess-pane" id="ess-pane-modelo">
-      <div class="p-card" style="padding:10px">
-        <div style="font-size:12px;font-weight:600">Recomendação atual</div>
-        <div id="ess-bandit-evidence" class="p-muted p-mt-4" style="font-size:12px">Carregando...</div>
+    <div class="hud-ess-body">
+      <div class="p-seg" id="ess-tabs" role="tablist" style="display:flex;width:100%">
+        <button type="button" class="p-seg-btn active" style="flex:1" data-ess="resumo" role="tab" aria-selected="true">Resumo</button>
+        <button type="button" class="p-seg-btn" style="flex:1" data-ess="modelo" role="tab" aria-selected="false">Modelo</button>
+        <button type="button" class="p-seg-btn" style="flex:1" data-ess="alertas" role="tab" aria-selected="false" id="ess-tab-alertas">Alertas</button>
+        <button type="button" class="p-seg-btn" style="flex:1" data-ess="rapido" role="tab" aria-selected="false">Rápido</button>
       </div>
-    </div>
 
-    <div class="hud-ess-pane" id="ess-pane-alertas">
-      <div id="ess-alerts-list" class="p-stack"></div>
-    </div>
+      <div class="hud-ess-pane active" id="ess-pane-resumo">
+        <div class="p-panel p-panel-compact p-stack-sm">
+          <div class="p-row-between">
+            <span style="font-size:12px;font-weight:600">Suas contas agora</span>
+            <button type="button" class="p-btn p-btn-xs" data-hud-mode="full">Calibrar</button>
+          </div>
+          <div id="ess-quotas" class="p-stack-sm tabular"></div>
+        </div>
 
-    <div class="hud-ess-pane" id="ess-pane-rapido">
-      <div class="p-stack" style="gap:8px">
-        <button type="button" class="p-btn p-btn-secondary p-btn-sm" id="ess-exhaust-btn">Acabou → Trocar conta</button>
-        <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="ess-refresh-btn">Atualizar agora</button>
+        <div class="p-panel p-panel-compact p-stack-sm" style="border-color:var(--pred-border);background:var(--pred-soft)">
+          <div style="font-size:12px;font-weight:600;color:var(--pred)">Dica para agora</div>
+          <div id="ess-insight-text" style="font-size:12px;color:var(--ink)">Analisando uso…</div>
+        </div>
+
+        <div class="p-panel p-panel-compact p-stack-sm">
+          <div class="p-row-between" style="font-size:12px">
+            <span style="font-weight:600">Memória do chat</span>
+            <span id="ess-ctx-pct" class="p-pill p-pill-ok tabular">—</span>
+          </div>
+          <div class="p-bar"><div class="p-bar-fill p-fill-ok" id="ess-ctx-bar" style="width:0%"></div></div>
+        </div>
+      </div>
+
+      <div class="hud-ess-pane" id="ess-pane-modelo">
+        <div class="p-panel p-panel-compact p-stack-sm">
+          <div style="font-size:12.5px;font-weight:600">Recomendação atual</div>
+          <div id="ess-bandit-evidence" class="p-muted" style="font-size:12px">Carregando…</div>
+        </div>
+      </div>
+
+      <div class="hud-ess-pane" id="ess-pane-alertas">
+        <div id="ess-alerts-list" class="p-stack-sm"></div>
+      </div>
+
+      <div class="hud-ess-pane" id="ess-pane-rapido">
+        <div class="p-panel p-panel-compact p-stack-sm">
+          <button type="button" class="p-btn p-btn-warn p-btn-sm" id="ess-exhaust-btn">Cota acabou → Trocar conta</button>
+          <button type="button" class="p-btn p-btn-sm" id="ess-refresh-btn">Atualizar agora</button>
+        </div>
       </div>
     </div>
   </div>
 
+  <!-- MODO 3: COMPLETO (Paridade total) -->
   <div id="hud-full-view" style="display:none"></div>
 
   <script src="/pulse_app.js"></script>
@@ -113,28 +129,32 @@
         document.getElementById('hud-compact-view').style.display = currentMode === 'compact' ? 'block' : 'none';
         document.getElementById('hud-essential-view').style.display = currentMode === 'essential' ? 'block' : 'none';
         document.getElementById('hud-full-view').style.display = currentMode === 'full' ? 'block' : 'none';
+        document.querySelectorAll('[data-hud-mode]').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-hud-mode') === currentMode);
+        });
         if (currentMode === 'full' && !fullMounted && App.mount) {
           fullMounted = true;
           App.mount({ surface: 'hud', transport: 'http', rootEl: document.getElementById('hud-full-view') });
         }
       }
 
+      function setEssTab(id) {
+        document.querySelectorAll('#ess-tabs .p-seg-btn').forEach(function (b) {
+          var act = b.getAttribute('data-ess') === id;
+          b.classList.toggle('active', act);
+          b.setAttribute('aria-selected', act ? 'true' : 'false');
+        });
+        document.querySelectorAll('.hud-ess-pane').forEach(function (p) {
+          p.classList.toggle('active', p.id === 'ess-pane-' + id);
+        });
+      }
+
       document.addEventListener('click', function (e) {
         var mBtn = e.target.closest('[data-hud-mode]');
-        if (mBtn) {
-          setMode(mBtn.getAttribute('data-hud-mode'));
-          return;
-        }
+        if (mBtn) { setMode(mBtn.getAttribute('data-hud-mode')); return; }
         var tBtn = e.target.closest('[data-ess]');
-        if (tBtn) {
-          var id = tBtn.getAttribute('data-ess');
-          document.querySelectorAll('#ess-tabs .p-seg-btn').forEach(function (b) {
-            var act = b === tBtn;
-            b.classList.toggle('active', act);
-            b.setAttribute('aria-selected', act ? 'true' : 'false');
-          });
-          document.querySelectorAll('.hud-ess-pane').forEach(function (p) { p.classList.toggle('active', p.id === 'ess-pane-' + id); });
-        }
+        if (tBtn) { setEssTab(tBtn.getAttribute('data-ess')); return; }
+        if (e.target.closest('#cmp-alerts-btn')) { setMode('essential'); setEssTab('alertas'); }
       });
 
       var pinBtn = document.getElementById('ess-pin-btn');
@@ -142,6 +162,8 @@
         pinBtn.addEventListener('click', function () {
           pinned = !pinned;
           pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+          pinBtn.classList.toggle('p-btn-soft', pinned);
+          pinBtn.textContent = pinned ? 'Fixado' : 'Fixar';
           if (window.pywebview && window.pywebview.api && window.pywebview.api.set_always_on_top) {
             try { window.pywebview.api.set_always_on_top(pinned); } catch (_) {}
           }
@@ -151,8 +173,7 @@
       function pickNextAccount(state) {
         var accounts = (state && state.accounts) || [];
         var activeId = (state && state.active_account_id) || '';
-        var bestId = '';
-        var bestPct = -1;
+        var bestId = '', bestPct = -1;
         accounts.forEach(function (acc) {
           var aid = acc.id || acc.account_id || '';
           if (!aid || aid === activeId) return;
@@ -179,9 +200,8 @@
       function renderState(state) {
         if (!state) return;
         lastState = state;
-        if (core.applyThemePreference) {
-          core.applyThemePreference((state.settings && state.settings.themeMode) || 'auto');
-        }
+        if (core.applyThemePreference) core.applyThemePreference((state.settings && state.settings.themeMode) || 'auto');
+
         var accounts = Array.isArray(state.accounts) ? state.accounts : [];
         var activeId = state.active_account_id || '';
         var activeAcc = accounts.filter(function (a) { return (a.id || a.account_id) === activeId; })[0] || accounts[0] || {};
@@ -189,32 +209,41 @@
         var activePct = activeWins.win5h && activeWins.win5h.estimated_remaining_pct != null ? Math.round(Number(activeWins.win5h.estimated_remaining_pct)) : 0;
         var notifInfo = core.getNotificationLists ? core.getNotificationLists(state) : { active: [], unreadCount: 0 };
         var alerts = notifInfo.active || [];
+        var tone = activePct <= 15 ? 'danger' : activePct <= 38 ? 'warn' : 'ok';
 
+        var accName = activeAcc.label || activeAcc.name || activeId || '—';
         var cmpAcc = document.getElementById('cmp-acc');
         var cmpPct = document.getElementById('cmp-pct');
-        var cmpAlerts = document.getElementById('cmp-alerts');
+        var cmpAlerts = document.getElementById('cmp-alerts-btn');
         var cmpDot = document.getElementById('cmp-dot');
         var essAcc = document.getElementById('ess-active-acc');
-        var accName = activeAcc.label || activeAcc.name || activeId || '—';
+        var essTabAl = document.getElementById('ess-tab-alertas');
         if (cmpAcc) cmpAcc.textContent = accName;
-        if (cmpPct) cmpPct.textContent = activePct + '%';
+        if (cmpPct) {
+          cmpPct.textContent = activePct + '%';
+          cmpPct.className = 'p-pill p-pill-' + tone + ' tabular';
+        }
         if (cmpAlerts) cmpAlerts.textContent = String(notifInfo.unreadCount || alerts.length);
-        if (cmpDot) cmpDot.style.background = activePct <= 15 ? 'var(--danger)' : activePct <= 35 ? 'var(--warn)' : 'var(--ok)';
+        if (cmpDot) cmpDot.style.background = 'var(--' + tone + ')';
         if (essAcc) essAcc.textContent = accName;
+        if (essTabAl) essTabAl.textContent = alerts.length ? ('Alertas (' + alerts.length + ')') : 'Alertas';
 
         var qEl = document.getElementById('ess-quotas');
         if (qEl) {
           qEl.innerHTML = accounts.slice(0, 3).map(function (a) {
             var aid = a.id || a.account_id || '';
-            var wins = core.getAccountQuotaWindows ? core.getAccountQuotaWindows(state, aid, 'gemini') : { win5h: {} };
+            var wins = core.getAccountQuotaWindows ? core.getAccountQuotaWindows(state, aid, 'gemini') : { win5h: {}, winWeekly: {} };
             var w5 = wins.win5h || {};
+            var wk = wins.winWeekly || {};
             var pct = w5.estimated_remaining_pct != null ? Math.max(0, Math.min(100, Math.round(Number(w5.estimated_remaining_pct)))) : 0;
+            var wkPct = wk.estimated_remaining_pct != null ? Math.round(Number(wk.estimated_remaining_pct)) + '%' : '';
             var resetTxt = copy.humanizeReset ? copy.humanizeReset(w5).text : '';
-            var fillColor = pct <= 15 ? 'var(--danger)' : pct <= 35 ? 'var(--warn)' : 'var(--ok)';
+            var t = pct <= 15 ? 'danger' : pct <= 38 ? 'warn' : 'ok';
             return (
-              '<div class="hud-quota-item">' +
-              '  <div class="p-row-between" style="font-size:12px"><strong>' + esc(a.label || a.name || aid) + '</strong><span class="tabular"><strong>' + pct + '%</strong>' + (resetTxt ? ' · ' + esc(resetTxt) : '') + '</span></div>' +
-              '  <div class="hud-bar"><div class="hud-bar-fill" style="width:' + pct + '%;background:' + fillColor + '"></div></div>' +
+              '<div class="p-qrow">' +
+              '  <div class="p-row-between" style="font-size:12px"><strong>' + esc(a.label || a.name || aid) + ' · 5h</strong><span style="color:var(--' + t + ');font-weight:600">' + pct + '%</span></div>' +
+              '  <div class="p-bar p-bar-sm"><div class="p-bar-fill p-fill-' + t + '" style="width:' + pct + '%"></div></div>' +
+              '  <div class="p-row-between p-subtle" style="font-size:12px"><span>' + esc(resetTxt) + '</span><span>' + (wkPct ? 'Semanal ' + wkPct : '') + '</span></div>' +
               '</div>'
             );
           }).join('');
@@ -228,14 +257,21 @@
         var lcTasks = Array.isArray(lc.tasks) ? lc.tasks : [];
         var lastT = lcTasks.length ? lcTasks[lcTasks.length - 1] : {};
         var ctxTok = Number(lastT.context_after_tokens || (lc.totals && lc.totals.peak_context_tokens) || 0);
-        var ctxTarget = Number(lc.context_compact_target_tokens || lc.context_budget_tokens || 200000);
+        var ctxTarget = Number(lc.context_compact_target_tokens || 150000);
         var ctxPct = ctxTarget > 0 && ctxTok > 0 ? Math.min(100, Math.round((ctxTok / ctxTarget) * 100)) : 0;
+        var ctxTone = ctxPct >= 90 ? 'danger' : ctxPct >= 70 ? 'warn' : 'ok';
         var ctxEl = document.getElementById('ess-ctx-pct');
         var ctxBar = document.getElementById('ess-ctx-bar');
         var cmpCtx = document.getElementById('cmp-ctx');
-        if (ctxEl) ctxEl.textContent = ctxPct + '%';
-        if (cmpCtx) cmpCtx.textContent = ctxTok > 0 ? (core.fmtK ? core.fmtK(ctxTok) : ctxPct + '%') : '—';
-        if (ctxBar) ctxBar.style.width = ctxPct + '%';
+        if (ctxEl) {
+          ctxEl.textContent = ctxTok > 0 ? (core.fmtK(ctxTok) + ' · ' + ctxPct + '%') : '0%';
+          ctxEl.className = 'p-pill p-pill-' + ctxTone + ' tabular';
+        }
+        if (cmpCtx) cmpCtx.textContent = ctxTok > 0 ? core.fmtK(ctxTok) : '—';
+        if (ctxBar) {
+          ctxBar.style.width = ctxPct + '%';
+          ctxBar.className = 'p-bar-fill p-fill-' + ctxTone;
+        }
 
         var rec = state.recommendation || {};
         var evEl = document.getElementById('ess-bandit-evidence');
@@ -250,8 +286,11 @@
         var alEl = document.getElementById('ess-alerts-list');
         if (alEl) {
           alEl.innerHTML = alerts.length
-            ? alerts.slice(0, 5).map(function (n) { return '<div class="p-card" style="padding:8px;font-size:12px"><strong>' + esc(n.title || '') + '</strong><div class="p-muted">' + esc(n.body || n.message || '') + '</div></div>'; }).join('')
-            : '<div class="p-muted" style="font-size:12px">Sem alertas ativos.</div>';
+            ? alerts.slice(0, 5).map(function (n) {
+                var isPred = String(n.kind || '').toLowerCase() === 'predictive';
+                return '<div class="p-notif-item ' + (isPred ? 'p-notif-pred' : 'p-notif-reactive') + '"><strong style="font-size:12px">' + esc(n.title || '') + '</strong><div class="p-muted" style="font-size:12px">' + esc(n.body || n.message || '') + '</div></div>';
+              }).join('')
+            : '<div class="p-empty">Sem alertas ativos.</div>';
         }
       }
 

@@ -1,13 +1,13 @@
-/* Tab 1: Hoje — Hero 3-account quotas, actionable insights, 4 KPIs, concurrency & chat context */
+/* Tab 1: Hoje — Mockup-aligned Hero 3-account cards, Insights, 4 KPIs, Concurrency & 2-col Chat */
 (function () {
   'use strict';
   const ns = (window.__AgyPulseInternal = window.__AgyPulseInternal || {});
 
   function _toneClass(pct) {
     const n = Number(pct);
-    if (!Number.isFinite(n)) return 'neutral';
+    if (!Number.isFinite(n)) return 'ok';
     if (n <= 15) return 'danger';
-    if (n <= 35) return 'warn';
+    if (n <= 38) return 'warn';
     return 'ok';
   }
 
@@ -15,102 +15,136 @@
     return pool === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
   }
 
+  function _fmtClock(iso) {
+    if (!iso) return '';
+    try {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '';
+      return new Intl.DateTimeFormat('pt-BR', {
+        timeZone: 'America/Sao_Paulo',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(d);
+    } catch (_) {
+      return '';
+    }
+  }
+
   function template() {
     return `
-      <section class="p-view p-stack" data-view="hoje">
-        <div id="live-advisory-banner" class="p-banner p-banner-info" hidden></div>
+      <div class="p-view" data-view="hoje">
+        <div id="live-advisory-banner" class="p-banner p-banner-brand" hidden></div>
         <div id="quota-anomaly-banner" class="p-banner p-banner-warn" hidden></div>
 
-        <article class="p-panel p-hero">
-          <div class="p-panel-head">
+        <!-- HERO: Suas contas e tempo disponível (direto no canvas, 3 cards independentes) -->
+        <section class="p-stack">
+          <div class="p-section-head">
             <div>
               <h2 class="p-panel-title">Suas contas e tempo disponível</h2>
-              <p id="hoje-hero-summary" class="p-subtle">Carregando saldo e renovação das contas…</p>
+              <p id="hoje-hero-summary" class="p-section-sub">Carregando autonomia e renovação das contas…</p>
             </div>
-            <div class="p-seg" role="tablist" aria-label="Escolher conjunto de modelos">
-              <button type="button" class="p-seg-btn is-active" data-hoje-pool="gemini" role="tab" aria-selected="true">Gemini</button>
-              <button type="button" class="p-seg-btn" data-hoje-pool="claude_gpt" role="tab" aria-selected="false">Claude / GPT</button>
+            <div class="p-seg" role="group" aria-label="Filtrar pool nas contas">
+              <button type="button" class="p-seg-btn active is-active" data-hoje-pool="gemini" aria-selected="true">Gemini</button>
+              <button type="button" class="p-seg-btn" data-hoje-pool="claude_gpt" aria-selected="false">Claude / GPT</button>
             </div>
           </div>
-          <div id="live-quota-grid" class="p-quota-grid"></div>
-        </article>
+          <div id="live-quota-grid" class="p-grid-3"></div>
+        </section>
 
-        <article class="p-panel">
+        <!-- INSIGHTS INTELIGENTES -->
+        <section class="p-panel p-stack">
           <div class="p-panel-head">
             <div>
-              <h3 class="p-panel-title">O que você pode melhorar agora</h3>
-              <p class="p-subtle">Sugestões práticas baseadas no seu uso recente</p>
+              <h2 class="p-panel-title">O que você pode melhorar agora</h2>
+              <p class="p-section-sub">Análise automática do seu uso de agentes para evitar desperdício de cota e retrabalho</p>
             </div>
-            <button type="button" class="p-btn p-btn-ghost p-btn-sm" data-hoje-open-how>Como calculamos?</button>
+            <span id="hoje-insights-pill" class="p-pill p-pill-pred tabular">Analisando</span>
           </div>
-          <div id="hoje-insights-grid" class="p-insights-grid"></div>
-        </article>
+          <div id="hoje-insights-grid" class="p-grid-3"></div>
+        </section>
 
-        <div id="hoje-kpi-grid" class="p-kpi-grid">
-          <article class="p-card p-kpi">
-            <span class="p-kpi-label">Horas ativas</span>
-            <strong id="kpi-active-hours" class="p-kpi-val tabular">—</strong>
-            <span id="kpi-active-sub" class="p-subtle">Tempo real de agente</span>
-          </article>
-          <article class="p-card p-kpi">
-            <span class="p-kpi-label">Economia acumulada</span>
-            <strong id="kpi-savings" class="p-kpi-val tabular">—</strong>
-            <span id="kpi-savings-sub" class="p-subtle">Ciclos poupados</span>
-          </article>
-          <article class="p-card p-kpi">
-            <span class="p-kpi-label">Reaproveitamento de cache</span>
-            <strong id="kpi-cache" class="p-kpi-val tabular">—</strong>
-            <span id="kpi-cache-sub" class="p-subtle">Tokens reaproveitados</span>
-          </article>
-          <article class="p-card p-kpi">
-            <span class="p-kpi-label">Acerto de primeira</span>
-            <strong id="kpi-first-pass" class="p-kpi-val tabular">—</strong>
-            <span id="kpi-first-pass-sub" class="p-subtle">Sem retrabalho imediato</span>
-          </article>
-        </div>
-
-        <article id="pool-concurrency-card" class="p-panel p-strip" hidden>
-          <div class="p-strip-main">
-            <span class="p-badge p-badge-warn">Ritmo elevado</span>
-            <div id="pool-concurrency-text" class="p-strip-text"></div>
+        <!-- 4 KPIs ESSENCIAIS -->
+        <section id="hoje-kpi-grid" class="p-grid-4" aria-label="Resumo geral">
+          <div class="p-panel p-panel-compact">
+            <div class="p-subtle" style="font-size:12px">Horas ativas</div>
+            <div id="kpi-active-hours" class="p-kpi-val tabular">—</div>
+            <div id="kpi-active-sub" class="p-muted" style="font-size:12px;margin-top:2px">Sem contar pausas &gt; 10 min</div>
           </div>
-          <button type="button" class="p-btn p-btn-secondary p-btn-sm" data-hoje-sim-concurrency>Simular + chats</button>
-        </article>
-
-        <article id="hoje-chat" class="p-panel">
-          <div class="p-panel-head">
-            <div>
-              <h3 class="p-panel-title">Chat atual e últimas tarefas</h3>
-              <p id="chat-meta-sub" class="p-subtle">Acompanhe o peso do contexto antes de compactar</p>
-            </div>
-            <div class="p-row-actions">
-              <select id="chat-switcher-sel" class="p-select" aria-label="Selecionar conversa"></select>
-              <button type="button" id="chat-pin-btn" class="p-btn p-btn-ghost p-btn-sm" aria-pressed="false" title="Fixar conversa selecionada">Fixar</button>
-            </div>
+          <div class="p-panel p-panel-compact">
+            <div class="p-subtle" style="font-size:12px">Economia acumulada</div>
+            <div id="kpi-savings" class="p-kpi-val tabular p-tone-ok">—</div>
+            <div id="kpi-savings-sub" class="p-muted tabular" style="font-size:12px;margin-top:2px">Ciclos de 5h poupados</div>
           </div>
+          <div class="p-panel p-panel-compact">
+            <div class="p-subtle" style="font-size:12px">Reaproveitamento de cache</div>
+            <div id="kpi-cache" class="p-kpi-val tabular">—</div>
+            <div id="kpi-cache-sub" class="p-muted" style="font-size:12px;margin-top:2px">Respostas mais rápidas e baratas</div>
+          </div>
+          <div class="p-panel p-panel-compact">
+            <div class="p-subtle" style="font-size:12px">Acerto de primeira</div>
+            <div id="kpi-first-pass" class="p-kpi-val tabular">—</div>
+            <div id="kpi-first-pass-sub" class="p-muted tabular" style="font-size:12px;margin-top:2px">Tarefas sem retrabalho</div>
+          </div>
+        </section>
 
-          <div class="p-ctx-box">
-            <div class="p-ctx-top">
-              <span class="p-muted">Uso da janela de contexto</span>
-              <strong id="chat-ctx-pct" class="tabular">—</strong>
+        <!-- CONCORRÊNCIA & RITMO -->
+        <section id="pool-concurrency-card" class="p-panel p-panel-compact p-row-between" hidden>
+          <div class="p-row" style="gap:10px;min-width:0">
+            <span id="pool-concurrency-pill" class="p-pill p-pill-ok">Ritmo saudável</span>
+            <div id="pool-concurrency-text" class="p-muted" style="font-size:12.5px"></div>
+          </div>
+          <button type="button" class="p-btn p-btn-xs" data-hoje-sim-concurrency>Simular + chats</button>
+        </section>
+
+        <!-- CHAT ATUAL + ÚLTIMAS TAREFAS (2 painéis lado a lado como no mockup) -->
+        <div id="hoje-chat" class="p-grid-2">
+          <section class="p-panel p-stack">
+            <div class="p-row-between">
+              <h3 class="p-panel-title-sm">Chat atual · Memória de contexto</h3>
+              <span id="chat-ctx-pill" class="p-pill p-pill-neutral tabular">—</span>
             </div>
-            <div class="p-bar">
-              <div id="chat-ctx-bar" class="p-bar-fill" style="width:0%"></div>
+
+            <div class="p-row-nowrap">
+              <select id="chat-switcher-sel" class="p-select" style="flex:1" aria-label="Selecionar conversa"></select>
+              <button type="button" id="chat-pin-btn" class="p-btn p-btn-sm" aria-pressed="false" title="Fixar conversa selecionada">Fixar</button>
             </div>
-            <div id="chat-dot-grid" class="p-dot-grid" aria-hidden="true"></div>
-            <div class="p-ctx-foot">
-              <span id="chat-compact-hint" class="p-subtle">Turnos estimados até compactar: —</span>
-              <div class="p-mini-kpis">
-                <span class="p-chip tabular">Tokens: <strong id="chat-kpi-tokens">—</strong></span>
-                <span class="p-chip tabular">Custo: <strong id="chat-kpi-cost">—</strong></span>
-                <span class="p-chip tabular">Cache: <strong id="chat-kpi-cache">—</strong></span>
+
+            <div class="p-stack-sm">
+              <div class="p-bar p-bar-lg">
+                <div id="chat-ctx-bar" class="p-bar-fill p-fill-ok" style="width:0%"></div>
+              </div>
+              <div id="chat-dot-grid" class="p-ctx-blocks" aria-label="Mapa visual da memória do chat"></div>
+              <div class="p-row-between" style="font-size:12px">
+                <span id="chat-meta-sub" class="p-subtle">Meta de compactação: 150k</span>
+                <span id="chat-compact-hint" class="p-muted" style="font-weight:600">Contexto saudável</span>
               </div>
             </div>
-          </div>
 
-          <div id="chat-task-list" class="p-task-list"></div>
-        </article>
-      </section>
+            <div class="p-grid-3" style="gap:10px">
+              <div class="p-sub" style="padding:10px 12px">
+                <div class="p-subtle" style="font-size:12px">Compactações</div>
+                <div id="chat-kpi-compactions" class="tabular" style="font-size:16px;font-weight:600;margin-top:2px">0</div>
+              </div>
+              <div class="p-sub" style="padding:10px 12px">
+                <div class="p-subtle" style="font-size:12px">Cache</div>
+                <div id="chat-kpi-cache" class="tabular" style="font-size:16px;font-weight:600;margin-top:2px">—</div>
+              </div>
+              <div class="p-sub" style="padding:10px 12px">
+                <div class="p-subtle" style="font-size:12px">Economia</div>
+                <div id="chat-kpi-cost" class="tabular p-tone-ok" style="font-size:16px;font-weight:600;margin-top:2px">$0.00</div>
+              </div>
+            </div>
+          </section>
+
+          <section class="p-panel p-stack">
+            <div class="p-row-between">
+              <h3 class="p-panel-title-sm">Últimas tarefas deste chat</h3>
+              <span class="p-subtle" style="font-size:12px">Impacto na cota 5h</span>
+            </div>
+            <div id="chat-task-list" class="p-stack-sm"></div>
+          </section>
+        </div>
+      </div>
     `;
   }
 
@@ -158,6 +192,7 @@
         ctx.state.selectedPool = pool;
         root.querySelectorAll('[data-hoje-pool]').forEach((b) => {
           const active = b.getAttribute('data-hoje-pool') === pool;
+          b.classList.toggle('active', active);
           b.classList.toggle('is-active', active);
           b.setAttribute('aria-selected', active ? 'true' : 'false');
         });
@@ -165,8 +200,10 @@
         return;
       }
 
-      if (ev.target.closest('[data-hoje-open-how]')) {
-        if (ctx.openHowModal) ctx.openHowModal();
+      if (ev.target.closest('[data-dismiss-advisory]')) {
+        ctx.state.advDismissed = true;
+        const advEl = root.querySelector('#live-advisory-banner');
+        if (advEl) advEl.hidden = true;
         return;
       }
 
@@ -182,9 +219,9 @@
         if (!accountId || !ctx.transport) return;
         switchAccBtn.disabled = true;
         try {
-          await ctx.transport.switchAccount({ account_id: accountId });
+          await ctx.transport.switchAccount({ target_account_id: accountId });
           if (ctx.showToast) {
-            ctx.showToast({ title: 'Conta ativa atualizada', body: 'Alternância aplicada com sucesso.', tone: 'ok' });
+            ctx.showToast({ title: 'Conta ativa alterada', body: `Agora acompanhando ${ns.core.accountLabel(ctx.state, accountId)}.`, tone: 'ok' });
           }
           if (ctx.refresh) await ctx.refresh();
         } catch (err) {
@@ -244,7 +281,7 @@
         const rating = Number(fbBtn.getAttribute('data-task-feedback'));
         fbBtn.disabled = true;
         try {
-          await ctx.transport.submitTaskFeedback(taskId, rating);
+          await ctx.transport.submitTaskFeedback(Number(taskId), rating);
           if (ctx.refresh) await ctx.refresh();
         } catch (_) {
           fbBtn.disabled = false;
@@ -256,7 +293,7 @@
       if (pinBtn) {
         ctx.state.chatPinned = !ctx.state.chatPinned;
         pinBtn.setAttribute('aria-pressed', ctx.state.chatPinned ? 'true' : 'false');
-        pinBtn.classList.toggle('is-active', ctx.state.chatPinned);
+        pinBtn.classList.toggle('p-btn-soft', ctx.state.chatPinned);
         pinBtn.textContent = ctx.state.chatPinned ? 'Fixado' : 'Fixar';
       }
     });
@@ -265,22 +302,34 @@
       if (ev.target && ev.target.id === 'chat-switcher-sel') {
         ctx.state.selectedChatId = ev.target.value || '';
         ctx.state.chatPinned = Boolean(ctx.state.selectedChatId);
+        const pinBtn = root.querySelector('#chat-pin-btn');
+        if (pinBtn) {
+          pinBtn.classList.toggle('p-btn-soft', ctx.state.chatPinned);
+          pinBtn.textContent = ctx.state.chatPinned ? 'Fixado' : 'Fixar';
+        }
         if (ctx.refresh) await ctx.refresh();
       }
     });
   }
 
-  function _renderBanners(root, globalState) {
+  function _renderBanners(ctx, root, globalState) {
     const core = ns.core;
     const advEl = root.querySelector('#live-advisory-banner');
     const adv = globalState && (globalState.live_advisory || globalState.advisory);
     if (advEl) {
-      if (adv && (adv.message || adv.title)) {
+      if (!ctx.state.advDismissed && adv && adv.should_notify && (adv.message || adv.title)) {
         advEl.hidden = false;
+        const savPill = Number(adv.estimated_savings_pct) > 0
+          ? `<span class="p-pill p-pill-ok tabular">Economia ~${Number(adv.estimated_savings_pct).toFixed(0)}%</span>`
+          : '';
         advEl.innerHTML = `
           <div class="p-banner-body">
-            <strong>${core.esc(adv.title || 'Aviso ao vivo')}</strong>
-            <span>${core.esc(adv.message || '')}</span>
+            <div class="p-banner-title">${core.esc(adv.title || 'Sugestão para a tarefa em andamento')}</div>
+            <div class="p-banner-text">${core.esc(adv.message || '')}</div>
+          </div>
+          <div class="p-row-actions">
+            ${savPill}
+            <button type="button" class="p-btn p-btn-xs" data-dismiss-advisory="1">Entendi</button>
           </div>
         `;
       } else {
@@ -292,16 +341,16 @@
     const anomEl = root.querySelector('#quota-anomaly-banner');
     const anom = globalState && (globalState.pending_quota_anomaly || globalState.quota_anomaly);
     if (anomEl) {
-      if (anom && (anom.active !== false)) {
+      if (anom && anom.active !== false) {
         anomEl.hidden = false;
         anomEl.innerHTML = `
           <div class="p-banner-body">
-            <strong>Cota voltou a responder após 0%</strong>
-            <span>${core.esc(anom.message || 'O que aconteceu para a cota voltar a funcionar?')}</span>
+            <div class="p-banner-title">Atividade detectada após cota 0%</div>
+            <div class="p-banner-text">${core.esc(anom.message || 'Houve novas tarefas depois que a cota zerou. O que aconteceu?')}</div>
           </div>
           <div class="p-row-actions">
-            <button type="button" class="p-btn p-btn-secondary p-btn-sm" data-anomaly-action="account_switch">Foi troca de conta</button>
-            <button type="button" class="p-btn p-btn-ghost p-btn-sm" data-anomaly-action="early_reset">Google resetou antes</button>
+            <button type="button" class="p-btn p-btn-primary p-btn-xs" data-anomaly-action="account_switch">Foi troca de conta</button>
+            <button type="button" class="p-btn p-btn-xs" data-anomaly-action="early_reset">Google resetou antes</button>
           </div>
         `;
       } else {
@@ -309,6 +358,26 @@
         anomEl.innerHTML = '';
       }
     }
+  }
+
+  function _accountNote(isActive, pct5h, win5h, rwInfo, reset5h) {
+    const src = String((win5h && win5h.reset_source) || '').toLowerCase();
+    if (src === 'awaiting_first_drop' || (Number.isFinite(pct5h) && pct5h >= 99.9 && !win5h.reset_remaining_sec)) {
+      return {
+        text: isActive ? 'Pool intacto — pronta para uso imediato.' : 'O relógio de 5h só começa quando você enviar a 1ª tarefa real.',
+        tone: isActive ? 'ok' : 'neutral',
+      };
+    }
+    if (rwInfo.tone === 'danger' || (Number.isFinite(pct5h) && pct5h <= 15)) {
+      return { text: `No ritmo atual, pode acabar antes do reset (${reset5h.text.toLowerCase()}).`, tone: 'danger' };
+    }
+    if (rwInfo.tone === 'warn' || (Number.isFinite(pct5h) && pct5h <= 38)) {
+      return { text: `Ritmo elevado — considere aliviar com modelos mais leves ou alternar conta.`, tone: 'warn' };
+    }
+    return {
+      text: isActive ? 'Ritmo confortável — cota suficiente até a próxima renovação.' : 'Pronta para assumir quando a conta ativa apertar.',
+      tone: isActive ? 'ok' : 'neutral',
+    };
   }
 
   function _renderHeroQuotas(ctx, root, globalState) {
@@ -321,135 +390,149 @@
 
     root.querySelectorAll('[data-hoje-pool]').forEach((b) => {
       const active = b.getAttribute('data-hoje-pool') === pool;
+      b.classList.toggle('active', active);
       b.classList.toggle('is-active', active);
       b.setAttribute('aria-selected', active ? 'true' : 'false');
     });
 
     const accounts = Array.isArray(globalState && globalState.accounts) ? globalState.accounts : [];
     const activeId = (globalState && globalState.active_account_id) || '';
-    const runwayMap = (globalState && globalState.runway_by_account) || {};
     const predRunway = (globalState && globalState.predictions && globalState.predictions.runway_by_pool) || {};
+    const autonomy = (globalState && globalState.autonomy) || {};
+    const conc = (globalState && globalState.pool_concurrency) || {};
 
     if (!accounts.length) {
-      grid.innerHTML = `<div class="p-empty">Nenhuma conta cadastrada ainda. Abra <strong>Contas</strong> para adicionar suas contas.</div>`;
+      grid.innerHTML = `<div class="p-empty">Nenhuma conta cadastrada ainda. Abra <strong>Contas</strong> para configurar.</div>`;
       if (summaryEl) summaryEl.textContent = 'Cadastre suas contas para acompanhar saldo e tempo de renovação.';
       return;
     }
 
-    let totalPct5h = 0;
-    let calibratedCount = 0;
-    const cardsHtml = accounts.map((acc) => {
+    const defaultColors = ['var(--brand)', 'var(--ok)', 'var(--ink-3)'];
+    grid.innerHTML = accounts.map((acc, idx) => {
       const accId = acc.id || acc.account_id || '';
       const accName = acc.label || acc.display_name || acc.name || accId || 'Conta';
       const isActive = accId === activeId || Boolean(acc.is_active);
+      const dotColor = acc.color_token || defaultColors[idx % defaultColors.length];
       const wins = core.getAccountQuotaWindows(globalState, accId, pool);
       const win5h = wins.win5h || {};
       const winW = wins.winWeekly || {};
 
       const pct5h = win5h.estimated_remaining_pct != null ? Number(win5h.estimated_remaining_pct) : NaN;
       const pctW = winW.estimated_remaining_pct != null ? Number(winW.estimated_remaining_pct) : NaN;
-      if (Number.isFinite(pct5h)) {
-        totalPct5h += Math.max(0, Math.min(100, pct5h));
-        calibratedCount += 1;
-      }
-
       const reset5h = copy.humanizeReset(win5h);
       const resetW = copy.humanizeReset(winW);
-      const runwayObj = (runwayMap[accId] && runwayMap[accId][pool]) || (isActive ? predRunway[pool] : null) || null;
-      const runwayInfo = copy.humanizeRunway(runwayObj, win5h);
-      const tone5h = _toneClass(pct5h);
-      const toneW = _toneClass(pctW);
+      const rwObj = isActive ? (predRunway[pool] || null) : null;
+      const rwInfo = copy.humanizeRunway(rwObj, win5h);
+      const tone5h = rwInfo.tone === 'danger' ? 'danger' : rwInfo.tone === 'warn' ? 'warn' : _toneClass(pct5h);
+      const note = _accountNote(isActive, pct5h, win5h, rwInfo, reset5h);
+      const resetClock = win5h.reset_time ? _fmtClock(win5h.reset_time) : '';
+      const reset5hText = resetClock && !reset5h.awaiting ? `${reset5h.text} (${resetClock})` : reset5h.text;
+      const w5Fill = tone5h === 'danger' ? 'var(--danger)' : tone5h === 'warn' ? 'var(--warn)' : 'var(--ok)';
+      const wkFill = isActive ? 'var(--brand)' : 'var(--ok)';
 
       return `
-        <div class="p-card p-acc-card ${isActive ? 'is-active' : ''}">
-          <div class="p-acc-head">
-            <div class="p-acc-title-wrap">
-              <strong class="p-acc-name">${core.esc(accName)}</strong>
-              ${isActive ? '<span class="p-badge p-badge-brand">Ativa</span>' : ''}
+        <article class="p-acc ${isActive ? 'is-active' : ''}">
+          <div class="p-stack">
+            <div class="p-row-between">
+              <div class="p-row-nowrap">
+                <span class="p-acc-dot" style="background:${core.esc(dotColor)}"></span>
+                <span class="p-acc-name p-truncate">${core.esc(accName)}</span>
+              </div>
+              ${isActive
+                ? '<span class="p-pill p-pill-brand">Em uso</span>'
+                : `<button type="button" class="p-btn p-btn-xs" data-switch-account="${core.esc(accId)}">Usar esta</button>`}
             </div>
-            ${!isActive ? `<button type="button" class="p-btn p-btn-ghost p-btn-xs" data-switch-account="${core.esc(accId)}">Usar esta</button>` : ''}
+
+            <button type="button" class="p-qrow" data-cal-trigger
+              data-account-id="${core.esc(accId)}"
+              data-account-name="${core.esc(accName)}"
+              data-pool="${core.esc(pool)}"
+              data-window="5h"
+              data-pct="${Number.isFinite(pct5h) ? Math.round(pct5h) : ''}"
+              data-reset-sec="${Number.isFinite(Number(win5h.reset_remaining_sec)) ? Math.round(Number(win5h.reset_remaining_sec)) : ''}"
+              title="Clique para calibrar cota ou horário de renovação">
+              <div class="p-row-between" style="align-items:baseline">
+                <span class="p-muted" style="font-size:12px;font-weight:500">Ciclo de 5h · ${_poolLabel(pool)}</span>
+                <span class="p-acc-pct tabular">${Number.isFinite(pct5h) ? `${Math.round(pct5h)}%` : '—'}</span>
+              </div>
+              <div class="p-bar">
+                <div class="p-bar-fill" style="width:${Number.isFinite(pct5h) ? Math.max(0, Math.min(100, pct5h)) : 0}%;background:${w5Fill}"></div>
+              </div>
+              <div class="p-row-between tabular" style="font-size:12px">
+                <strong style="color:var(--ink)">${core.esc(rwInfo.text)}</strong>
+                <span class="p-subtle">${core.esc(reset5hText)}</span>
+              </div>
+            </button>
+
+            <div class="p-divider">
+              <button type="button" class="p-qrow" data-cal-trigger
+                data-account-id="${core.esc(accId)}"
+                data-account-name="${core.esc(accName)}"
+                data-pool="${core.esc(pool)}"
+                data-window="weekly"
+                data-pct="${Number.isFinite(pctW) ? Math.round(pctW) : ''}"
+                data-reset-sec="${Number.isFinite(Number(winW.reset_remaining_sec)) ? Math.round(Number(winW.reset_remaining_sec)) : ''}"
+                title="Clique para calibrar cota semanal">
+                <div class="p-row-between tabular" style="font-size:12px">
+                  <span class="p-muted">Semanal</span>
+                  <span><strong>${Number.isFinite(pctW) ? `${Math.round(pctW)}%` : '—'}</strong> <span class="p-subtle">· ${core.esc(resetW.text)}</span></span>
+                </div>
+                <div class="p-bar p-bar-sm">
+                  <div class="p-bar-fill" style="width:${Number.isFinite(pctW) ? Math.max(0, Math.min(100, pctW)) : 0}%;background:${wkFill}"></div>
+                </div>
+              </button>
+            </div>
           </div>
 
-          <button type="button" class="p-quota-row" data-cal-trigger
-            data-account-id="${core.esc(accId)}"
-            data-account-name="${core.esc(accName)}"
-            data-pool="${core.esc(pool)}"
-            data-window="5h"
-            data-pct="${Number.isFinite(pct5h) ? Math.round(pct5h) : ''}"
-            data-reset-sec="${Number.isFinite(Number(win5h.reset_remaining_sec)) ? Math.round(Number(win5h.reset_remaining_sec)) : ''}"
-            title="Clique para calibrar saldo ou tempo de renovação">
-            <div class="p-quota-row-top">
-              <span class="p-muted">Ciclo de 5h · ${_poolLabel(pool)}</span>
-              <strong class="tabular p-tone-${tone5h}">${Number.isFinite(pct5h) ? `${Math.round(pct5h)}%` : '—'}</strong>
-            </div>
-            <div class="p-bar">
-              <div class="p-bar-fill p-fill-${tone5h}" style="width:${Number.isFinite(pct5h) ? Math.max(0, Math.min(100, pct5h)) : 0}%"></div>
-            </div>
-            <div class="p-quota-row-meta">
-              <span class="p-tone-${runwayInfo.tone}">${core.esc(runwayInfo.text)}</span>
-              <span class="p-subtle">${core.esc(reset5h.text)}</span>
-            </div>
-          </button>
-
-          <button type="button" class="p-quota-row p-quota-row-compact" data-cal-trigger
-            data-account-id="${core.esc(accId)}"
-            data-account-name="${core.esc(accName)}"
-            data-pool="${core.esc(pool)}"
-            data-window="weekly"
-            data-pct="${Number.isFinite(pctW) ? Math.round(pctW) : ''}"
-            data-reset-sec="${Number.isFinite(Number(winW.reset_remaining_sec)) ? Math.round(Number(winW.reset_remaining_sec)) : ''}"
-            title="Clique para calibrar cota semanal">
-            <div class="p-quota-row-top">
-              <span class="p-subtle">Semanal</span>
-              <span class="tabular p-tone-${toneW}">${Number.isFinite(pctW) ? `${Math.round(pctW)}%` : '—'}</span>
-            </div>
-            <div class="p-bar p-bar-thin">
-              <div class="p-bar-fill p-fill-${toneW}" style="width:${Number.isFinite(pctW) ? Math.max(0, Math.min(100, pctW)) : 0}%"></div>
-            </div>
-            <div class="p-quota-row-meta">
-              <span class="p-subtle">${core.esc(resetW.text)}</span>
-              <span class="p-subtle">Clique para calibrar</span>
-            </div>
-          </button>
-        </div>
+          <div class="p-acc-note ${note.tone !== 'neutral' ? `tone-${note.tone}` : ''}">${core.esc(note.text)}</div>
+        </article>
       `;
     }).join('');
 
-    grid.innerHTML = cardsHtml;
     if (summaryEl) {
-      const avg = calibratedCount ? Math.round(totalPct5h / calibratedCount) : null;
-      summaryEl.textContent = avg !== null
-        ? `${accounts.length} conta(s) monitorada(s) em ${_poolLabel(pool)} · Média disponível no ciclo de 5h: ${avg}%`
-        : `${accounts.length} conta(s) em ${_poolLabel(pool)} · Clique em qualquer barra para calibrar.`;
+      const combH = Number(autonomy.combined_5h_hours || 0);
+      const chatsNow = Number(conc.total_active_primary || 1);
+      const combTxt = combH > 0 ? `~${core.fmtDurationMin(combH * 60)} livres` : `${accounts.length} contas monitoradas`;
+      const paceColor = chatsNow >= 3 ? 'var(--warn)' : 'var(--ok)';
+      const paceLabel = chatsNow >= 3 ? `Ritmo intenso (${chatsNow} chats ativos)` : `Ritmo estável (${chatsNow} chat${chatsNow > 1 ? 's' : ''} ativo${chatsNow > 1 ? 's' : ''})`;
+      summaryEl.innerHTML = `Autonomia total combinada no ritmo de hoje: <strong style="color:var(--ink)">${core.esc(combTxt)}</strong> · <span style="color:${paceColor};font-weight:600">${core.esc(paceLabel)}</span>`;
     }
   }
 
   function _renderInsights(root, globalState) {
     const core = ns.core;
     const grid = root.querySelector('#hoje-insights-grid');
+    const pill = root.querySelector('#hoje-insights-pill');
     if (!grid) return;
     const insights = Array.isArray(globalState && globalState.insights) ? globalState.insights : [];
+    if (pill) {
+      pill.textContent = insights.length === 1 && insights[0].category === 'balanced_usage'
+        ? 'Tudo equilibrado'
+        : `${insights.length} insight${insights.length === 1 ? '' : 's'} ativo${insights.length === 1 ? '' : 's'}`;
+    }
     if (!insights.length) {
       grid.innerHTML = `<div class="p-empty">Tudo equilibrado por aqui. Continue usando normalmente e novas dicas aparecerão conforme o histórico cresce.</div>`;
       return;
     }
-    grid.innerHTML = insights.slice(0, 4).map((item) => {
-      const sev = String(item.severity || 'info').toLowerCase();
-      const tone = sev === 'danger' || sev === 'critical' ? 'danger' : sev === 'warn' || sev === 'warning' ? 'warn' : sev === 'ok' || sev === 'success' ? 'ok' : 'pred';
-      const btnLabel = item.action_label || item.cta_label || '';
+    grid.innerHTML = insights.slice(0, 3).map((item) => {
+      const sev = String(item.severity || 'pred').toLowerCase();
+      const pillTone = sev === 'danger' ? 'danger' : sev === 'warn' ? 'warn' : sev === 'ok' ? 'ok' : 'pred';
+      const btnLabel = item.action_label || item.cta_label || 'Ver';
       const btnTarget = item.action_target || item.action || '';
       return `
-        <div class="p-card p-insight-card p-insight-${tone}">
-          <div class="p-insight-body" style="width:100%">
-            <div class="p-row-between" style="margin-bottom:4px">
-              ${item.badge ? `<span class="p-badge p-badge-${tone}">${core.esc(item.badge)}</span>` : '<span></span>'}
-              ${item.metric ? `<span class="p-subtle tabular" style="font-weight:600">${core.esc(item.metric)}</span>` : ''}
+        <article class="p-insight-card">
+          <div class="p-stack-sm">
+            <div class="p-row-between">
+              <span class="p-pill p-pill-${pillTone}">${core.esc(item.badge || 'Dica de uso')}</span>
+              ${item.metric ? `<span class="p-subtle tabular" style="font-size:12px;font-weight:600">${core.esc(item.metric)}</span>` : ''}
             </div>
-            <strong class="p-insight-title">${core.esc(item.title || 'Dica de uso')}</strong>
-            <p class="p-muted">${core.esc(item.body || item.message || '')}</p>
+            <p><strong style="color:var(--ink)">${core.esc(item.title || '')}</strong> — ${core.esc(item.body || item.message || '')}</p>
           </div>
-          ${btnLabel ? `<button type="button" class="p-btn p-btn-secondary p-btn-xs" data-insight-action="${core.esc(btnTarget)}">${core.esc(btnLabel)}</button>` : ''}
-        </div>
+          <div class="p-insight-foot">
+            <span class="p-insight-cta-text">${core.esc(btnLabel)}</span>
+            ${btnTarget ? `<button type="button" class="p-btn p-btn-xs" data-insight-action="${core.esc(btnTarget)}">Abrir</button>` : ''}
+          </div>
+        </article>
       `;
     }).join('');
   }
@@ -464,38 +547,45 @@
 
     const activeMin = kpis.total_active_hours != null
       ? Number(kpis.total_active_hours) * 60
-      : Number(kpis.active_minutes || kpis.active_time_min || 0);
+      : Number(kpis.active_minutes || 0);
     setText('kpi-active-hours', activeMin > 0 ? core.fmtDurationMin(activeMin) : '0min');
-    setText('kpi-active-sub', `${Number(kpis.total_tasks || kpis.tasks_count || 0)} tarefas registradas`);
+    setText('kpi-active-sub', `Sem contar pausas > ${Number(kpis.idle_cutoff_minutes || 10)} min`);
 
-    const savedUsd = Number(kpis.total_savings_usd ?? kpis.savings_usd ?? kpis.estimated_savings_usd ?? 0);
+    const savedUsd = Number(kpis.total_savings_usd ?? kpis.savings_usd ?? 0);
     const savedQuotaPct = Number(kpis.total_savings_quota_pct_5h || 0);
-    const savedCycles = Number(kpis.cycles_saved || (savedQuotaPct > 0 ? savedQuotaPct / 100 : 0));
+    const savedCycles = savedQuotaPct > 0 ? savedQuotaPct / 100 : 0;
     setText('kpi-savings', core.fmtUsd(savedUsd));
     setText('kpi-savings-sub', savedCycles > 0 ? `~${savedCycles.toFixed(1)} ciclos de 5h poupados` : 'Via escolha de modelo e cache');
 
-    const rawCache = kpis.avg_cache_hit_ratio ?? kpis.cache_hit_pct ?? kpis.cache_reuse_pct;
+    const rawCache = kpis.avg_cache_hit_ratio ?? kpis.cache_hit_pct;
     const cachePct = rawCache != null ? (Number(rawCache) <= 1 ? Number(rawCache) * 100 : Number(rawCache)) : NaN;
     setText('kpi-cache', Number.isFinite(cachePct) ? core.fmtPct(cachePct, 0) : '—');
-    setText('kpi-cache-sub', kpis.cache_tokens ? `${core.fmtK(kpis.cache_tokens)} tokens em cache` : 'Tokens reaproveitados');
+    setText('kpi-cache-sub', 'Respostas mais rápidas e baratas');
 
-    const rawFp = kpis.first_pass_rate ?? kpis.first_pass_pct ?? kpis.first_pass_rate_pct;
+    const rawFp = kpis.first_pass_rate ?? kpis.first_pass_pct;
     const firstPass = rawFp != null ? (Number(rawFp) <= 1 ? Number(rawFp) * 100 : Number(rawFp)) : NaN;
     setText('kpi-first-pass', Number.isFinite(firstPass) ? core.fmtPct(firstPass, 0) : '—');
-    setText('kpi-first-pass-sub', 'Sem retrabalho imediato');
+    setText('kpi-first-pass-sub', `${Number(kpis.first_pass_tasks || kpis.total_tasks || 0)} tarefas sem retrabalho`);
 
     const concCard = root.querySelector('#pool-concurrency-card');
     const concText = root.querySelector('#pool-concurrency-text');
+    const concPill = root.querySelector('#pool-concurrency-pill');
     const conc = (globalState && (globalState.pool_concurrency || globalState.concurrency)) || {};
-    const activeChats = Number(conc.total_active_primary ?? conc.active_chats ?? conc.parallel_chats ?? 0);
+    const activeChats = Number(conc.total_active_primary ?? conc.active_chats ?? 0);
     const workers = Number(conc.total_active_workers || 0);
-    const elevated = Boolean(conc.elevated_burn) || activeChats >= 2 || workers >= 2;
+    const elevated = activeChats >= 2 || workers >= 2;
     if (concCard) {
       concCard.hidden = !elevated;
-      if (elevated && concText) {
-        const extra = workers > 0 ? ` (+${workers} subagente${workers > 1 ? 's' : ''})` : '';
-        const hint = conc.spillover_hint ? ` · ${conc.spillover_hint}` : '';
-        concText.textContent = `${activeChats || 2} chats ativos em paralelo${extra}${hint}`;
+      if (elevated) {
+        if (concPill) {
+          concPill.className = `p-pill ${activeChats >= 3 ? 'p-pill-warn' : 'p-pill-ok'}`;
+          concPill.textContent = activeChats >= 3 ? 'Ritmo elevado' : 'Ritmo saudável';
+        }
+        if (concText) {
+          const extra = workers > 0 ? ` (+${workers} subagente${workers > 1 ? 's' : ''})` : '';
+          const hint = conc.spillover_hint ? ` · ${conc.spillover_hint}` : '';
+          concText.innerHTML = `<strong style="color:var(--ink)">${activeChats} chats ativos nos últimos ${Number(conc.window_minutes || 15)} min</strong>${core.esc(extra)}${core.esc(hint)}`;
+        }
       }
     }
   }
@@ -511,81 +601,113 @@
     const currentId = ctx.state.selectedChatId || activeChat.conversation_id || activeChat.id || '';
 
     if (sel) {
-      const opts = chats.length
+      sel.innerHTML = chats.length
         ? chats.map((c) => {
             const cid = c.conversation_id || c.id || '';
-            const label = c.chat_label || c.chat_title || c.title || c.project_name || cid.slice(0, 12) || 'Conversa';
-            return `<option value="${core.esc(cid)}" ${cid === currentId ? 'selected' : ''}>${core.esc(label)}</option>`;
+            const label = c.chat_label || c.chat_title || c.project_name || cid.slice(0, 8) || 'Conversa';
+            const repo = c.repo_name ? ` · ${c.repo_name}` : '';
+            const shortId = cid ? ` (${cid.slice(0, 8)})` : '';
+            return `<option value="${core.esc(cid)}" ${cid === currentId ? 'selected' : ''}>${core.esc(label + repo + shortId)}</option>`;
           }).join('')
         : `<option value="">Conversa atual</option>`;
-      sel.innerHTML = opts;
     }
 
-    const tasks = Array.isArray(activeChat.tasks) ? activeChat.tasks : Array.isArray(globalState && globalState.recent_tasks) ? globalState.recent_tasks : [];
+    const tasks = Array.isArray(activeChat.tasks) ? activeChat.tasks : [];
     const lastTask = tasks.length ? tasks[tasks.length - 1] : {};
     const totals = activeChat.totals || {};
-    const budget = Number(activeChat.context_compact_target_tokens || activeChat.context_budget_tokens || activeChat.model_context_window || 200000);
+    const session = activeChat.session || {};
+    const targetTok = Number(activeChat.context_compact_target_tokens || 150000);
+    const maxTok = Number(activeChat.context_budget_tokens || activeChat.model_context_window || 256000);
     const ctxTokens = Number(lastTask.context_after_tokens || totals.peak_context_tokens || 0);
-    const computedPct = budget > 0 && ctxTokens > 0 ? (ctxTokens / budget) * 100 : 0;
-    const ctxPct = Math.max(0, Math.min(100, Number(activeChat.context_pct ?? activeChat.ctx_pct ?? computedPct)));
+    const ctxPct = targetTok > 0 && ctxTokens > 0 ? Math.max(0, Math.min(100, (ctxTokens / targetTok) * 100)) : 0;
 
-    const ctxPctEl = root.querySelector('#chat-ctx-pct');
-    const ctxBar = root.querySelector('#chat-ctx-bar');
+    const pillEl = root.querySelector('#chat-ctx-pill');
+    const barEl = root.querySelector('#chat-ctx-bar');
     const dotGrid = root.querySelector('#chat-dot-grid');
-    if (ctxPctEl) ctxPctEl.textContent = ctxTokens > 0 ? `${Math.round(ctxPct)}% (${core.fmtK(ctxTokens)} tokens)` : `${Math.round(ctxPct)}%`;
-    if (ctxBar) {
-      ctxBar.style.width = `${ctxPct}%`;
-      ctxBar.className = `p-bar-fill p-fill-${ctxPct >= 80 ? 'danger' : ctxPct >= 60 ? 'warn' : 'ok'}`;
+    const metaSub = root.querySelector('#chat-meta-sub');
+    const hintEl = root.querySelector('#chat-compact-hint');
+
+    const tone = ctxPct >= 90 ? 'danger' : ctxPct >= 70 ? 'warn' : 'ok';
+    if (pillEl) {
+      pillEl.className = `p-pill p-pill-${tone} tabular`;
+      pillEl.textContent = ctxTokens > 0 ? `${core.fmtK(ctxTokens)} / ${core.fmtK(targetTok)} ideal` : 'Sem uso ainda';
+    }
+    if (barEl) {
+      barEl.style.width = `${Math.round(ctxPct)}%`;
+      barEl.className = `p-bar-fill p-fill-${tone}`;
     }
     if (dotGrid) {
       const filled = Math.round((ctxPct / 100) * 20);
-      let dots = '';
+      let blocks = '';
       for (let i = 0; i < 20; i++) {
-        dots += `<span class="p-dot ${i < filled ? 'is-filled' : ''}"></span>`;
+        let bg = '';
+        if (i < filled) {
+          bg = i < 10 ? 'background:var(--ok)' : i < 15 ? 'background:var(--warn)' : 'background:var(--danger)';
+        }
+        blocks += `<div class="p-ctx-cell" style="${bg}"></div>`;
       }
-      dotGrid.innerHTML = dots;
+      dotGrid.innerHTML = blocks;
     }
-
+    if (metaSub) {
+      metaSub.textContent = `Meta de compactação: ${core.fmtK(targetTok)} · Teto: ${core.fmtK(maxTok)}`;
+    }
     const latestBehavior = (globalState && globalState.predictions && globalState.predictions.latest_chat_behavior) || {};
-    const turns = activeChat.turns_to_compact ?? latestBehavior.turns_to_150k;
-    const hintEl = root.querySelector('#chat-compact-hint');
+    const turns = latestBehavior.turns_to_150k;
     if (hintEl) {
-      hintEl.textContent = turns != null && Number.isFinite(Number(turns))
-        ? `Turnos estimados até compactar: ~${Math.max(0, Math.round(Number(turns)))}`
-        : 'Contexto saudável neste chat';
+      if (turns != null && Number.isFinite(Number(turns))) {
+        const n = Math.max(0, Math.round(Number(turns)));
+        hintEl.textContent = n === 0 ? 'Hora de rodar /compact' : `~${n} turno${n === 1 ? '' : 's'} antes de compactar`;
+        hintEl.style.color = n <= 3 ? 'var(--warn)' : 'var(--ink-2)';
+      } else {
+        hintEl.textContent = 'Contexto saudável neste chat';
+        hintEl.style.color = 'var(--ok)';
+      }
     }
 
     const setText = (id, val) => {
       const el = root.querySelector(`#${id}`);
       if (el) el.textContent = val;
     };
-    const rawChatCache = totals.avg_cache_hit_ratio ?? activeChat.cache_hit_pct;
+    const rawChatCache = totals.avg_cache_hit_ratio;
     const chatCachePct = rawChatCache != null ? (Number(rawChatCache) <= 1 ? Number(rawChatCache) * 100 : Number(rawChatCache)) : NaN;
-    setText('chat-kpi-tokens', core.fmtK(ctxTokens || activeChat.total_tokens || 0));
-    setText('chat-kpi-cost', core.fmtUsd(totals.total_usd_equivalent ?? activeChat.cost_usd ?? activeChat.total_cost_usd ?? 0));
+    setText('chat-kpi-compactions', String(Number(session.compaction_count || 0)));
     setText('chat-kpi-cache', Number.isFinite(chatCachePct) ? core.fmtPct(chatCachePct, 0) : '—');
+    setText('chat-kpi-cost', core.fmtUsd(totals.total_savings_usd ?? totals.total_usd_equivalent ?? 0));
 
     const taskList = root.querySelector('#chat-task-list');
     if (taskList) {
       if (!tasks.length) {
         taskList.innerHTML = `<div class="p-empty">Nenhuma tarefa registrada neste chat ainda.</div>`;
       } else {
-        const recent = tasks.slice(-8).reverse();
+        const recent = tasks.slice(-5).reverse();
         taskList.innerHTML = recent.map((t) => {
           const tid = t.task_id || t.id || '';
           const rating = Number(t.user_feedback || t.user_rating || 0);
-          const tokTotal = Number(t.total_tokens || ((t.input_tokens || 0) + (t.cache_read_tokens || 0) + (t.output_tokens || 0)));
           const title = t.checklist_step_title || t.summary || t.title || ns.copy.humanizeArchetype(t.task_archetype || t.archetype);
           const modName = core.modelLabel(t.model_id || t.model || '');
+          const clock = _fmtClock(t.started_at || t.ended_at);
+          const isOk = !(Number(t.tool_errors || 0) > 0 || t.is_error);
+          const qPct = Number(t.quota_5h_pct || t.estimated_quota_5h_pct || 0);
+          const usd = Number(t.usd_equivalent ?? t.cost_usd ?? 0);
           return `
-            <div class="p-task-row">
-              <div class="p-task-main">
-                <strong>${core.esc(title)}</strong>
-                <span class="p-subtle">${core.esc(modName)} · ${core.fmtK(tokTotal)} tokens · ${core.fmtUsd(t.usd_equivalent ?? t.cost_usd ?? 0)}</span>
+            <div class="p-task-item">
+              <div style="min-width:0;flex:1">
+                <div class="p-truncate" style="font-size:12.5px;font-weight:600;color:var(--ink)">${core.esc(title)}</div>
+                <div class="p-subtle" style="font-size:12px;margin-top:2px">
+                  ${clock ? `${clock} · ` : ''}${core.esc(modName)} ·
+                  <span style="color:${isOk ? 'var(--ok)' : 'var(--warn)'}">${isOk ? '1ª tentativa' : 'Com ajuste'}</span>
+                </div>
               </div>
-              <div class="p-row-actions">
-                <button type="button" class="p-btn p-btn-ghost p-btn-xs ${rating > 0 ? 'is-active' : ''}" data-task-id="${core.esc(tid)}" data-task-feedback="1" title="Boa resposta">👍</button>
-                <button type="button" class="p-btn p-btn-ghost p-btn-xs ${rating < 0 ? 'is-active' : ''}" data-task-id="${core.esc(tid)}" data-task-feedback="-1" title="Poderia melhorar">👎</button>
+              <div class="p-row" style="gap:8px;flex-shrink:0">
+                <div class="tabular" style="text-align:right">
+                  <div style="font-size:12px;font-weight:600;color:${qPct >= 2.5 ? 'var(--warn)' : 'var(--ink)'}">${qPct > 0 ? `-${qPct.toFixed(1)}%` : core.fmtUsd(usd)}</div>
+                  ${qPct > 0 ? `<div class="p-subtle" style="font-size:12px">${core.fmtUsd(usd)}</div>` : ''}
+                </div>
+                ${tid ? `
+                  <div class="p-row" style="gap:2px">
+                    <button type="button" class="p-btn p-btn-ghost p-btn-xs ${rating > 0 ? 'active' : ''}" data-task-id="${core.esc(tid)}" data-task-feedback="1" title="Boa resposta">👍</button>
+                    <button type="button" class="p-btn p-btn-ghost p-btn-xs ${rating < 0 ? 'active' : ''}" data-task-id="${core.esc(tid)}" data-task-feedback="-1" title="Poderia melhorar">👎</button>
+                  </div>` : ''}
               </div>
             </div>
           `;
@@ -597,7 +719,7 @@
   function render(ctx, globalState, chatState) {
     const root = ctx.root;
     if (!root) return;
-    _renderBanners(root, globalState || {});
+    _renderBanners(ctx, root, globalState || {});
     _renderHeroQuotas(ctx, root, globalState || {});
     _renderInsights(root, globalState || {});
     _renderKpisAndConcurrency(root, globalState || {});

@@ -114,19 +114,19 @@
     <!-- Global KPIs (synced with Telemetry Dashboard) -->
     <section class="kpi-grid-4" data-group="telemetry" aria-label="KPIs Globais">
       <div class="glass-card hover-glow kpi">
-        <div class="meta-label">Horas Ativas</div>
+        <div class="meta-label">Horas Ativas <span class="info-tip" tabindex="0" data-tip="Soma intervalos entre tarefas com pausa máxima de 10 min (ocioso não conta).">?</span></div>
         <div id="kpi-hours" class="kpi-val tabular-nums">0.0h</div>
       </div>
       <div class="glass-card hover-glow kpi">
-        <div class="meta-label">Economia Acumulada</div>
+        <div class="meta-label">Economia Acumulada <span class="info-tip" tabindex="0" data-tip="Economia contrafactual: custo do modelo baseline do pool menos o custo real usado ($ e % cota 5h).">?</span></div>
         <div id="kpi-global-savings" class="kpi-val tabular-nums">$0.00</div>
       </div>
       <div class="glass-card hover-glow kpi">
-        <div class="meta-label">Cache Hit Médio</div>
+        <div class="meta-label">Cache Hit Médio <span class="info-tip" tabindex="0" data-tip="Percentual de tokens de entrada reaproveitados do prompt cache.">?</span></div>
         <div id="kpi-global-cache" class="kpi-val tabular-nums">0%</div>
       </div>
       <div class="glass-card hover-glow kpi">
-        <div class="meta-label">Acerto de 1ª</div>
+        <div class="meta-label">Acerto de 1ª <span id="tip-aux-fp" class="info-tip" tabindex="0" data-tip="Tarefas concluídas sem erro de ferramenta e sem correção manual do usuário.">?</span></div>
         <div id="kpi-firstpass" class="kpi-val tabular-nums">100%</div>
       </div>
     </section>
@@ -177,6 +177,12 @@
         <div id="ctx-bar" class="progress-fill" style="width: 0%"></div>
       </div>
       <div id="dot-grid" class="dot-grid" aria-label="Grid proporcional de contexto"></div>
+      <div class="ctx-legend" aria-label="Legenda dos blocos de contexto">
+        <span class="ctx-legend-item"><span class="ctx-swatch" style="background:var(--primary)"></span>0–50% Saudável</span>
+        <span class="ctx-legend-item"><span class="ctx-swatch" style="background:var(--status-warn)"></span>50–75% Atenção</span>
+        <span class="ctx-legend-item"><span class="ctx-swatch" style="background:var(--status-danger)"></span>≥75% Compactar</span>
+        <span class="ctx-legend-item"><span class="ctx-swatch" style="background:var(--card-muted)"></span>Livre</span>
+      </div>
       <div class="kpi-grid-3">
         <div class="kpi">
           <div class="meta-label">Compactions</div>
@@ -187,7 +193,7 @@
           <div id="kpi-cache" class="kpi-val tabular-nums">0%</div>
         </div>
         <div class="kpi">
-          <div class="meta-label">Economia</div>
+          <div class="meta-label">Economia <span class="info-tip" tabindex="0" data-tip="Economia deste chat vs baseline do pool em $ USD e % cota 5h. Se $0, usou o modelo baseline.">?</span></div>
           <div id="kpi-savings" class="kpi-val tabular-nums">$0.00</div>
         </div>
       </div>
@@ -210,7 +216,14 @@
 
     <!-- Task Archetype x Model/Tier Matrix -->
     <section class="glass-card hover-glow card" data-group="telemetry" aria-label="Matriz Arquétipo x Modelo">
-      <span class="meta-label">Arquétipo de Tarefa × Modelo/Tier</span>
+      <div class="row">
+        <span class="meta-label">Arquétipo de Tarefa × Modelo/Tier</span>
+        <div class="preset-bar" aria-label="Filtros rápidos">
+          <button class="preset-btn aux-pool-btn active" data-pool="all" type="button">Todos</button>
+          <button class="preset-btn aux-pool-btn" data-pool="gemini" type="button">Gemini</button>
+          <button class="preset-btn aux-pool-btn" data-pool="claude_gpt" type="button">Claude/GPT</button>
+        </div>
+      </div>
       <div class="table-wrap">
         <table class="table">
           <thead>
@@ -348,10 +361,16 @@
       function renderGlobal(state) {
         lastGlobal = state;
         const k = state.kpis || {};
+        const savUsd = Number(k.total_savings_usd) || 0;
+        const savQ5 = Number(k.total_savings_quota_pct_5h) || 0;
+        const rawT = Number(k.raw_tasks || k.total_tasks || 0);
+        const fpT = Number(k.first_pass_tasks || 0);
         document.getElementById('kpi-hours').textContent = `${(Number(k.total_active_hours) || 0).toFixed(1)}h`;
-        document.getElementById('kpi-global-savings').textContent = `$${(Number(k.total_savings_usd) || 0).toFixed(2)}`;
+        document.getElementById('kpi-global-savings').textContent = savUsd > 0 ? `$${savUsd.toFixed(2)} (${savQ5.toFixed(0)}%)` : '$0.00 (0%)';
         document.getElementById('kpi-global-cache').textContent = `${Math.round((Number(k.avg_cache_hit_ratio) || 0) * 100)}%`;
         document.getElementById('kpi-firstpass').textContent = `${Math.round((Number(k.first_pass_rate) || 1) * 100)}%`;
+        const tipFp = document.getElementById('tip-aux-fp');
+        if (tipFp) tipFp.setAttribute('data-tip', `Tarefas sem erro de ferramenta e sem correção manual: ${fpT} de ${rawT} tarefas.`);
 
         const comb = state.autonomy && state.autonomy.combined_5h_hours;
         document.getElementById('autonomy-summary').textContent = comb
@@ -375,8 +394,15 @@
         });
 
         const tbody = document.getElementById('archetype-body');
-        const rows = state.archetype_matrix || [];
-        tbody.innerHTML = rows.length ? '' : '<tr><td colspan="5" class="meta-label">Sem dados coletados ainda.</td></tr>';
+        const allRows = state.archetype_matrix || [];
+        const rows = auxPoolFilter === 'all'
+          ? allRows
+          : allRows.filter((r) => {
+              const m = String(r.model_id || '').toLowerCase();
+              const isC = m.includes('claude') || m.includes('gpt');
+              return auxPoolFilter === 'claude_gpt' ? isC : !isC;
+            });
+        tbody.innerHTML = rows.length ? '' : '<tr><td colspan="5" class="meta-label">Sem dados para este filtro.</td></tr>';
         rows.forEach((r) => {
           const tr = document.createElement('tr');
           tr.innerHTML = `<td>${esc(r.task_archetype)}</td><td>${esc(r.model_id)}</td><td><span class="badge badge-subtle">${esc(r.tier)}</span></td><td class="tabular-nums">${Number(r.task_count) || 0}</td><td class="tabular-nums">$${(Number(r.avg_usd) || 0).toFixed(4)}</td>`;
@@ -433,6 +459,14 @@
       }
 
       let userSimulatedRec = false;
+      let auxPoolFilter = 'all';
+      document.querySelectorAll('.aux-pool-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          auxPoolFilter = btn.dataset.pool || 'all';
+          document.querySelectorAll('.aux-pool-btn').forEach((b) => b.classList.toggle('active', b === btn));
+          if (lastGlobal) renderGlobal(lastGlobal);
+        });
+      });
 
       function renderLiveQuota(liveQ) {
         const qGrid = document.getElementById('live-quota-grid');
@@ -449,15 +483,29 @@
             const pLbl = w.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
             const wLbl = w.window_type === '5h' ? '5h' : 'Sem.';
             if (!w.calibrated) {
-              html += `<div class="quota-win"><div class="row"><span>${pLbl} ${wLbl}</span><span class="meta-label">—</span></div><div class="progress-track"><div class="progress-fill" style="width:0%"></div></div></div>`;
+              html += `<div class="quota-win quota-clickable" data-qpool="${esc(w.pool)}" data-qwin="${esc(w.window_type)}" data-qpct="80" title="Clique para calibrar"><div class="row"><span>${pLbl} ${wLbl}</span><span class="meta-label">Calibrar</span></div><div class="progress-track"><div class="progress-fill" style="width:0%"></div></div></div>`;
             } else {
               const rem = Number(w.estimated_remaining_pct ?? w.snapshot_pct ?? 0);
               const color = rem <= 20 ? 'var(--status-danger)' : rem <= 45 ? 'var(--status-warn)' : 'var(--status-ok)';
-              html += `<div class="quota-win"><div class="row"><span>${pLbl} ${wLbl}</span><strong class="tabular-nums">${rem.toFixed(0)}%</strong></div><div class="progress-track"><div class="progress-fill" style="width:${Math.max(0, Math.min(100, rem))}%;background:${color}"></div></div></div>`;
+              html += `<div class="quota-win quota-clickable" data-qpool="${esc(w.pool)}" data-qwin="${esc(w.window_type)}" data-qpct="${Math.round(rem)}" title="Clique para calibrar"><div class="row"><span>${pLbl} ${wLbl}</span><strong class="tabular-nums">${rem.toFixed(0)}%</strong></div><div class="progress-track"><div class="progress-fill" style="width:${Math.max(0, Math.min(100, rem))}%;background:${color}"></div></div></div>`;
             }
           });
           box.innerHTML = html;
           qGrid.appendChild(box);
+        });
+        qGrid.querySelectorAll('.quota-clickable').forEach((el) => {
+          el.addEventListener('click', () => {
+            const poolEl = document.getElementById('cal-pool');
+            const winEl = document.getElementById('exhaust-win');
+            const pctEl = document.getElementById('cal-pct');
+            if (poolEl) poolEl.value = el.dataset.qpool || 'gemini';
+            if (winEl) winEl.value = el.dataset.qwin || '5h';
+            if (pctEl) {
+              pctEl.value = el.dataset.qpct || '80';
+              pctEl.focus();
+              pctEl.select();
+            }
+          });
         });
       }
 
@@ -580,24 +628,32 @@
         tasks.forEach((t) => {
           const row = document.createElement('div');
           row.className = 'row';
-          row.innerHTML = `<span>#${Number(t.task_seq) || 0} <strong>${esc(t.task_archetype || 'chat')}</strong> <span class="badge badge-subtle">${esc(t.tier || 'T2')}</span></span><span class="tabular-nums">+${fmtK(t.context_delta_tokens || 0)} • $${(Number(t.usd_equivalent) || 0).toFixed(3)}</span>`;
+          const q5 = Number(t.quota_pct_5h ?? t.quota_pct_delta ?? 0);
+          row.innerHTML = `<span>#${Number(t.task_seq) || 0} <strong>${esc(t.task_archetype || 'chat')}</strong> <span class="badge badge-subtle">${esc(t.tier || 'T2')}</span></span><span class="tabular-nums">+${fmtK(t.context_delta_tokens || 0)} • ${q5.toFixed(2)}% 5h • $${(Number(t.usd_equivalent) || 0).toFixed(3)}</span>`;
           taskList.appendChild(row);
         });
 
-        const files = Array.isArray(report.top_files)
+        const fmtTok = (n) => {
+          const v = Number(n) || 0;
+          if (v >= 1000) return fmtK(v);
+          return `${v} tok`;
+        };
+        const rawFiles = Array.isArray(report.top_files)
           ? report.top_files
           : [
               ...(Array.isArray(report.knowledge_files) ? report.knowledge_files : []),
               ...(Array.isArray(report.artifact_files) ? report.artifact_files : []),
               ...(Array.isArray(report.skill_files) ? report.skill_files : []),
               ...(Array.isArray(report.system_files) ? report.system_files : []),
-            ].sort((a, b) => (Number(b.tokens) || 0) - (Number(a.tokens) || 0));
+            ];
+        const nonZeroFiles = rawFiles.filter((f) => (Number(f.tokens) || 0) > 0);
+        const files = (nonZeroFiles.length ? nonZeroFiles : rawFiles).sort((a, b) => (Number(b.tokens) || 0) - (Number(a.tokens) || 0));
         const fileList = document.getElementById('file-list');
         fileList.innerHTML = files.length ? '' : '<div class="meta-label">Nenhum arquivo pesado detectado.</div>';
         files.slice(0, 8).forEach((f) => {
           const row = document.createElement('div');
           row.className = 'row mono';
-          row.innerHTML = `<span>${esc(f.path || f.name || 'file')}</span><span class="tabular-nums">${fmtK(f.tokens || 0)}</span>`;
+          row.innerHTML = `<span>${esc(f.path || f.name || 'file')}</span><span class="tabular-nums">${fmtTok(f.tokens || 0)}</span>`;
           fileList.appendChild(row);
         });
       }

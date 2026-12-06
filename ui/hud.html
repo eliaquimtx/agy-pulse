@@ -144,11 +144,11 @@
           </div>
           <div class="kpi-grid">
             <div class="kpi">
-              <div class="meta-label">Horas Ativas</div>
+              <div class="meta-label">Horas Ativas <span class="info-tip" tabindex="0" data-tip="Soma intervalos entre tarefas com pausa máxima de 10 min.">?</span></div>
               <div id="global-hours" class="kpi-val tabular-nums">0.0h</div>
             </div>
             <div class="kpi">
-              <div class="meta-label">Economia Total</div>
+              <div class="meta-label">Economia Total <span class="info-tip" tabindex="0" data-tip="Economia contrafactual vs modelo baseline ($ e % cota 5h).">?</span></div>
               <div id="global-savings" class="kpi-val tabular-nums">$0.00</div>
             </div>
             <div class="kpi">
@@ -156,7 +156,7 @@
               <div id="global-cache" class="kpi-val tabular-nums">0%</div>
             </div>
             <div class="kpi">
-              <div class="meta-label">Acerto 1ª</div>
+              <div class="meta-label">Acerto 1ª <span class="info-tip" tabindex="0" data-tip="% de tarefas sem erro de ferramenta e sem correção do usuário.">?</span></div>
               <div id="global-firstpass" class="kpi-val tabular-nums">100%</div>
             </div>
           </div>
@@ -405,10 +405,20 @@
               const listW = calW.length ? calW : activeQ.windows.filter((w) => w.pool === 'gemini');
               listW.forEach((w) => {
                 const wrap = document.createElement('div');
+                wrap.className = 'quota-clickable';
+                wrap.title = 'Clique para calibrar esta cota';
                 const pLbl = w.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
                 const wLbl = w.window_type === '5h' ? '5h' : 'Sem.';
                 const rem = w.calibrated ? Number(w.estimated_remaining_pct ?? w.snapshot_pct ?? 0) : 0;
-                wrap.innerHTML = `<div class="row"><span>${pLbl} ${wLbl}</span><strong class="tabular-nums">${w.calibrated ? `${rem.toFixed(0)}%` : 'Sem calibração'}</strong></div><div class="progress-track"><div class="progress-fill" style="width:${w.calibrated ? Math.max(0, Math.min(100, rem)) : 0}%"></div></div>`;
+                wrap.innerHTML = `<div class="row"><span>${pLbl} ${wLbl}</span><strong class="tabular-nums">${w.calibrated ? `${rem.toFixed(0)}%` : 'Calibrar'}</strong></div><div class="progress-track"><div class="progress-fill" style="width:${w.calibrated ? Math.max(0, Math.min(100, rem)) : 0}%"></div></div>`;
+                wrap.addEventListener('click', () => {
+                  document.getElementById('cal-pool').value = w.pool || 'gemini';
+                  document.getElementById('cal-window').value = w.window_type || '5h';
+                  const pctEl = document.getElementById('cal-pct');
+                  pctEl.value = String(w.calibrated ? Math.round(rem) : 80);
+                  pctEl.focus();
+                  pctEl.select();
+                });
                 hudQ.appendChild(wrap);
               });
             }

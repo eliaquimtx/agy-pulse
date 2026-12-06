@@ -168,6 +168,7 @@
       <button class="nav-tab" role="tab" data-tab="explore" aria-selected="false" type="button">Explorar</button>
       <button class="nav-tab" role="tab" data-tab="longterm" aria-selected="false" type="button">Longo Prazo</button>
       <button class="nav-tab" role="tab" data-tab="config" aria-selected="false" type="button">Contas &amp; Config</button>
+      <button class="nav-tab" role="tab" data-tab="methodology" aria-selected="false" type="button">Metodologia</button>
     </nav>
 
     <!-- TAB 1: AGORA (Home Summary) -->
@@ -196,20 +197,22 @@
       <!-- Global KPIs -->
       <section class="kpi-row" aria-label="KPIs Globais">
         <div class="glass-card hover-glow kpi-card">
-          <div class="meta-label">Horas Ativas</div>
+          <div class="meta-label">Horas Ativas <span id="tip-hours" class="info-tip" tabindex="0" data-tip="Tempo real de trabalho somando intervalos entre tarefas consecutivas com pausa máxima de 10 min (ocioso não conta).">?</span></div>
           <div id="kpi-hours" class="kpi-val tabular-nums">0.0h</div>
         </div>
         <div class="glass-card hover-glow kpi-card">
-          <div class="meta-label">Economia Acumulada</div>
+          <div class="meta-label">Economia Acumulada <span id="tip-savings" class="info-tip" tabindex="0" data-tip="Economia contrafactual: custo do modelo baseline (topo do pool) menos o custo real usado. Inclui estimativa em % da cota 5h.">?</span></div>
           <div id="kpi-savings" class="kpi-val tabular-nums">$0.00</div>
+          <div id="kpi-savings-sub" class="meta-label tabular-nums" style="margin-top:2px;">~0.0% cota 5h</div>
         </div>
         <div class="glass-card hover-glow kpi-card">
-          <div class="meta-label">Cache Hit Médio</div>
+          <div class="meta-label">Cache Hit Médio <span class="info-tip" tabindex="0" data-tip="Percentual de tokens de entrada reaproveitados do prompt cache (reduz custo e latência).">?</span></div>
           <div id="kpi-cache" class="kpi-val tabular-nums">0%</div>
         </div>
         <div class="glass-card hover-glow kpi-card">
-          <div class="meta-label">Acerto de 1ª</div>
+          <div class="meta-label">Acerto de 1ª <span id="tip-firstpass" class="info-tip" tabindex="0" data-tip="Percentual de tarefas concluídas sem erro de ferramenta e sem correção manual do usuário no histórico global.">?</span></div>
           <div id="kpi-firstpass" class="kpi-val tabular-nums">100%</div>
+          <div id="kpi-firstpass-sub" class="meta-label tabular-nums" style="margin-top:2px;">—</div>
         </div>
       </section>
 
@@ -237,6 +240,12 @@
             <div id="chat-ctx-bar" class="progress-fill" style="width: 0%"></div>
           </div>
           <div id="chat-dot-grid" class="dot-grid" aria-label="Grid proporcional de contexto"></div>
+          <div class="ctx-legend" aria-label="Legenda dos blocos de contexto">
+            <span class="ctx-legend-item"><span class="ctx-swatch" style="background:var(--primary)"></span>0–50% Saudável</span>
+            <span class="ctx-legend-item"><span class="ctx-swatch" style="background:var(--status-warn)"></span>50–75% Atenção</span>
+            <span class="ctx-legend-item"><span class="ctx-swatch" style="background:var(--status-danger)"></span>≥75% Compactar</span>
+            <span class="ctx-legend-item"><span class="ctx-swatch" style="background:var(--card-muted)"></span>Livre</span>
+          </div>
           <div class="kpi-grid-3">
             <div class="kpi-mini">
               <div class="meta-label">Compactions</div>
@@ -247,7 +256,7 @@
               <div id="chat-kpi-cache" class="kpi-mini-val tabular-nums">0%</div>
             </div>
             <div class="kpi-mini">
-              <div class="meta-label">Economia</div>
+              <div class="meta-label">Economia <span class="info-tip" tabindex="0" data-tip="Economia deste chat vs modelo baseline do pool em $ USD e % de cota 5h. Se $0, usou o modelo baseline.">?</span></div>
               <div id="chat-kpi-savings" class="kpi-mini-val tabular-nums">$0.00</div>
             </div>
           </div>
@@ -334,7 +343,14 @@
       <section class="glass-card hover-glow card" aria-label="Filtros de Telemetria">
         <div class="row">
           <span class="meta-label">Explorar Tarefas &amp; Filtros Combináveis</span>
-          <button id="btn-exp-reset" class="btn btn-xs" type="button">Limpar Filtros</button>
+          <div class="preset-bar" aria-label="Presets de período">
+            <button class="preset-btn exp-preset" data-period="today" type="button">Hoje</button>
+            <button class="preset-btn exp-preset" data-period="7d" type="button">7d</button>
+            <button class="preset-btn exp-preset active" data-period="30d" type="button">30d</button>
+            <button class="preset-btn exp-preset" data-period="90d" type="button">90d</button>
+            <button class="preset-btn exp-preset" data-period="all" type="button">Tudo</button>
+            <button id="btn-exp-reset" class="btn btn-xs" type="button">Limpar</button>
+          </div>
         </div>
         <div class="filter-grid">
           <select id="exp-period" class="select" aria-label="Período">
@@ -464,6 +480,24 @@
         </div>
       </section>
 
+      <!-- Manual Quota Calibration Audit Log -->
+      <section class="glass-card hover-glow card" aria-label="Histórico de Calibrações de Cota">
+        <div class="row">
+          <span class="meta-label">Histórico de Calibrações de Cota (EWMA por Intervalo)</span>
+          <span class="meta-label">Cruza cada medição com tarefas, modelos e $ no intervalo</span>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr><th>Horário</th><th>Conta</th><th>Pool / Janela</th><th>Antes → Agora (Δ%)</th><th>Tarefas &amp; Modelos no Intervalo</th><th>$ Intervalo</th><th>Taxa (EWMA)</th></tr>
+            </thead>
+            <tbody id="cal-history-body">
+              <tr><td colspan="7" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <div class="grid-2">
         <!-- Model Matrix & TTL Panel -->
         <section class="glass-card hover-glow card" aria-label="Matriz de Modelos e TTL">
@@ -527,6 +561,69 @@
         </div>
       </section>
     </section>
+
+    <!-- TAB 6: METODOLOGIA (Como Funciona) -->
+    <section id="pane-methodology" class="tab-pane" role="tabpanel">
+      <div class="method-grid">
+        <section class="glass-card hover-glow card">
+          <span class="meta-label">1. Coleta de Telemetria</span>
+          <p style="font-size:12px;line-height:1.5;margin:4px 0 0;">
+            <strong>Turnos &amp; Tokens:</strong> Lidos localmente de <code>transcript.jsonl</code> a cada hook <code>Stop</code>, segmentados por <code>USER_INPUT</code> e precificados passo-a-passo (cada <code>PLANNER_RESPONSE</code> usa o preço do seu modelo real).<br/>
+            <strong>Janela de Contexto:</strong> O breakdown de categorias e arquivos pesados vem de <code>context_report.py</code> (equivalente ao <code>/context</code>).<br/>
+            <strong>Subagentes:</strong> Contabilizados separadamente para não inflar o custo ou a calibração da conversa principal.
+          </p>
+        </section>
+        <section class="glass-card hover-glow card">
+          <span class="meta-label">2. KPIs (O que são e comparado a quê)</span>
+          <p style="font-size:12px;line-height:1.5;margin:4px 0 0;">
+            <strong>Horas Ativas:</strong> Soma os intervalos entre tarefas consecutivas limitados ao corte de ociosidade (<code>idleCutoffMinutes</code>, padrão 10 min). Pausas maiores não contam.<br/>
+            <strong>Economia Acumulada ($ e % Cota):</strong> Cálculo contrafactual: <em>custo do modelo baseline do pool − custo real</em>. Se você já usou o modelo baseline (ou o único disponível), a economia é <code>$0 / 0%</code>.<br/>
+            <strong>Acerto de 1ª:</strong> Percentual de tarefas concluídas com 0 erros de ferramenta e sem correção manual do usuário.
+          </p>
+        </section>
+        <section class="glass-card hover-glow card">
+          <span class="meta-label">3. Calibração de Cota (EWMA por Pool)</span>
+          <p style="font-size:12px;line-height:1.5;margin:4px 0 0;">
+            Cada vez que você registra a cota restante (ex: <code>20% → 19%</code>), o sistema cruza a queda (<code>Δ%</code>) com o total em <code>$ USD eq.</code> das tarefas que rodaram naquele intervalo para o mesmo <strong>pool</strong> (<code>Gemini</code> ou <code>Claude/GPT</code>).<br/>
+            A taxa é suavizada via <strong>EWMA</strong> (<code>α = 0.4</code>): <code>nova_taxa = 0.4 × (Δ% / $_intervalo) + 0.6 × taxa_anterior</code>. Resets de janela (quando a cota sobe) são ignorados.
+          </p>
+        </section>
+        <section class="glass-card hover-glow card">
+          <span class="meta-label">4. Motor de Recomendação (Bandit)</span>
+          <p style="font-size:12px;line-height:1.5;margin:4px 0 0;">
+            Usa <strong>Discounted Thompson Sampling</strong> por arquétipo de tarefa (<code>plan</code>, <code>code_edit</code>, <code>debug</code>, etc.). Combina custo em cota/USD, taxa de acerto de 1ª e decaimento temporal (<code>γ</code>) para se adaptar automaticamente conforme você usa novos modelos.
+          </p>
+        </section>
+      </div>
+    </section>
+  </div>
+
+  <!-- Quick Quota Calibration Modal -->
+  <div id="quick-cal-backdrop" class="quick-cal-backdrop" role="dialog" aria-modal="true" aria-label="Calibração Rápida de Cota">
+    <div class="quick-cal-modal">
+      <div class="row">
+        <span class="meta-label">Calibração Rápida de Cota</span>
+        <button id="btn-qcal-close" class="btn btn-xs" type="button">✕</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <select id="qcal-acc" class="select" aria-label="Conta"></select>
+        <select id="qcal-pool" class="select" aria-label="Pool">
+          <option value="gemini">Pool: Gemini</option>
+          <option value="claude_gpt">Pool: Claude/GPT</option>
+        </select>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <select id="qcal-win" class="select" aria-label="Janela">
+          <option value="5h">Janela 5h</option>
+          <option value="weekly">Janela Semanal</option>
+        </select>
+        <input id="qcal-pct" class="input tabular-nums" type="number" min="0" max="100" value="80" placeholder="% restante" aria-label="% restante" />
+      </div>
+      <div class="row" style="justify-content:flex-end;gap:6px;">
+        <button id="btn-qcal-cancel" class="btn btn-sm" type="button">Cancelar</button>
+        <button id="btn-qcal-save" class="btn btn-primary btn-sm" type="button">Salvar Calibração</button>
+      </div>
+    </div>
   </div>
 
   <!-- Reviewable genai-prices Sync Preview Modal -->
@@ -745,10 +842,19 @@
       function render(state) {
         lastState = state;
         const k = state.kpis || {};
+        const idleMin = Number(k.idle_cutoff_minutes || 10);
+        const savUsd = Number(k.total_savings_usd) || 0;
+        const savQ5 = Number(k.total_savings_quota_pct_5h) || 0;
+        const rawT = Number(k.raw_tasks || k.total_tasks || 0);
+        const fpT = Number(k.first_pass_tasks || 0);
         document.getElementById('kpi-hours').textContent = `${(Number(k.total_active_hours) || 0).toFixed(1)}h`;
-        document.getElementById('kpi-savings').textContent = `$${(Number(k.total_savings_usd) || 0).toFixed(2)}`;
+        document.getElementById('tip-hours').setAttribute('data-tip', `Soma intervalos entre tarefas com pausa máxima de ${idleMin} min (pausas maiores são descartadas).`);
+        document.getElementById('kpi-savings').textContent = `$${savUsd.toFixed(2)}`;
+        document.getElementById('kpi-savings-sub').textContent = savUsd > 0 ? `~${savQ5.toFixed(1)}% cota 5h econ.` : 'Baseline usado ($0)';
         document.getElementById('kpi-cache').textContent = `${Math.round((Number(k.avg_cache_hit_ratio) || 0) * 100)}%`;
         document.getElementById('kpi-firstpass').textContent = `${Math.round((Number(k.first_pass_rate) || 1) * 100)}%`;
+        document.getElementById('kpi-firstpass-sub').textContent = rawT > 0 ? `${fpT} de ${rawT} tarefas` : 'Sem tarefas';
+        document.getElementById('tip-firstpass').setAttribute('data-tip', `Tarefas sem erro de ferramenta e sem correção manual: ${fpT} de ${rawT} tarefas no histórico global.`);
 
         // Live Proactive Advisory Banner
         const adv = state.live_advisory;
@@ -794,7 +900,7 @@
             const pLbl = w.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
             const wLbl = w.window_type === '5h' ? '5h' : 'Semanal';
             if (!w.calibrated) {
-              html += `<div class="quota-win"><div class="row"><span>${pLbl} ${wLbl}</span><span class="meta-label">Sem calibração</span></div><div class="progress-track"><div class="progress-fill" style="width:0%"></div></div></div>`;
+              html += `<div class="quota-win quota-clickable" data-qacc="${esc(accQ.account_id)}" data-qpool="${esc(w.pool)}" data-qwin="${esc(w.window_type)}" data-qpct="80" title="Clique para calibrar esta cota"><div class="row"><span>${pLbl} ${wLbl}</span><span class="meta-label">Sem calibração · Clique p/ calibrar</span></div><div class="progress-track"><div class="progress-fill" style="width:0%"></div></div></div>`;
             } else {
               const rem = Number(w.estimated_remaining_pct ?? w.snapshot_pct ?? 0);
               const barColor = rem <= 20 ? 'var(--status-danger)' : rem <= 45 ? 'var(--status-warn)' : 'var(--status-ok)';
@@ -802,14 +908,15 @@
               const resetBtn = w.possible_early_reset
                 ? ` <button class="btn btn-xs btn-early-reset" data-acc="${esc(accQ.account_id)}" data-pool="${esc(w.pool)}" data-win="${esc(w.window_type)}" type="button">Resetou 100%?</button>`
                 : '';
-              html += `<div class="quota-win"><div class="row"><span>${pLbl} ${wLbl} <span class="meta-label">(${srcTag})</span>${resetBtn}</span><strong class="tabular-nums">${rem.toFixed(0)}% rest.</strong></div><div class="progress-track"><div class="progress-fill" style="width:${Math.max(0, Math.min(100, rem))}%;background:${barColor}"></div></div></div>`;
+              html += `<div class="quota-win quota-clickable" data-qacc="${esc(accQ.account_id)}" data-qpool="${esc(w.pool)}" data-qwin="${esc(w.window_type)}" data-qpct="${Math.round(rem)}" title="Clique para calibrar esta cota"><div class="row"><span>${pLbl} ${wLbl} <span class="meta-label">(${srcTag})</span>${resetBtn}</span><strong class="tabular-nums">${rem.toFixed(0)}% rest.</strong></div><div class="progress-track"><div class="progress-fill" style="width:${Math.max(0, Math.min(100, rem))}%;background:${barColor}"></div></div></div>`;
             }
           });
           box.innerHTML = html;
           qGrid.appendChild(box);
         });
         qGrid.querySelectorAll('.btn-early-reset').forEach((btn) => {
-          btn.addEventListener('click', async () => {
+          btn.addEventListener('click', async (ev) => {
+            ev.stopPropagation();
             await callTool('app_resolve_quota_anomaly', {
               resolution: 'early_reset',
               account_id: btn.dataset.acc,
@@ -819,6 +926,36 @@
             loadDashboard();
           });
         });
+        qGrid.querySelectorAll('.quota-clickable').forEach((el) => {
+          el.addEventListener('click', () => openQuickCal(el.dataset.qacc, el.dataset.qpool, el.dataset.qwin, el.dataset.qpct));
+        });
+
+        // Calibration History Table
+        const calBody = document.getElementById('cal-history-body');
+        const calHist = state.calibration_history || [];
+        if (calBody) {
+          calBody.innerHTML = calHist.length ? '' : '<tr><td colspan="7" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>';
+          calHist.forEach((h) => {
+            const tr = document.createElement('tr');
+            const dt = h.ts ? new Date(h.ts).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+            const pLbl = h.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
+            const wLbl = h.window_type === '5h' ? '5h' : 'Sem.';
+            const deltaStr = h.prev_remaining_pct != null
+              ? `${Number(h.prev_remaining_pct).toFixed(0)}% → ${Number(h.remaining_pct).toFixed(0)}% (${h.is_reset ? 'Reset' : `-${Number(h.delta_pct).toFixed(1)}%`})`
+              : `${Number(h.remaining_pct).toFixed(0)}% (base)`;
+            const modelsStr = (h.models_used || []).map((m) => `${m.model_id} (${m.tasks})`).join(', ') || (h.tasks_in_interval ? `${h.tasks_in_interval} tarefas` : '—');
+            const ewmaStr = h.ewma_after_pct_per_usd != null ? `${Number(h.ewma_after_pct_per_usd).toFixed(2)}%/USD` : '—';
+            tr.innerHTML =
+              `<td class="tabular-nums">${esc(dt)}</td>` +
+              `<td>${esc(h.account_label || h.account_id)}</td>` +
+              `<td>${pLbl} · ${wLbl}</td>` +
+              `<td class="tabular-nums">${esc(deltaStr)}</td>` +
+              `<td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(modelsStr)}">${esc(modelsStr)}</td>` +
+              `<td class="tabular-nums">$${Number(h.interval_usd || 0).toFixed(3)}</td>` +
+              `<td class="tabular-nums">${esc(ewmaStr)}</td>`;
+            calBody.appendChild(tr);
+          });
+        }
 
         // Automatic Archetype Guide
         const guideGrid = document.getElementById('archetype-guide-grid');
@@ -877,7 +1014,9 @@
         cBar.style.background = lcCtx >= lcCompact ? 'var(--status-danger)' : lcCtx >= 120000 ? 'var(--status-warn)' : 'var(--primary)';
         document.getElementById('chat-kpi-compactions').textContent = String((lc.session && lc.session.compaction_count) || 0);
         document.getElementById('chat-kpi-cache').textContent = `${Math.round((lcTotals.avg_cache_hit_ratio || 0) * 100)}%`;
-        document.getElementById('chat-kpi-savings').textContent = `$${(Number(lcTotals.total_savings_usd) || 0).toFixed(2)}`;
+        const lcSavUsd = Number(lcTotals.total_savings_usd) || 0;
+        const lcSavQ5 = Number(lcTotals.total_savings_quota_pct_5h) || 0;
+        document.getElementById('chat-kpi-savings').textContent = lcSavUsd > 0 ? `$${lcSavUsd.toFixed(2)} (${lcSavQ5.toFixed(1)}%)` : '$0.00 (0%)';
         document.getElementById('chat-conv-badge').textContent = lc.conversation_id ? `Chat ${String(lc.conversation_id).slice(0, 8)}…` : 'Sem conversa';
 
         const cGrid = document.getElementById('chat-dot-grid');
@@ -886,7 +1025,12 @@
         for (let i = 0; i < 100; i++) {
           const cell = document.createElement('div');
           cell.className = 'dot-cell';
-          if (i < cFilled) cell.style.background = i >= 75 ? 'var(--status-danger)' : i >= 50 ? 'var(--status-warn)' : 'var(--primary)';
+          if (i < cFilled) {
+            cell.style.background = i >= 75 ? 'var(--status-danger)' : i >= 50 ? 'var(--status-warn)' : 'var(--primary)';
+            cell.title = i >= 75 ? `Bloco ${i + 1}% — Zona crítica (compactar)` : i >= 50 ? `Bloco ${i + 1}% — Atenção` : `Bloco ${i + 1}% — Saudável`;
+          } else {
+            cell.title = `Bloco ${i + 1}% — Livre`;
+          }
           cGrid.appendChild(cell);
         }
 
@@ -896,10 +1040,10 @@
         cTasks.forEach((t) => {
           const row = document.createElement('div');
           row.className = 'row';
-          const q5 = Number(t.quota_pct_delta || 0);
+          const q5 = Number(t.quota_pct_5h ?? t.quota_pct_delta ?? 0);
           row.innerHTML =
             `<span>#${Number(t.task_seq) || 0} <strong>${esc(t.task_archetype || 'chat')}</strong> <span class="badge badge-subtle">${esc(t.tier || 'T2')}</span></span>` +
-            `<span class="tabular-nums">${q5.toFixed(2)}% 5h • $${(Number(t.usd_equivalent) || 0).toFixed(3)}</span>`;
+            `<span class="tabular-nums">+${fmtK(t.context_delta_tokens || 0)} • ${q5.toFixed(2)}% 5h • $${(Number(t.usd_equivalent) || 0).toFixed(3)}</span>`;
           cTasksEl.appendChild(row);
         });
 
@@ -1240,6 +1384,50 @@
         document.getElementById('refresh-models-out').textContent =
           `Aplicado: ${applied.applied_count || 0} modelos (${applied.added_count || 0} novos, ${applied.updated_count || 0} atualizados).`;
         loadDashboard();
+      });
+
+      const qcalBackdrop = document.getElementById('quick-cal-backdrop');
+      function openQuickCal(accId, pool, win, pct) {
+        const accSel = document.getElementById('qcal-acc');
+        accSel.innerHTML = '';
+        ((lastState && lastState.accounts) || []).forEach((a) => {
+          const opt = document.createElement('option');
+          opt.value = a.id;
+          opt.textContent = a.label;
+          accSel.appendChild(opt);
+        });
+        if (accId) accSel.value = accId;
+        if (pool) document.getElementById('qcal-pool').value = pool;
+        if (win) document.getElementById('qcal-win').value = win;
+        if (pct !== undefined && pct !== null) document.getElementById('qcal-pct').value = String(pct);
+        qcalBackdrop.classList.add('open');
+      }
+      function closeQuickCal() { qcalBackdrop.classList.remove('open'); }
+      document.getElementById('btn-qcal-close').addEventListener('click', closeQuickCal);
+      document.getElementById('btn-qcal-cancel').addEventListener('click', closeQuickCal);
+      qcalBackdrop.addEventListener('click', (e) => { if (e.target === qcalBackdrop) closeQuickCal(); });
+      document.getElementById('btn-qcal-save').addEventListener('click', async () => {
+        const pct = Math.max(0, Math.min(100, Number(document.getElementById('qcal-pct').value) || 0));
+        await callTool('app_calibrate_quota', {
+          account_id: document.getElementById('qcal-acc').value || (lastState && lastState.active_account_id) || 'acc-1',
+          pool: document.getElementById('qcal-pool').value || 'gemini',
+          window_type: document.getElementById('qcal-win').value || '5h',
+          remaining_fraction: pct / 100,
+          source: 'manual',
+        });
+        closeQuickCal();
+        loadDashboard();
+      });
+
+      document.querySelectorAll('.exp-preset').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.exp-preset').forEach((b) => b.classList.toggle('active', b === btn));
+          const sel = document.getElementById('exp-period');
+          if (sel) {
+            sel.value = btn.dataset.period;
+            sel.dispatchEvent(new Event('change'));
+          }
+        });
       });
 
       document.getElementById('btn-save-settings').addEventListener('click', async () => {

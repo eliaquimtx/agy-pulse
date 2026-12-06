@@ -13,6 +13,32 @@ if str(_PLUGIN_ROOT) not in sys.path:
 from core import accounts, bandit, db, intent, pricing, quota, settings, transcript
 
 
+def _infer_pool(model_id: str) -> str:
+    low = (model_id or "").lower()
+    return "claude_gpt" if ("claude" in low or "gpt" in low) else "gemini"
+
+
+def _enrich_tasks_with_quota(
+    conn: object,
+    tasks_rows: list[dict[str, object]],
+    default_account_id: str,
+) -> float:
+    total_sav_quota = 0.0
+    for t in tasks_rows:
+        acc_id = str(t.get("account_id") or default_account_id)
+        pool = _infer_pool(str(t.get("model_id") or ""))
+        usd = float(t.get("usd_equivalent") or 0.0)
+        sav_usd = float(t.get("savings_usd_vs_baseline") or 0.0)
+        q_cost = quota.estimate_task_quota_deltas(conn, acc_id, pool, usd)  # type: ignore[arg-type]
+        q_sav = quota.estimate_task_quota_deltas(conn, acc_id, pool, max(0.0, sav_usd))  # type: ignore[arg-type]
+        t["quota_pct_5h"] = q_cost["pct_5h"]
+        t["quota_pct_weekly"] = q_cost["pct_weekly"]
+        t["quota_rate_source"] = q_cost["source"]
+        t["savings_quota_pct_5h"] = q_sav["pct_5h"]
+        total_sav_quota += float(q_sav["pct_5h"] or 0.0)
+    return round(total_sav_quota, 2)
+
+
 def get_chat_state(
     conversation_id: str | None = None,
     db_path: Path | None = None,
@@ -66,6 +92,8 @@ def get_chat_state(
             ).fetchall()
             steps_rows = [dict(r) for r in st_rows]
 
+        total_savings_quota_pct_5h = _enrich_tasks_with_quota(conn, tasks_rows, active_acc_id)
+
         total_input = sum(int(t.get("input_tokens") or 0) for t in tasks_rows)
         total_cache = sum(int(t.get("cache_read_tokens") or 0) for t in tasks_rows)
         total_output = sum(int(t.get("output_tokens") or 0) for t in tasks_rows)
@@ -109,6 +137,7 @@ def get_chat_state(
                 "total_output_tokens": total_output,
                 "total_usd_equivalent": total_usd,
                 "total_savings_usd": total_savings,
+                "total_savings_quota_pct_5h": total_savings_quota_pct_5h,
                 "avg_cache_hit_ratio": avg_cache_hit,
                 "peak_context_tokens": peak_ctx,
             },
@@ -196,12 +225,19 @@ def get_global_state(
             float(rollup_totals["r_savings"]) if rollup_totals else 0.0
         )
 
+        global_sav_q = quota.estimate_task_quota_deltas(
+            conn, active_acc_id, "gemini", max(0.0, total_savings)
+        )
         kpis = {
             "total_tasks": total_tasks,
+            "raw_tasks": raw_tasks,
+            "first_pass_tasks": first_pass_tasks,
+            "idle_cutoff_minutes": idle_cutoff,
             "total_sessions": total_sessions,
             "total_active_hours": active_hours["total_hours"],
             "total_usd_equivalent": round(total_usd, 6),
             "total_savings_usd": round(total_savings, 6),
+            "total_savings_quota_pct_5h": global_sav_q["pct_5h"],
             "avg_cache_hit_ratio": round(total_cache / cache_denom, 4)
             if cache_denom > 0
             else 0.0,
@@ -314,6 +350,7 @@ def get_global_state(
             lt_model_window = (
                 lt_spec.context_window if lt_spec is not None and lt_spec.priced else 1_048_576
             )
+            lt_sav_quota = _enrich_tasks_with_quota(conn, lt_rows, active_acc_id)
             latest_chat = {
                 "conversation_id": latest_conv_id,
                 "session": dict(ls_row) if ls_row is not None else None,
@@ -330,6 +367,7 @@ def get_global_state(
                         ),
                         6,
                     ),
+                    "total_savings_quota_pct_5h": lt_sav_quota,
                     "avg_cache_hit_ratio": round(lt_cache / lt_denom, 4)
                     if lt_denom > 0
                     else 0.0,
@@ -343,6 +381,7 @@ def get_global_state(
             }
 
         live_quota = quota.compute_live_quota_status(conn, acc_list)
+        calibration_history = quota.get_calibration_history(conn, limit=30)
         pending_quota_anomaly = quota.detect_post_exhaustion_anomaly(conn, active_acc_id)
         live_advisory = intent.load_live_advisory()
 
@@ -419,6 +458,7 @@ def get_global_state(
             "autonomy": autonomy,
             "quota_snapshots": latest_snapshots,
             "live_quota": live_quota,
+            "calibration_history": calibration_history,
             "pending_quota_anomaly": pending_quota_anomaly,
             "live_advisory": live_advisory,
             "archetype_matrix": archetype_matrix,

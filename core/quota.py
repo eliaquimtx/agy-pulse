@@ -546,3 +546,140 @@ def compute_live_quota_status(
         )
 
     return results
+
+
+def get_calibration_history(
+    conn: sqlite3.Connection,
+    account_id: str | None = None,
+    limit: int = 30,
+) -> list[dict[str, object]]:
+    """Return chronological quota calibration log enriched with interval tasks, models, USD and EWMA."""
+    acc_labels = {
+        str(r["id"]): str(r["label"])
+        for r in conn.execute("SELECT id, label FROM accounts").fetchall()
+    }
+    params: list[object] = []
+    where = ""
+    if account_id:
+        where = "WHERE account_id = ?"
+        params.append(account_id)
+
+    rows = conn.execute(
+        f"""
+        SELECT id, ts, account_id, pool, window_type, remaining_fraction, reset_time, source
+        FROM quota_snapshots
+        {where}
+        ORDER BY ts ASC, id ASC
+        """,
+        params,
+    ).fetchall()
+
+    # Track previous snapshot and running EWMA per (account_id, pool, window_type)
+    prev_by_key: dict[tuple[str, str, str], dict[str, object]] = {}
+    ewma_by_key: dict[tuple[str, str, str], float | None] = {}
+    entries: list[dict[str, object]] = []
+
+    for r in rows:
+        acc_id = str(r["account_id"])
+        pool = str(r["pool"])
+        win = str(r["window_type"])
+        ts = str(r["ts"])
+        rem_pct = round(float(r["remaining_fraction"]) * 100.0, 1)
+        key = (acc_id, pool, win)
+        prev = prev_by_key.get(key)
+        ewma = ewma_by_key.get(key)
+
+        prev_rem_pct: float | None = None
+        delta_pct: float | None = None
+        is_reset = False
+        tasks_in_interval = 0
+        interval_usd = 0.0
+        interval_tokens = 0
+        models_used: list[dict[str, object]] = []
+        observed_rate: float | None = None
+
+        if prev is not None:
+            prev_ts = str(prev["ts"])
+            prev_rem_pct = float(prev["remaining_pct"])
+            delta_pct = round(prev_rem_pct - rem_pct, 1)
+            is_reset = rem_pct > prev_rem_pct
+
+            pool_filter = (
+                "(LOWER(t.model_id) LIKE '%claude%' OR LOWER(t.model_id) LIKE '%gpt%')"
+                if pool == "claude_gpt"
+                else "(LOWER(t.model_id) NOT LIKE '%claude%' AND LOWER(t.model_id) NOT LIKE '%gpt%')"
+            )
+            agg = conn.execute(
+                f"""
+                SELECT
+                    COUNT(*) AS c,
+                    COALESCE(SUM(t.usd_equivalent), 0.0) AS total_usd,
+                    COALESCE(SUM(t.input_tokens + t.output_tokens), 0) AS total_tok
+                FROM tasks t
+                LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+                WHERE COALESCE(s.is_subagent, 0) = 0
+                  AND t.account_id = ?
+                  AND t.started_at >= ? AND t.started_at <= ?
+                  AND {pool_filter}
+                """,
+                (acc_id, prev_ts, ts),
+            ).fetchone()
+            if agg is not None:
+                tasks_in_interval = int(agg["c"] or 0)
+                interval_usd = round(float(agg["total_usd"] or 0.0), 4)
+                interval_tokens = int(agg["total_tok"] or 0)
+
+            m_rows = conn.execute(
+                f"""
+                SELECT t.model_id, COUNT(*) AS c, ROUND(SUM(t.usd_equivalent), 4) AS usd
+                FROM tasks t
+                LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+                WHERE COALESCE(s.is_subagent, 0) = 0
+                  AND t.account_id = ?
+                  AND t.started_at >= ? AND t.started_at <= ?
+                  AND {pool_filter}
+                GROUP BY t.model_id
+                ORDER BY usd DESC
+                LIMIT 4
+                """,
+                (acc_id, prev_ts, ts),
+            ).fetchall()
+            models_used = [
+                {"model_id": str(mr["model_id"]), "tasks": int(mr["c"] or 0), "usd": float(mr["usd"] or 0.0)}
+                for mr in m_rows
+            ]
+
+            if not is_reset and delta_pct > 0 and interval_usd > 0.001:
+                observed_rate = round(delta_pct / interval_usd, 3)
+                ewma = (
+                    observed_rate
+                    if ewma is None
+                    else round(_EWMA_ALPHA * observed_rate + (1.0 - _EWMA_ALPHA) * ewma, 3)
+                )
+                ewma_by_key[key] = ewma
+
+        prev_by_key[key] = {"ts": ts, "remaining_pct": rem_pct}
+        entries.append(
+            {
+                "id": int(r["id"]),
+                "ts": ts,
+                "account_id": acc_id,
+                "account_label": acc_labels.get(acc_id, acc_id),
+                "pool": pool,
+                "window_type": win,
+                "remaining_pct": rem_pct,
+                "prev_remaining_pct": prev_rem_pct,
+                "delta_pct": delta_pct,
+                "is_reset": is_reset,
+                "source": str(r["source"] or "manual"),
+                "tasks_in_interval": tasks_in_interval,
+                "interval_usd": interval_usd,
+                "interval_tokens": interval_tokens,
+                "models_used": models_used,
+                "observed_pct_per_usd": observed_rate,
+                "ewma_after_pct_per_usd": round(ewma, 3) if ewma is not None else None,
+            }
+        )
+
+    entries.reverse()
+    return entries[: max(1, int(limit))]

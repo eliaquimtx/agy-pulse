@@ -349,6 +349,28 @@ def chat_tokens_by_category(items: list[Msg]) -> tuple[bool, list[int]]:
     return True, out
 
 
+def _estimate_path_tokens(target: Path, max_files: int = 200) -> int:
+    try:
+        if target.is_file():
+            return max(1, target.stat().st_size // 4)
+        if target.is_dir():
+            total_bytes = 0
+            count = 0
+            for f in target.rglob("*"):
+                if count >= max_files:
+                    break
+                if f.is_file() and f.suffix.lower() in (".md", ".json", ".txt", ".yaml", ".yml", ".rules"):
+                    try:
+                        total_bytes += f.stat().st_size
+                        count += 1
+                    except OSError:
+                        continue
+            return total_bytes // 4
+    except OSError:
+        return 0
+    return 0
+
+
 def detect_system_files(home: str, workspace: str | None, app_dir: str) -> list[tuple[str, int]]:
     if not home:
         return []
@@ -373,7 +395,16 @@ def detect_system_files(home: str, workspace: str | None, app_dir: str) -> list[
             hooks = Path(workspace) / root / "hooks.json"
             if hooks.exists() and not hooks.is_dir():
                 found.append(f"{root}/hooks.json")
-    return [(p, 0) for p in found]
+    out: list[tuple[str, int]] = []
+    for p in found:
+        if p.startswith("~/"):
+            real = Path(home) / p[2:]
+        elif workspace:
+            real = Path(workspace) / p
+        else:
+            real = Path(p)
+        out.append((p, _estimate_path_tokens(real)))
+    return out
 
 
 def collect_stats(steps: list[Step], gen: Msg | None, limit: int) -> dict:
@@ -818,7 +849,7 @@ def main():
             "knowledge_files": [{"path": p, "tokens": t} for p, t in st["knowledge_files"]],
             "artifact_files": [{"path": p, "tokens": t} for p, t in st["artifact_files"]],
             "skill_files": [{"path": p, "tokens": t} for p, t in st["skill_files"]],
-            "system_files": [{"path": p} for p, _ in system_files],
+            "system_files": [{"path": p, "tokens": t} for p, t in system_files],
         }, indent=2))
         return
 

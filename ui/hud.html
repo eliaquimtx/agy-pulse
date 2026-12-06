@@ -260,6 +260,11 @@
             <option value="balanced">λ Equilibrado</option>
             <option value="max_quality">λ Qualidade</option>
           </select>
+          <select id="hud-themeMode" class="select" aria-label="Tema da interface">
+            <option value="system">Tema: Sistema</option>
+            <option value="light">Tema: Claro</option>
+            <option value="dark">Tema: Escuro</option>
+          </select>
           <button id="hud-btn-save-cfg" class="btn btn-primary btn-sm" type="button">Salvar</button>
           <button class="btn btn-sm" data-hud-mode="full" type="button">Abrir Configurações Completas &amp; Notificações →</button>
         </div>
@@ -394,6 +399,7 @@
           globalHotkey: document.getElementById('hud-globalHotkey').value.trim() || 'Ctrl+Alt+P',
           inlineFooterMode: document.getElementById('hud-inlineFooterMode').value,
           lambdaProfile: document.getElementById('hud-lambdaProfile').value,
+          themeMode: document.getElementById('hud-themeMode').value,
         });
         app.refreshAll();
       });
@@ -494,6 +500,7 @@
         document.getElementById('hud-globalHotkey').value = cfg.globalHotkey || 'Ctrl+Alt+P';
         document.getElementById('hud-inlineFooterMode').value = cfg.inlineFooterMode || 'alerts_only';
         document.getElementById('hud-lambdaProfile').value = cfg.lambdaProfile || 'balanced';
+        document.getElementById('hud-themeMode').value = cfg.themeMode || 'system';
       }
     })();
   </script>

@@ -46,6 +46,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "cliEmailAccountMap": {},
     "popupMode": "compact",
     "popupPosition": None,
+    "themeMode": "system",
     "notifications": DEFAULT_NOTIFICATION_SETTINGS,
 }
 

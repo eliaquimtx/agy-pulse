@@ -197,6 +197,7 @@
         <div id="hero-sub" class="meta-label">Telemetria • Cota % • Bandit Adaptativo • Longo Prazo</div>
       </div>
       <div class="actions">
+        <button id="btn-theme-toggle" class="btn btn-sm" type="button" title="Alternar tema (Claro / Escuro)">🌙</button>
         <button id="btn-notif-bell" class="notif-bell-btn" type="button" aria-label="Central de Notificações">
           <span>🔔</span><span>Alertas</span><span id="notif-bell-badge" class="notif-bell-badge zero">0</span>
         </button>
@@ -585,6 +586,11 @@
               <option value="strong_mismatch">Notif.: Desalinhamento forte</option>
               <option value="always">Notif.: Sempre</option>
             </select>
+            <select id="set-themeMode" class="select" aria-label="Tema da interface">
+              <option value="system">Tema: Sistema</option>
+              <option value="light">Tema: Claro</option>
+              <option value="dark">Tema: Escuro</option>
+            </select>
           </div>
           <div class="row">
             <button id="btn-save-settings" class="btn btn-primary btn-sm" type="button">Salvar Configurações</button>
@@ -769,9 +775,20 @@
       const maturityLabel = (m) => m === 'reliable' ? 'Confiável' : m === 'partial' ? 'Parcial' : 'Aprendendo';
       const maturityClass = (m) => m === 'reliable' ? 'badge-ok' : m === 'partial' ? 'badge-info' : 'badge-subtle';
 
+      let hostTheme = null;
+      let activeThemeMode = 'system';
       function applyTheme(theme) {
-        const isDark = theme === 'dark' || (!theme && window.matchMedia('(prefers-color-scheme: dark)').matches);
-        document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+        if (theme === 'dark' || theme === 'light') hostTheme = theme;
+        const resolved = activeThemeMode === 'dark' || activeThemeMode === 'light'
+          ? activeThemeMode
+          : (hostTheme || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+        document.documentElement.setAttribute('data-theme', resolved);
+        const btn = document.getElementById('btn-theme-toggle');
+        if (btn) btn.textContent = resolved === 'dark' ? '☀️' : '🌙';
+      }
+      function setThemePreference(mode) {
+        activeThemeMode = (mode === 'light' || mode === 'dark') ? mode : 'system';
+        applyTheme(null);
       }
       applyTheme(null);
 
@@ -1233,6 +1250,10 @@
         document.getElementById('set-inlineFooterMode').value = cfg.inlineFooterMode || 'alerts_only';
         document.getElementById('set-lambdaProfile').value = cfg.lambdaProfile || 'balanced';
         document.getElementById('set-proactiveNotificationMode').value = cfg.proactiveNotificationMode || 'strong_mismatch';
+        const tMode = cfg.themeMode || 'system';
+        const tSel = document.getElementById('set-themeMode');
+        if (tSel) tSel.value = tMode;
+        setThemePreference(tMode);
 
         renderNotifications(state.notifications || {});
       }
@@ -1583,10 +1604,21 @@
             inlineFooterMode: document.getElementById('set-inlineFooterMode').value,
             lambdaProfile: document.getElementById('set-lambdaProfile').value,
             proactiveNotificationMode: document.getElementById('set-proactiveNotificationMode').value,
+            themeMode: document.getElementById('set-themeMode').value,
           },
         });
+        setThemePreference(document.getElementById('set-themeMode').value);
         document.getElementById('settings-status').textContent = 'Salvo.';
         setTimeout(() => { document.getElementById('settings-status').textContent = ''; }, 2000);
+      });
+
+      document.getElementById('btn-theme-toggle').addEventListener('click', async () => {
+        const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+        const next = cur === 'dark' ? 'light' : 'dark';
+        setThemePreference(next);
+        const sel = document.getElementById('set-themeMode');
+        if (sel) sel.value = next;
+        await callTool('app_update_settings', { patch: { themeMode: next } });
       });
 
       // --- App-Style Notifications Center + Toast Cards + Dedicated Config ---

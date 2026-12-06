@@ -107,6 +107,7 @@
           <div id="hero-sub" class="meta-label">Telemetria • Cota % • Bandit Adaptativo • Longo Prazo</div>
         </div>
         <div class="actions" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+          <button id="btn-theme-toggle" class="btn btn-sm" type="button" title="Alternar tema (Claro / Escuro)">🌙</button>
           <button id="btn-notif-bell" class="notif-bell-btn" type="button" aria-label="Central de Notificações">
             <span>🔔</span><span>Alertas</span><span id="notif-bell-badge" class="notif-bell-badge zero">0</span>
           </button>
@@ -401,6 +402,11 @@
                 <option value="off">Notif.: Desligada</option>
                 <option value="strong_mismatch">Notif.: Desalinhamento forte</option>
                 <option value="always">Notif.: Sempre</option>
+              </select>
+              <select id="set-themeMode" class="select" aria-label="Tema da interface">
+                <option value="system">Tema: Sistema</option>
+                <option value="light">Tema: Claro</option>
+                <option value="dark">Tema: Escuro</option>
               </select>
             </div>
             <div class="row">
@@ -1039,6 +1045,9 @@
       q('#set-inlineFooterMode').value = cfg.inlineFooterMode || 'alerts_only';
       q('#set-lambdaProfile').value = cfg.lambdaProfile || 'balanced';
       q('#set-proactiveNotificationMode').value = cfg.proactiveNotificationMode || 'strong_mismatch';
+      const tMode = cfg.themeMode || 'system';
+      q('#set-themeMode').value = tMode;
+      applyThemeMode(tMode);
 
       renderNotifications(state.notifications || {});
       if (lastChat) renderChatSection(lastChat, cfg);
@@ -1235,7 +1244,25 @@
       refreshAll();
     });
 
+    function applyThemeMode(mode) {
+      const m = (mode === 'light' || mode === 'dark') ? mode : 'system';
+      const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const resolved = m === 'system' ? (sysDark ? 'dark' : 'light') : m;
+      document.documentElement.setAttribute('data-theme', resolved);
+      const tBtn = q('#btn-theme-toggle');
+      if (tBtn) tBtn.textContent = resolved === 'dark' ? '☀️' : '🌙';
+    }
+
+    q('#btn-theme-toggle').addEventListener('click', async () => {
+      const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+      const next = cur === 'dark' ? 'light' : 'dark';
+      applyThemeMode(next);
+      q('#set-themeMode').value = next;
+      await apiPost('/api/settings', { themeMode: next });
+    });
+
     q('#btn-save-settings').addEventListener('click', async () => {
+      const nextTheme = q('#set-themeMode').value || 'system';
       await apiPost('/api/settings', {
         autoLaunchPopup: q('#set-autoLaunchPopup').checked,
         globalHotkeyEnabled: q('#set-globalHotkeyEnabled').checked,
@@ -1243,7 +1270,9 @@
         inlineFooterMode: q('#set-inlineFooterMode').value,
         lambdaProfile: q('#set-lambdaProfile').value,
         proactiveNotificationMode: q('#set-proactiveNotificationMode').value,
+        themeMode: nextTheme,
       });
+      applyThemeMode(nextTheme);
       q('#settings-status').textContent = 'Salvo.';
       setTimeout(() => { q('#settings-status').textContent = ''; }, 2000);
       refreshAll();

@@ -1079,21 +1079,12 @@ def recommend_model(
         if r["mid"]
     }
 
-    # Primal-Dual BwK Shadow Price: read active account's remaining 5h quota per pool
-    rem_5h_by_pool: dict[str, float | None] = {"gemini": None, "claude_gpt": None}
-    try:
-        from core import accounts as _acc_mod
-
-        live_q = quota.compute_live_quota_status(conn, _acc_mod.list_accounts(conn))
-        for acc_q in live_q:
-            if acc_q.get("account_id") == active_acc_id:
-                for w in acc_q.get("windows") or []:  # type: ignore[union-attr]
-                    if w.get("window_type") == "5h" and w.get("calibrated"):
-                        rem_5h_by_pool[str(w.get("pool"))] = float(
-                            w.get("estimated_remaining_pct", w.get("snapshot_pct", 100.0))
-                        )
-    except Exception:
-        pass
+    # Primal-Dual BwK Shadow Price: read active account's remaining 5h quota + reset_time per pool
+    _, bwk_state_by_pool = _active_bwk_state_by_pool(conn)
+    rem_5h_by_pool: dict[str, float | None] = {
+        pool: (float(st["rem_pct"]) if st.get("rem_pct") is not None else None)
+        for pool, st in bwk_state_by_pool.items()
+    }
 
     # Evaluate each arm using real calibrated % 5h quota per turn & per whole task.
     def _effective_cost(arm: dict[str, object]) -> tuple[float, float, str, dict[str, object], float, dict[str, object], float]:
@@ -1143,13 +1134,13 @@ def recommend_model(
         post_std = math.sqrt((alpha * beta) / (((alpha + beta) ** 2) * (alpha + beta + 1.0)))
         conservative_success = max(0.0, mean_success - 0.85 * post_std)
 
-        # Primal-Dual BwK Shadow Price: scales λ up when remaining 5h quota drops below 50%
-        rem_b = rem_5h_by_pool.get(arm_pool)
-        if rem_b is not None and rem_b < 50.0:
-            scarcity = max(0.0, min(1.0, (50.0 - rem_b) / 50.0))
-            lam_eff = lam * (1.0 + 1.2 * scarcity)
-        else:
-            lam_eff = lam
+        # Primal-Dual BwK Shadow Price with Time-to-Reset Pacer
+        pool_bwk = bwk_state_by_pool.get(arm_pool) or {}
+        pacer = compute_bwk_pacer(
+            rem_pct=pool_bwk.get("rem_pct"),  # type: ignore[arg-type]
+            reset_time=pool_bwk.get("reset_time"),  # type: ignore[arg-type]
+        )
+        lam_eff = lam * float(pacer["pressure"])
 
         # Cost per resolved turn in real % of 5h quota, anchored to >= 2.0% so tiny diffs don't distort accuracy
         resolved_quota_cost = eff_cost / max(0.25, mean_success)
@@ -1335,10 +1326,16 @@ def _load_hierarchy_arms(
     return {str(r["model_id"]): dict(r) for r in rows}
 
 
-def _active_bwk_rem_by_pool(conn: sqlite3.Connection) -> tuple[str, dict[str, float | None]]:
+def _active_bwk_state_by_pool(
+    conn: sqlite3.Connection,
+) -> tuple[str, dict[str, dict[str, object]]]:
+    """Read active account's 5h remaining quota & reset_time per pool."""
     active_acc_row = conn.execute("SELECT id FROM accounts WHERE is_active = 1 LIMIT 1").fetchone()
     active_acc_id = str(active_acc_row["id"]) if active_acc_row else "acc-1"
-    rem_5h_by_pool: dict[str, float | None] = {"gemini": None, "claude_gpt": None}
+    state: dict[str, dict[str, object]] = {
+        "gemini": {"rem_pct": None, "reset_time": None, "snapshot_ts": None},
+        "claude_gpt": {"rem_pct": None, "reset_time": None, "snapshot_ts": None},
+    }
     try:
         from core import accounts as _acc_mod
 
@@ -1347,12 +1344,116 @@ def _active_bwk_rem_by_pool(conn: sqlite3.Connection) -> tuple[str, dict[str, fl
             if acc_q.get("account_id") == active_acc_id:
                 for w in acc_q.get("windows") or []:  # type: ignore[union-attr]
                     if w.get("window_type") == "5h" and w.get("calibrated"):
-                        rem_5h_by_pool[str(w.get("pool"))] = float(
-                            w.get("estimated_remaining_pct", w.get("snapshot_pct", 100.0))
-                        )
+                        pool_key = str(w.get("pool") or "")
+                        if pool_key in state:
+                            state[pool_key] = {
+                                "rem_pct": float(
+                                    w.get("estimated_remaining_pct", w.get("snapshot_pct", 100.0))
+                                ),
+                                "reset_time": w.get("reset_time"),
+                                "snapshot_ts": w.get("snapshot_ts"),
+                            }
     except Exception:
         pass
-    return active_acc_id, rem_5h_by_pool
+    return active_acc_id, state
+
+
+def compute_bwk_pacer(
+    rem_pct: float | None,
+    reset_time: str | None = None,
+    now_dt: datetime | None = None,
+    window_hours: float = 5.0,
+) -> dict[str, object]:
+    """Primal-Dual BwK pacer (ParetoBandit 2026 style) factoring remaining 5h quota vs time-to-reset.
+
+    - R = rem_pct / 100 in [0, 1]
+    - T = fraction of 5h window remaining in [0, 1]
+    - pace_ratio p = (1 - R) / max(0.15, 1 - T)
+    - When T < 0.15 and R >= 0.20 (surplus near reset), relaxes pressure (< 1.0x) to avoid wasting expiring quota.
+    - When burning faster than sustainable pace (p > 1.0), raises pressure up to 3.0x.
+    - Falls back smoothly to remaining-quota pressure when reset_time is unavailable.
+    """
+    if rem_pct is None:
+        return {
+            "pressure": 1.0,
+            "rem_pct": None,
+            "time_to_reset_min": None,
+            "time_rem_fraction": None,
+            "pace_ratio": None,
+            "pacer_mode": "uncalibrated",
+        }
+
+    r_clamped = max(0.0, min(1.0, float(rem_pct) / 100.0))
+    now_utc = now_dt or datetime.now(timezone.utc)
+    reset_dt = _parse_iso_utc(reset_time) if reset_time else None
+    win_sec = max(300.0, float(window_hours) * 3600.0)
+
+    if reset_dt is not None:
+        secs_left = (reset_dt - now_utc).total_seconds()
+        if secs_left <= 0.0:
+            return {
+                "pressure": 1.0,
+                "rem_pct": round(r_clamped * 100.0, 1),
+                "time_to_reset_min": 0,
+                "time_rem_fraction": 0.0,
+                "pace_ratio": 0.0,
+                "pacer_mode": "window_reset",
+            }
+        t_rem = max(0.0, min(1.0, secs_left / win_sec))
+        elapsed_frac = max(0.15, 1.0 - t_rem)
+        pace_ratio = (1.0 - r_clamped) / elapsed_frac
+        mins_left = int(round(secs_left / 60.0))
+
+        if t_rem < 0.15 and r_clamped >= 0.20:
+            # Surplus quota about to expire: relax shadow price to unlock stronger models.
+            relax = 0.35 * min(1.0, r_clamped / 0.40)
+            pressure = max(0.65, 1.0 - relax)
+            mode = "surplus_near_reset"
+        elif r_clamped <= 0.10:
+            pressure = min(3.0, max(2.2, 1.0 + 0.85 * pace_ratio))
+            mode = "critical"
+        elif pace_ratio > 1.05:
+            pressure = min(3.0, 1.0 + 0.65 * (pace_ratio - 1.0))
+            mode = "ahead_of_pace"
+        elif r_clamped < 0.35:
+            pressure = 1.0 + 0.50 * ((0.35 - r_clamped) / 0.35)
+            mode = "caution"
+        else:
+            pressure = 1.0
+            mode = "on_pace"
+
+        return {
+            "pressure": round(pressure, 3),
+            "rem_pct": round(r_clamped * 100.0, 1),
+            "time_to_reset_min": mins_left,
+            "time_rem_fraction": round(t_rem, 3),
+            "pace_ratio": round(pace_ratio, 2),
+            "pacer_mode": mode,
+        }
+
+    # Fallback when reset_time is not recorded: smooth scarcity curve below 80% remaining
+    if r_clamped < 0.80:
+        pressure = 1.0 + 1.5 * ((0.80 - r_clamped) / 0.80)
+        mode = "quota_only"
+    else:
+        pressure = 1.0
+        mode = "quota_only"
+    return {
+        "pressure": round(pressure, 3),
+        "rem_pct": round(r_clamped * 100.0, 1),
+        "time_to_reset_min": None,
+        "time_rem_fraction": None,
+        "pace_ratio": None,
+        "pacer_mode": mode,
+    }
+
+
+def _active_bwk_rem_by_pool(conn: sqlite3.Connection) -> tuple[str, dict[str, float | None]]:
+    active_acc_id, st = _active_bwk_state_by_pool(conn)
+    return active_acc_id, {
+        k: (float(v["rem_pct"]) if v.get("rem_pct") is not None else None)
+        for k, v in st.items()
+    }
 
 
 def recommend_hierarchical(
@@ -1471,7 +1572,7 @@ def recommend_hierarchical(
             },
         }
 
-    active_acc_id, rem_5h_by_pool = _active_bwk_rem_by_pool(conn)
+    active_acc_id, bwk_state_by_pool = _active_bwk_state_by_pool(conn)
     tier_priors = _tier_aggregate_priors(conn)
 
     # Pre-calculate effective quota per unit across candidates to normalize BwK penalty
@@ -1537,11 +1638,13 @@ def recommend_hierarchical(
 
         unit_usd, eff_q, arm_pool, q_info = raw_costs[mid]
         q_pct = float(q_info.get("pct_5h") or 0.0)
-        rem_b = rem_5h_by_pool.get(arm_pool)
-        if rem_b is not None and rem_b < 80.0:
-            bwk_pressure = 1.0 + 1.5 * ((80.0 - max(0.0, rem_b)) / 80.0)
-        else:
-            bwk_pressure = 1.0
+        pool_bwk = bwk_state_by_pool.get(arm_pool) or {}
+        pacer = compute_bwk_pacer(
+            rem_pct=pool_bwk.get("rem_pct"),  # type: ignore[arg-type]
+            reset_time=pool_bwk.get("reset_time"),  # type: ignore[arg-type]
+        )
+        rem_b = pacer["rem_pct"]
+        bwk_pressure = float(pacer["pressure"])
         lam_eff = lam * bwk_pressure
         norm_cost = eff_q / quota_scale_ref
         score = conservative_success - lam_eff * norm_cost
@@ -1566,7 +1669,10 @@ def recommend_hierarchical(
                 "parent_shrinkage_pct": int(round(w_parent * 100.0)),
                 "parent_success_pct": round(mu_parent * 100.0, 1),
                 "bwk_pressure": round(bwk_pressure, 2),
-                "bwk_rem_5h_pct": round(rem_b, 1) if rem_b is not None else None,
+                "bwk_rem_5h_pct": rem_b,
+                "bwk_time_to_reset_min": pacer["time_to_reset_min"],
+                "bwk_pace_ratio": pacer["pace_ratio"],
+                "bwk_pacer_mode": pacer["pacer_mode"],
                 "effective_lambda": round(lam_eff, 3),
                 "unit_usd": round(unit_usd, 3),
                 "quota_5h_per_unit_pct": round(q_pct, 3),
@@ -1599,9 +1705,24 @@ def recommend_hierarchical(
         f"Shrinkage HierTS (κ={int(_HIER_SHRINKAGE_KAPPA)}): {best['parent_shrinkage_pct']}% de peso de {best['parent_source']} ({best['parent_success_pct']}% acerto)"
     )
     if best["bwk_rem_5h_pct"] is not None:
-        bullets.append(
-            f"Pressão BwK: {best['bwk_pressure']}x (cota 5h restante {best['bwk_rem_5h_pct']}% · λ_eff={best['effective_lambda']})"
-        )
+        t_min = best.get("bwk_time_to_reset_min")
+        pace_r = best.get("bwk_pace_ratio")
+        p_mode = str(best.get("bwk_pacer_mode") or "")
+        if t_min is not None:
+            hrs, mins = divmod(int(t_min), 60)
+            t_lbl = f"{hrs}h{mins:02d}" if hrs > 0 else f"{mins}min"
+            extra = (
+                " · folga perto do reset (liberando modelos fortes)"
+                if p_mode == "surplus_near_reset"
+                else (f" · ritmo {pace_r}x" if pace_r is not None else "")
+            )
+            bullets.append(
+                f"Pacer BwK: {best['bwk_pressure']}x (cota 5h {best['bwk_rem_5h_pct']}% · {t_lbl} até reset{extra} · λ_eff={best['effective_lambda']})"
+            )
+        else:
+            bullets.append(
+                f"Pressão BwK: {best['bwk_pressure']}x (cota 5h restante {best['bwk_rem_5h_pct']}% · λ_eff={best['effective_lambda']})"
+            )
     else:
         bullets.append(f"Pressão BwK: 1.0x (perfil {profile} · λ={lam:.2f})")
 
@@ -1653,6 +1774,9 @@ def recommend_hierarchical(
             "parent_success_pct": best["parent_success_pct"],
             "bwk_pressure": best["bwk_pressure"],
             "bwk_rem_5h_pct": best["bwk_rem_5h_pct"],
+            "bwk_time_to_reset_min": best["bwk_time_to_reset_min"],
+            "bwk_pace_ratio": best["bwk_pace_ratio"],
+            "bwk_pacer_mode": best["bwk_pacer_mode"],
             "avg_steps_per_unit": best["avg_steps_per_unit"],
             "avg_turns_per_unit": best["avg_turns_per_unit"],
             "summary_bullets": bullets,

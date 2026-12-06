@@ -1177,6 +1177,20 @@
         if (cIdent) cIdent.innerHTML = '<span class="meta-label">Nenhum chat ativo</span>';
       }
 
+      if (chat && chat.step_advisory && chat.step_advisory.message) {
+        const adv = chat.step_advisory;
+        const advBanner = q('#live-advisory-banner');
+        if (advBanner) {
+          advBanner.style.display = 'flex';
+          advBanner.className = `banner ${adv.should_notify ? 'banner-warn' : 'banner-ok'}`;
+          const stepTag = `[Passo ${(adv.done_steps || 0) + 1}/${adv.total_steps || 1} · ${adv.active_step_short_label || adv.active_step_category}] `;
+          q('#live-advisory-text').textContent = `${stepTag}${adv.message}`;
+          q('#live-advisory-badge').textContent = adv.severity === 'keep_cache'
+            ? 'Manter (Cache)'
+            : (adv.recommended_model_id ? `Melhor: ${adv.recommended_model_id}` : 'Alinhado');
+        }
+      }
+
       const bdBox = q('#context-breakdown-box');
       const cats = Array.isArray(cr?.categories) ? cr.categories : [];
       bdBox.innerHTML = cats.length
@@ -1228,13 +1242,22 @@
       q('#kpi-firstpass').textContent = `${Math.round((Number(k.first_pass_rate) || 0) * 100)}%`;
       q('#kpi-cache').textContent = `Cache hit: ${Math.round((Number(k.avg_cache_hit_ratio) || 0) * 100)}%`;
 
-      const adv = state.live_advisory;
+      const adv = (lastChat && lastChat.step_advisory) || state.live_advisory;
       const advBanner = q('#live-advisory-banner');
       if (adv && adv.message) {
         advBanner.style.display = 'flex';
         advBanner.className = `banner ${adv.should_notify ? 'banner-warn' : 'banner-ok'}`;
-        q('#live-advisory-text').textContent = adv.message;
-        q('#live-advisory-badge').textContent = adv.recommended_model_id ? `Melhor: ${adv.recommended_model_id}` : 'Alinhado';
+        const stepTag = adv.advisory_scope === 'step_category'
+          ? `[Passo ${(adv.done_steps || 0) + 1}/${adv.total_steps || 1} · ${adv.active_step_short_label || adv.active_step_category}] `
+          : '';
+        const kv = adv.kv_breakeven;
+        const kvNote = (kv && adv.severity === 'keep_cache')
+          ? ` (Cache miss $${Number(kv.cache_miss_usd || 0).toFixed(2)} > econ. $${Number(kv.estimated_savings_usd || 0).toFixed(2)})`
+          : '';
+        q('#live-advisory-text').textContent = `${stepTag}${adv.message}${kvNote && !String(adv.message).includes('cache miss') ? kvNote : ''}`;
+        q('#live-advisory-badge').textContent = adv.recommended_model_id
+          ? (adv.severity === 'keep_cache' ? `Manter (Cache)` : `Melhor: ${adv.recommended_model_id}`)
+          : 'Alinhado';
       } else {
         advBanner.style.display = 'none';
       }

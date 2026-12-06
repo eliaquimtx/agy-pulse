@@ -1139,16 +1139,21 @@
         document.getElementById('kpi-firstpass-sub').textContent = rawT > 0 ? `${fpT} de ${rawT} tarefas` : 'Sem tarefas';
         document.getElementById('tip-firstpass').setAttribute('data-tip', `Tarefas sem erro de ferramenta e sem correção manual: ${fpT} de ${rawT} tarefas no histórico global.`);
 
-        // Live Proactive Advisory Banner
-        const adv = state.live_advisory;
+        // Live Proactive Advisory Banner (prefer active chat's step-aware advisory)
+        const adv = (state.latest_chat && state.latest_chat.step_advisory) || state.live_advisory;
         const advBanner = document.getElementById('live-advisory-banner');
         if (adv && adv.message) {
           advBanner.style.display = '';
           advBanner.className = `banner ${adv.should_notify ? 'banner-warn' : 'banner-ok'}`;
-          document.getElementById('live-advisory-text').textContent = adv.message;
+          const stepTag = adv.advisory_scope === 'step_category'
+            ? `[Passo ${(adv.done_steps || 0) + 1}/${adv.total_steps || 1} · ${adv.active_step_short_label || adv.active_step_category}] `
+            : '';
+          document.getElementById('live-advisory-text').textContent = `${stepTag}${adv.message}`;
           const b = document.getElementById('live-advisory-badge');
           b.className = `badge ${adv.should_notify ? 'badge-warn' : 'badge-ok'}`;
-          b.textContent = adv.should_notify ? `Melhor: ${adv.recommended_model_id}` : `OK (${adv.inferred_archetype || 'chat'})`;
+          b.textContent = adv.severity === 'keep_cache'
+            ? 'Manter (Cache)'
+            : (adv.should_notify ? `Melhor: ${adv.recommended_model_id}` : `OK (${adv.active_step_short_label || adv.inferred_archetype || 'chat'})`);
         } else {
           advBanner.style.display = 'none';
         }

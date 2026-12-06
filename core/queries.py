@@ -190,9 +190,25 @@ def get_chat_state(
             if resolved_id
             else None
         )
+        step_advisory = None
+        if resolved_id and last_model_id:
+            try:
+                last_ctx = int(tasks_rows[-1].get("context_after_tokens") or peak_ctx or 0)
+                step_advisory = intent.evaluate_step_advisory(
+                    conn=conn,
+                    matrix=matrix,
+                    conversation_id=resolved_id,
+                    current_model_id=last_model_id,
+                    context_tokens=last_ctx,
+                    settings_cfg=cfg,
+                )
+            except Exception:
+                step_advisory = None
+
         return {
             "conversation_id": resolved_id,
             "chat_meta": chat_meta,
+            "step_advisory": step_advisory,
             "session": session_row,
             "active_account_id": active_acc_id,
             "active_account": active_acc,

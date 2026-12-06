@@ -8,7 +8,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core import bandit, paths, pricing, quota
+from core import bandit, paths, pricing, quota, taxonomy
 
 # Structural regexes used strictly in-memory; raw prompt text is NEVER persisted.
 _PLAN_RE = re.compile(
@@ -256,3 +256,262 @@ def evaluate_live_advisory(
         "quota_5h_per_025usd_pct": quota_est["pct_5h"],
     }
     return advisory
+
+
+def compute_kv_cache_breakeven(
+    context_tokens: int,
+    curr_spec: pricing.ModelSpec,
+    rec_spec: pricing.ModelSpec,
+    curr_unit_usd: float,
+    rec_unit_usd: float,
+    remaining_steps: int = 1,
+    min_margin_usd: float = 0.05,
+) -> dict[str, object]:
+    """Compare KV-cache miss penalty of switching models mid-chat against expected savings over remaining steps.
+
+    Switching models invalidates warm KV cache, forcing re-prefill of `context_tokens` at uncached input rate.
+    Only worth switching for cost savings when:
+        estimated_savings_usd > cache_miss_usd + safety_margin
+    """
+    ctx = max(0, int(context_tokens))
+    rem = max(1, int(remaining_steps))
+
+    # Below 15k tokens the prompt cache warm penalty is negligible
+    if ctx < 15_000:
+        cache_miss_usd = 0.0
+    else:
+        rec_delta_per_1m = max(0.0, float(rec_spec.input_per_1m) - float(rec_spec.cached_per_1m))
+        cache_miss_usd = (ctx / 1_000_000.0) * rec_delta_per_1m
+
+    # Estimate per-step USD from observed hierarchy arms; fallback to token-based heuristic if unpriced/zero
+    est_curr = max(0.0, float(curr_unit_usd))
+    est_rec = max(0.0, float(rec_unit_usd))
+    if est_curr <= 0.0 and curr_spec.priced:
+        est_curr = (max(ctx, 20_000) / 1_000_000.0) * float(curr_spec.cached_per_1m) + (
+            2_500 / 1_000_000.0
+        ) * float(curr_spec.output_per_1m)
+    if est_rec <= 0.0 and rec_spec.priced:
+        est_rec = (max(ctx, 20_000) / 1_000_000.0) * float(rec_spec.cached_per_1m) + (
+            2_500 / 1_000_000.0
+        ) * float(rec_spec.output_per_1m)
+
+    per_step_savings = max(0.0, est_curr - est_rec)
+    estimated_savings_usd = per_step_savings * rem
+    margin_usd = max(float(min_margin_usd), cache_miss_usd * 0.15)
+    net_benefit_usd = estimated_savings_usd - (cache_miss_usd + margin_usd)
+
+    return {
+        "context_tokens": ctx,
+        "remaining_steps": rem,
+        "curr_unit_usd": round(est_curr, 4),
+        "rec_unit_usd": round(est_rec, 4),
+        "cache_miss_usd": round(cache_miss_usd, 4),
+        "margin_usd": round(margin_usd, 4),
+        "estimated_savings_usd": round(estimated_savings_usd, 4),
+        "net_benefit_usd": round(net_benefit_usd, 4),
+        "worth_switching": bool(net_benefit_usd > 0.0),
+    }
+
+
+def get_active_checklist_step(
+    conn: sqlite3.Connection,
+    conversation_id: str,
+) -> dict[str, object] | None:
+    """Return the active (in_progress) or next pending checklist step for a conversation."""
+    conv = (conversation_id or "").strip()
+    if not conv:
+        return None
+    latest_row = conn.execute(
+        "SELECT MAX(root_task_seq) AS max_seq FROM checklist_steps WHERE conversation_id = ?",
+        (conv,),
+    ).fetchone()
+    if latest_row is None or latest_row["max_seq"] is None:
+        return None
+    latest_seq = int(latest_row["max_seq"])
+    rows = conn.execute(
+        """
+        SELECT id, step_order, title, status, COALESCE(step_category, '') AS step_category
+        FROM checklist_steps
+        WHERE conversation_id = ? AND root_task_seq = ?
+        ORDER BY step_order ASC
+        """,
+        (conv, latest_seq),
+    ).fetchall()
+    if not rows:
+        return None
+
+    items = [dict(r) for r in rows]
+    total_steps = len(items)
+    done_steps = sum(1 for r in items if str(r.get("status") or "").lower() == "done")
+    remaining_items = [
+        r for r in items if str(r.get("status") or "").lower() in ("in_progress", "pending")
+    ]
+    if not remaining_items:
+        return None
+
+    active = next(
+        (r for r in remaining_items if str(r.get("status") or "").lower() == "in_progress"),
+        remaining_items[0],
+    )
+    cat = str(active.get("step_category") or "").strip().lower()
+    if not cat or cat not in taxonomy.CATEGORY_META:
+        cat = taxonomy.classify_step_category(str(active.get("title") or ""))
+
+    return {
+        "checklist_step_id": int(active["id"]),
+        "root_task_seq": latest_seq,
+        "step_order": int(active["step_order"]),
+        "title": str(active["title"] or ""),
+        "status": str(active["status"] or "in_progress"),
+        "step_category": cat,
+        "step_label": taxonomy.category_meta(cat)["label"],
+        "step_short_label": taxonomy.category_meta(cat)["short_label"],
+        "remaining_steps": len(remaining_items),
+        "done_steps": done_steps,
+        "total_steps": total_steps,
+    }
+
+
+def evaluate_step_advisory(
+    conn: sqlite3.Connection,
+    matrix: dict[str, object],
+    conversation_id: str,
+    current_model_id: str,
+    context_tokens: int,
+    settings_cfg: dict[str, object],
+    previous_advisory: dict[str, object] | None = None,
+) -> dict[str, object] | None:
+    """Evaluate step-aware live advisory using 3-level HierTS + KV-cache break-even math.
+
+    Returns None if the conversation has no active/pending checklist steps.
+    """
+    active_step = get_active_checklist_step(conn, conversation_id)
+    if active_step is None:
+        return None
+
+    step_cat = str(active_step["step_category"])
+    step_title = str(active_step["title"])
+    step_label = str(active_step["step_label"])
+    rem_steps = int(active_step["remaining_steps"])
+    lam_profile = str(settings_cfg.get("lambdaProfile") or "balanced")
+    notif_mode = str(settings_cfg.get("proactiveNotificationMode") or "strong_mismatch")
+
+    rec = bandit.recommend_hierarchical(
+        conn,
+        matrix=matrix,
+        scope_level="step_category",
+        scope_key=step_cat,
+        context_tokens=context_tokens,
+        lambda_profile=lam_profile,
+        min_tasks=10,
+    )
+
+    curr_spec = pricing.resolve_model(current_model_id, matrix)
+    rec_model_id = str(rec.get("recommended_model_id") or "")
+    rec_spec = pricing.resolve_model(rec_model_id, matrix)
+
+    curr_rank = _TIER_RANK.get(curr_spec.tier, 0)
+    rec_rank = _TIER_RANK.get(rec_spec.tier, 0)
+    same_model = curr_spec.model_id == rec_spec.model_id
+
+    # Lookup observed per-step USD for current & recommended models from rankings
+    rankings = rec.get("rankings") if isinstance(rec.get("rankings"), list) else []
+    curr_unit_usd = 0.0
+    rec_unit_usd = float(rec.get("estimated_unit_usd") or 0.0)
+    for r in rankings:
+        if isinstance(r, dict) and str(r.get("model_id") or "").lower() == curr_spec.model_id:
+            curr_unit_usd = float(r.get("unit_usd") or 0.0)
+            break
+
+    kv = compute_kv_cache_breakeven(
+        context_tokens=context_tokens,
+        curr_spec=curr_spec,
+        rec_spec=rec_spec,
+        curr_unit_usd=curr_unit_usd,
+        rec_unit_usd=rec_unit_usd,
+        remaining_steps=rem_steps,
+    )
+
+    over_compact = context_tokens >= 150_000
+    severity = "aligned"
+    should_notify = False
+    action_reason = (
+        f"Passo atual \"{step_title}\" ({step_label}): {curr_spec.model_id} está alinhado "
+        f"({rem_steps} passo(s) restante(s))."
+    )
+
+    if over_compact:
+        severity = "compact_handoff"
+        action_reason = (
+            f"Contexto em {context_tokens // 1000}k no passo \"{step_title}\" ({step_label}). "
+            f"Abra Novo Chat com {rec_spec.model_id} ({rec_spec.tier}) para os {rem_steps} passo(s) restantes."
+        )
+        should_notify = notif_mode != "off"
+    elif not same_model and curr_rank > 0 and rec_rank > 0:
+        if rec_rank > curr_rank:
+            severity = "underpowered"
+            action_reason = (
+                f"Passo \"{step_title}\" ({step_label}): {curr_spec.model_id} ({curr_spec.tier}) "
+                f"tem risco de retries; recomendado escalar para {rec_spec.model_id} ({rec_spec.tier})."
+            )
+            should_notify = notif_mode != "off"
+        elif curr_rank > rec_rank:
+            if bool(kv["worth_switching"]):
+                severity = "overkill"
+                action_reason = (
+                    f"Passo \"{step_title}\" ({step_label}): trocar para {rec_spec.model_id} ({rec_spec.tier}) "
+                    f"economiza ~${float(kv['estimated_savings_usd']):.2f} nos {rem_steps} passo(s) restantes "
+                    f"(acima do cache miss ~${float(kv['cache_miss_usd']):.2f})."
+                )
+                should_notify = notif_mode != "off"
+            else:
+                severity = "keep_cache"
+                action_reason = (
+                    f"Passo \"{step_title}\" ({step_label}): mantenha {curr_spec.model_id} — "
+                    f"cache miss (~${float(kv['cache_miss_usd']):.2f} em {context_tokens // 1000}k) "
+                    f"supera a economia est. (${float(kv['estimated_savings_usd']):.2f}) nos {rem_steps} passo(s) restantes "
+                    f"(próximo chat limpo: {rec_spec.model_id})."
+                )
+                should_notify = False
+
+    prev_step_id = (
+        int(previous_advisory.get("active_step_id") or 0)
+        if isinstance(previous_advisory, dict)
+        and str(previous_advisory.get("conversation_id") or "") == conversation_id
+        else 0
+    )
+    step_changed = prev_step_id != int(active_step["checklist_step_id"])
+
+    active_acc = str(settings_cfg.get("activeAccountId") or "acc-1")
+    quota_est = quota.estimate_task_quota_deltas(conn, active_acc, rec_spec.pool, max(0.05, rec_unit_usd or 0.25))
+
+    return {
+        "ts": _utc_now_iso(),
+        "conversation_id": conversation_id,
+        "advisory_scope": "step_category",
+        "active_step_id": active_step["checklist_step_id"],
+        "active_step_title": step_title,
+        "active_step_category": step_cat,
+        "active_step_label": step_label,
+        "active_step_short_label": active_step["step_short_label"],
+        "remaining_steps": rem_steps,
+        "done_steps": active_step["done_steps"],
+        "total_steps": active_step["total_steps"],
+        "step_changed": step_changed,
+        "current_model_id": curr_spec.model_id,
+        "current_tier": curr_spec.tier,
+        "recommended_model_id": rec_spec.model_id,
+        "recommended_tier": rec_spec.tier,
+        "recommended_pool": rec_spec.pool,
+        "inferred_archetype": str(taxonomy.category_meta(step_cat).get("default_archetype") or "code_edit"),
+        "context_tokens": max(0, int(context_tokens)),
+        "severity": severity,
+        "should_notify": should_notify,
+        "message": action_reason,
+        "maturity": rec.get("maturity", "learning"),
+        "confidence": rec.get("confidence", 0.0),
+        "estimated_quota_5h_per_unit_pct": rec.get("estimated_quota_5h_per_unit_pct", 0.0),
+        "quota_5h_per_025usd_pct": quota_est["pct_5h"],
+        "kv_breakeven": kv,
+        "explainability": rec.get("explainability"),
+    }

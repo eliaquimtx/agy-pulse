@@ -112,6 +112,26 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
                 finalize_task=(event_name == "Stop"),
             )
 
+            # Step-aware Live Advisory: track checklist step transitions & KV-cache break-even
+            try:
+                curr_model = str(summary.get("model_id") or "")
+                ctx_now = int(summary.get("context_after_tokens") or 0)
+                if curr_model:
+                    prev_adv = intent.load_live_advisory()
+                    step_adv = intent.evaluate_step_advisory(
+                        conn=conn,
+                        matrix=matrix,
+                        conversation_id=conv_id,
+                        current_model_id=curr_model,
+                        context_tokens=ctx_now,
+                        settings_cfg=cfg,
+                        previous_advisory=prev_adv,
+                    )
+                    if step_adv is not None:
+                        intent.save_live_advisory(step_adv)
+            except Exception:
+                pass
+
             if event_name == "Stop":
                 # Populate chat_title & repo_name lazily when still missing on session
                 try:

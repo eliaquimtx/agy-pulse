@@ -133,3 +133,136 @@ def test_hierts_3_level_shrinkage_and_explainability(tmp_path: Path) -> None:
         assert len(hg["archetypes"]) == 6
     finally:
         conn.close()
+
+
+def test_bwk_time_to_reset_pacer_regimes():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
+
+    # 1. Burning 60% quota in only 20% of 5h window (4h left) -> pace_ratio = 3.0 -> high pressure
+    p_fast = bandit.compute_bwk_pacer(
+        rem_pct=40.0,
+        reset_time=(now + timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        now_dt=now,
+    )
+    assert p_fast["pacer_mode"] == "ahead_of_pace"
+    assert float(p_fast["pace_ratio"]) >= 2.9
+    assert float(p_fast["pressure"]) > 2.0
+    assert p_fast["time_to_reset_min"] == 240
+
+    # 2. Surplus near reset: 35% quota left with only 20 min until reset (T < 0.15) -> relax < 1.0x
+    p_surplus = bandit.compute_bwk_pacer(
+        rem_pct=35.0,
+        reset_time=(now + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        now_dt=now,
+    )
+    assert p_surplus["pacer_mode"] == "surplus_near_reset"
+    assert float(p_surplus["pressure"]) < 1.0
+    assert float(p_surplus["pressure"]) >= 0.65
+
+    # 3. Critical scarcity (<= 10% remaining with 2h left) -> >= 2.2x
+    p_crit = bandit.compute_bwk_pacer(
+        rem_pct=8.0,
+        reset_time=(now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        now_dt=now,
+    )
+    assert p_crit["pacer_mode"] == "critical"
+    assert float(p_crit["pressure"]) >= 2.2
+
+    # 4. Fallback without reset_time
+    p_fallback = bandit.compute_bwk_pacer(rem_pct=40.0, reset_time=None, now_dt=now)
+    assert p_fallback["pacer_mode"] == "quota_only"
+    assert float(p_fallback["pressure"]) > 1.5
+    assert p_fallback["time_to_reset_min"] is None
+
+
+def test_kv_cache_breakeven_and_step_advisory(tmp_path: Path):
+    from core import intent
+
+    matrix = pricing.load_matrix()
+    expensive = pricing.resolve_model("claude-opus-4-6-thinking", matrix)
+    cheaper = pricing.resolve_model("gemini-4-neon-medium", matrix)
+
+    # Warm chat (100k tokens) with only 1 step left and small per-step savings -> keep_cache
+    kv_keep = intent.compute_kv_cache_breakeven(
+        context_tokens=100_000,
+        curr_spec=expensive,
+        rec_spec=cheaper,
+        curr_unit_usd=0.22,
+        rec_unit_usd=0.18,
+        remaining_steps=1,
+    )
+    assert kv_keep["worth_switching"] is False
+    assert float(kv_keep["cache_miss_usd"]) > 0.0
+
+    # Large per-step savings over 5 remaining steps -> worth_switching
+    kv_switch = intent.compute_kv_cache_breakeven(
+        context_tokens=40_000,
+        curr_spec=expensive,
+        rec_spec=cheaper,
+        curr_unit_usd=0.55,
+        rec_unit_usd=0.10,
+        remaining_steps=5,
+    )
+    assert kv_switch["worth_switching"] is True
+    assert float(kv_switch["net_benefit_usd"]) > 0.0
+
+    # End-to-end evaluate_step_advisory & get_chat_state.step_advisory
+    db_path = tmp_path / "telemetry.db"
+    settings_path = tmp_path / "settings.json"
+    db.init_db(db_path)
+    conn = db.connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO sessions(conversation_id, account_id, project_name, last_active_at, is_subagent) "
+            "VALUES ('conv-step', 'acc-1', 'agy-pulse', '2026-12-06T12:00:00Z', 0)"
+        )
+        conn.execute(
+            "INSERT INTO checklist_steps(conversation_id, root_task_seq, step_order, title, normalized_title, step_category, status, first_seen_at, last_updated_at) "
+            "VALUES ('conv-step', 1, 0, 'Criar schema SQL', 'criar schema sql', 'db_schema', 'done', '2026-12-06T12:00:00Z', '2026-12-06T12:00:00Z')"
+        )
+        conn.execute(
+            "INSERT INTO checklist_steps(conversation_id, root_task_seq, step_order, title, normalized_title, step_category, status, first_seen_at, last_updated_at) "
+            "VALUES ('conv-step', 1, 1, 'Validar smoke pytest', 'validar smoke pytest', 'test_verify', 'in_progress', '2026-12-06T12:01:00Z', '2026-12-06T12:01:00Z')"
+        )
+        conn.execute(
+            "INSERT INTO checklist_steps(conversation_id, root_task_seq, step_order, title, normalized_title, step_category, status, first_seen_at, last_updated_at) "
+            "VALUES ('conv-step', 1, 2, 'Commitar e sincronizar plugin', 'commitar e sincronizar plugin', 'git_release', 'pending', '2026-12-06T12:01:00Z', '2026-12-06T12:01:00Z')"
+        )
+        conn.execute(
+            """
+            INSERT INTO tasks(
+                conversation_id, task_seq, account_id, model_id, tier, task_archetype,
+                context_after_tokens, usd_equivalent, started_at, ended_at, inference_calls
+            ) VALUES (
+                'conv-step', 1, 'acc-1', 'claude-opus-4-6-thinking', 'T1', 'ops',
+                60000, 0.50, '2026-12-06T12:00:00Z', '2026-12-06T12:01:00Z', 2
+            )
+            """
+        )
+        conn.commit()
+
+        adv = intent.evaluate_step_advisory(
+            conn=conn,
+            matrix=matrix,
+            conversation_id="conv-step",
+            current_model_id="claude-opus-4-6-thinking",
+            context_tokens=60_000,
+            settings_cfg={"lambdaProfile": "balanced", "proactiveNotificationMode": "strong_mismatch"},
+        )
+        assert adv is not None
+        assert adv["advisory_scope"] == "step_category"
+        assert adv["active_step_category"] == "test_verify"
+        assert adv["remaining_steps"] == 2
+        assert adv["done_steps"] == 1
+        assert adv["total_steps"] == 3
+        assert "kv_breakeven" in adv
+
+        chat_state = queries.get_chat_state(
+            conversation_id="conv-step", db_path=db_path, settings_path=settings_path
+        )
+        assert chat_state["step_advisory"] is not None
+        assert chat_state["step_advisory"]["active_step_category"] == "test_verify"
+    finally:
+        conn.close()

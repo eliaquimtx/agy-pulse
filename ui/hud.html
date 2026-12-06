@@ -497,7 +497,8 @@
         const bar = document.getElementById('ess-ctx-bar');
         bar.style.width = `${pctBudget}%`;
         bar.style.background = pctBudget >= 75 ? 'var(--status-danger)' : pctBudget >= 50 ? 'var(--status-warn)' : 'var(--primary)';
-        document.getElementById('ess-advisory').textContent = g.live_advisory?.message || '';
+        const stepAdv = hasResolvedChat ? c.step_advisory : null;
+        document.getElementById('ess-advisory').textContent = stepAdv?.message || g.live_advisory?.message || '';
 
         const lqBox = document.getElementById('hud-live-quota');
         lqBox.innerHTML = '';

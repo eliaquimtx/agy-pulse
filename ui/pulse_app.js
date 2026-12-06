@@ -1760,7 +1760,9 @@
         }
       }
       renderInferenceEvalSummary(state.inference_accuracy_summary || {}, lastManualCalEval);
-      const calRows = showLiveInferences ? [...closedCalRows, ...liveInfRows] : closedCalRows;
+      const calRows = showLiveInferences
+        ? [...allCalRows].sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')))
+        : closedCalRows;
       calBody.innerHTML = calRows.length ? '' : '<tr><td colspan="11" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>';
       calRows.forEach((c) => {
         const tr = document.createElement('tr');

@@ -1869,6 +1869,13 @@ def get_calibration_history(
 
     entries.reverse()
     combined = live_entries + entries
+    combined.sort(
+        key=lambda item: (
+            str(item.get("ts") or ""),
+            1 if item.get("is_live_inference") else 0,
+        ),
+        reverse=True,
+    )
     return combined[: max(1, int(limit))]
 
 

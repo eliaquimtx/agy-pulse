@@ -1434,7 +1434,9 @@
           }
         }
         renderInferenceEvalSummary(state.inference_accuracy_summary || {}, lastManualCalEval);
-        const calHist = showLiveInferences ? [...closedCalHist, ...liveInfHist] : closedCalHist;
+        const calHist = showLiveInferences
+          ? [...allCalHist].sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')))
+          : closedCalHist;
         if (calBody) {
           calBody.innerHTML = calHist.length ? '' : '<tr><td colspan="11" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>';
           calHist.forEach((h) => {

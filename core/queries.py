@@ -10,7 +10,7 @@ _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
-from core import accounts, bandit, db, intent, notifications, predictor, pricing, quota, settings, taxonomy, transcript
+from core import accounts, bandit, db, insights, intent, notifications, predictor, pricing, quota, settings, taxonomy, transcript
 
 
 def _infer_pool(model_id: str) -> str:
@@ -721,6 +721,7 @@ def get_global_state(
             "models": matrix.get("models", {}),
             "settings": cfg,
         }
+        global_payload["insights"] = insights.build_actionable_insights(global_payload)
         global_payload["notifications"] = notifications.build_notifications(
             global_payload,
             settings=cfg,

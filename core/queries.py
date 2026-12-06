@@ -1015,7 +1015,7 @@ def get_long_term_analytics(
     cutoff_month = ""
     if horizon == "30d":
         cutoff_month = (now_utc - timedelta(days=31)).strftime("%Y-%m")
-    elif horizon == "90d":
+    elif horizon in ("90d", "3m"):
         cutoff_month = (now_utc - timedelta(days=92)).strftime("%Y-%m")
     elif horizon == "6m":
         cutoff_month = (now_utc - timedelta(days=185)).strftime("%Y-%m")
@@ -1151,9 +1151,24 @@ def get_long_term_analytics(
                 }
             )
 
+        tot_tasks = sum(int(m["task_count"]) for m in ordered)
+        tot_usd = round(sum(float(m["total_usd"]) for m in ordered), 4)
+        tot_sav = round(sum(float(m["total_savings_usd"]) for m in ordered), 4)
+        tot_hrs = round(sum(float(m["total_hours"]) for m in ordered), 2)
+        tot_raw_fp = sum(int(months_map[m["month_key"]]["raw_tasks_for_fp"]) for m in ordered)
+        tot_fp = sum(int(months_map[m["month_key"]]["first_pass_tasks"]) for m in ordered)
+        tot_fp_rate = round(tot_fp / tot_raw_fp, 4) if tot_raw_fp > 0 else 1.0
+
         return {
             "horizon": horizon,
             "months": ordered,
+            "totals": {
+                "total_tasks": tot_tasks,
+                "total_usd": tot_usd,
+                "total_savings_usd": tot_sav,
+                "total_hours": tot_hrs,
+                "first_pass_rate": tot_fp_rate,
+            },
             "accounts": accounts.list_accounts(conn),
         }
     finally:

@@ -367,6 +367,12 @@
             <div class="kpi-mini"><div class="meta-label">Acerto de 1ª</div><div id="lt-fp" class="kpi-mini-val tabular-nums">100%</div></div>
           </div>
           <svg id="lt-chart-svg" viewBox="0 0 800 140" style="width:100%;height:140px;display:block;"></svg>
+          <div class="table-wrap" style="margin-top:8px;">
+            <table class="table">
+              <thead><tr><th>Mês</th><th>Tarefas</th><th>Horas</th><th>USD Eq.</th><th>Economia</th><th>Esgotamentos</th></tr></thead>
+              <tbody id="lt-table-body"><tr><td colspan="6" class="meta-label">Sem histórico ainda.</td></tr></tbody>
+            </table>
+          </div>
           <div id="lt-rollup-status" class="status-line"></div>
         </section>
       </section>
@@ -1262,6 +1268,24 @@
         errors_only: q('#exp-errors').checked,
         limit: 60,
       });
+      const facets = res.facets || {};
+      const fillFacet = (selId, defaultLbl, items) => {
+        const el = q(selId);
+        if (!el || !Array.isArray(items)) return;
+        const cur = el.value;
+        el.innerHTML = `<option value="">${defaultLbl}</option>`;
+        items.forEach((v) => {
+          const o = document.createElement('option');
+          o.value = v;
+          o.textContent = v;
+          el.appendChild(o);
+        });
+        el.value = cur;
+      };
+      fillFacet('#exp-project', 'Todos projetos', facets.projects);
+      fillFacet('#exp-model', 'Todos modelos', facets.models);
+      fillFacet('#exp-arch', 'Todos arq.', facets.archetypes);
+
       const rows = res.rows || res.tasks || res.items || [];
       q('#explore-summary').textContent = `${res.total ?? res.total_count ?? rows.length} tarefas`;
       const tbody = q('#explore-body');
@@ -1292,28 +1316,54 @@
     async function loadLongTerm() {
       longTermLoaded = true;
       const res = await apiGet(`/api/long-term?horizon=${encodeURIComponent(currentHorizon)}`);
-      const tot = res.totals || {};
+      const series = res.months || res.monthly || res.series || [];
+      const tot = res.totals || {
+        total_tasks: series.reduce((a, s) => a + (Number(s.task_count) || 0), 0),
+        total_usd: series.reduce((a, s) => a + (Number(s.total_usd ?? s.usd_equivalent ?? s.usd) || 0), 0),
+        total_savings_usd: series.reduce((a, s) => a + (Number(s.total_savings_usd) || 0), 0),
+        first_pass_rate: series.length
+          ? series.reduce((a, s) => a + (Number(s.first_pass_rate ?? 1) || 0), 0) / series.length
+          : 1,
+      };
       q('#lt-tasks').textContent = String(tot.total_tasks || 0);
       q('#lt-usd').textContent = `$${Number(tot.total_usd || 0).toFixed(2)}`;
       q('#lt-savings').textContent = `$${Number(tot.total_savings_usd || 0).toFixed(2)}`;
       q('#lt-fp').textContent = `${Math.round(Number(tot.first_pass_rate ?? 1) * 100)}%`;
 
+      const tb = q('#lt-table-body');
+      if (tb) {
+        tb.innerHTML = series.length ? '' : '<tr><td colspan="6" class="meta-label">Sem histórico ainda.</td></tr>';
+        series.slice().reverse().forEach((m) => {
+          const tr = document.createElement('tr');
+          const ex = (Number(m.exhaustions_5h) || 0) + (Number(m.exhaustions_weekly) || 0);
+          tr.innerHTML =
+            `<td class="tabular-nums">${esc(m.month_key || m.month || '—')}</td>` +
+            `<td class="tabular-nums">${Number(m.task_count || 0)}</td>` +
+            `<td class="tabular-nums">${Number(m.total_hours || 0).toFixed(1)}h</td>` +
+            `<td class="tabular-nums">$${Number(m.total_usd ?? m.usd_equivalent ?? 0).toFixed(2)}</td>` +
+            `<td class="tabular-nums">$${Number(m.total_savings_usd || 0).toFixed(2)}</td>` +
+            `<td class="tabular-nums">${ex}</td>`;
+          tb.appendChild(tr);
+        });
+      }
+
       const svg = q('#lt-chart-svg');
-      const series = res.monthly || res.series || [];
       if (!series.length) {
         svg.innerHTML = '<text x="16" y="70" fill="var(--muted-fg)" font-size="12">Sem dados mensais suficientes.</text>';
         return;
       }
-      const maxUsd = Math.max(1, ...series.map((s) => Number(s.usd_equivalent || s.usd || 0)));
+      const maxUsd = Math.max(0.01, ...series.map((s) => Number(s.total_usd ?? s.usd_equivalent ?? s.usd ?? 0)));
       const w = 760 / series.length;
       svg.innerHTML = series
         .map((s, i) => {
-          const val = Number(s.usd_equivalent || s.usd || 0);
-          const h = Math.max(4, (val / maxUsd) * 95);
+          const val = Number(s.total_usd ?? s.usd_equivalent ?? s.usd ?? 0);
+          const h = Math.max(6, (val / maxUsd) * 95);
           const x = 20 + i * w;
           const y = 115 - h;
-          return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(8, w - 8).toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="var(--primary)"></rect>` +
-            `<text x="${(x + 2).toFixed(1)}" y="132" fill="var(--muted-fg)" font-size="9">${esc(String(s.month || '').slice(2))}</text>`;
+          const label = String(s.month_key || s.month || '');
+          const barW = Math.min(80, Math.max(12, w - 10));
+          return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="var(--primary)"><title>${esc(label)}: $${val.toFixed(2)} (${Number(s.task_count || 0)} tarefas)</title></rect>` +
+            `<text x="${(x + 2).toFixed(1)}" y="132" fill="var(--muted-fg)" font-size="10">${esc(label)}</text>`;
         })
         .join('');
     }

@@ -246,6 +246,64 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _ensure_predictive_tables(conn: sqlite3.Connection) -> None:
+    """Idempotently create predictive telemetry tables and indexes."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS prediction_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'pre_invocation',
+            classifier_mode TEXT NOT NULL DEFAULT 'local_hybrid',
+            prompt_hash TEXT NOT NULL DEFAULT '',
+            conversation_id TEXT NOT NULL DEFAULT '',
+            task_seq INTEGER NOT NULL DEFAULT 0,
+            account_id TEXT NOT NULL DEFAULT 'acc-1',
+            project_name TEXT NOT NULL DEFAULT '',
+            repo_name TEXT NOT NULL DEFAULT '',
+            pool TEXT NOT NULL DEFAULT 'gemini',
+            model_id TEXT NOT NULL DEFAULT '',
+            execution_mode TEXT NOT NULL DEFAULT 'single',
+            inferred_archetype TEXT NOT NULL DEFAULT 'code_edit',
+            inferred_category TEXT NOT NULL DEFAULT 'backend_logic',
+            complexity_scale TEXT NOT NULL DEFAULT 'M',
+            context_tokens INTEGER NOT NULL DEFAULT 0,
+            pred_usd_p50 REAL NOT NULL DEFAULT 0.0,
+            pred_usd_p85 REAL NOT NULL DEFAULT 0.0,
+            pred_quota_5h_p50 REAL NOT NULL DEFAULT 0.0,
+            pred_quota_5h_p85 REAL NOT NULL DEFAULT 0.0,
+            pred_quota_weekly_p50 REAL NOT NULL DEFAULT 0.0,
+            pred_steps_p50 REAL NOT NULL DEFAULT 1.0,
+            pred_duration_sec_p50 REAL NOT NULL DEFAULT 0.0,
+            confidence REAL NOT NULL DEFAULT 0.0,
+            resolved_at TEXT,
+            actual_usd REAL,
+            actual_quota_5h_pct REAL,
+            actual_steps INTEGER,
+            actual_duration_sec REAL,
+            abs_error_quota_5h REAL,
+            within_p85 INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_pred_runs_conv_seq ON prediction_runs(conversation_id, task_seq);
+        CREATE INDEX IF NOT EXISTS idx_pred_runs_created ON prediction_runs(created_at);
+        CREATE INDEX IF NOT EXISTS idx_pred_runs_resolved ON prediction_runs(resolved_at);
+
+        CREATE TABLE IF NOT EXISTS task_refined_labels (
+            conversation_id TEXT NOT NULL,
+            task_seq INTEGER NOT NULL,
+            refined_category TEXT NOT NULL,
+            refined_archetype TEXT NOT NULL,
+            complexity_scale TEXT NOT NULL DEFAULT 'M',
+            confidence REAL NOT NULL DEFAULT 0.7,
+            provider TEXT NOT NULL DEFAULT '',
+            model_used TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (conversation_id, task_seq)
+        );
+        """
+    )
+
+
 def connect(db_path: Path | None = None) -> sqlite3.Connection:
     target = db_path if db_path is not None else get_db_path()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -413,6 +471,8 @@ def init_db(db_path: Path | None = None) -> int:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_steps_conv_task ON steps_rollup(conversation_id, task_seq)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_steps_ts_pool ON steps_rollup(ts, pool)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_steps_checklist ON steps_rollup(conversation_id, checklist_step_id)")
+
+        _ensure_predictive_tables(conn)
 
         acc_count = conn.execute("SELECT COUNT(*) AS c FROM accounts").fetchone()["c"]
         if acc_count == 0:

@@ -24,6 +24,10 @@ DEFAULT_NOTIFICATION_SETTINGS: dict[str, object] = {
         "contextCompact": True,
         "calibrationStale": True,
         "matrixExpired": False,
+        "quotaRunwayRisk": True,
+        "quotaSurplus": True,
+        "contextForecast": True,
+        "reworkLoopRisk": True,
     },
     "thresholds": {
         "quota5hWarnPct": 25,
@@ -31,7 +35,14 @@ DEFAULT_NOTIFICATION_SETTINGS: dict[str, object] = {
         "quotaWeeklyWarnPct": 20,
         "contextWarnPct": 75,
         "calibrationStaleHours": 12,
+        "runwayBreachProbWarnPct": 65,
+        "surplusMinPct": 20,
+        "surplusMaxHoursToReset": 2.0,
+        "contextForecastTurns": 3,
+        "reworkRiskWarnScore": 70,
     },
+    "predictiveToastPolicy": "high_only",
+    "predictiveSoundEnabled": False,
 }
 
 DEFAULT_SETTINGS: dict[str, object] = {
@@ -50,6 +61,17 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "popupPosition": None,
     "themeMode": "system",
     "notifications": DEFAULT_NOTIFICATION_SETTINGS,
+    "predictor": {
+        "llmRefiner": {
+            "enabled": False,
+            "mode": "on_demand",
+            "provider": "ollama",
+            "endpoint": "http://127.0.0.1:11434",
+            "model": "qwen2.5:3b",
+            "apiKeyEnvVar": "GEMINI_API_KEY",
+            "timeoutSec": 6.0,
+        },
+    },
     "uiPrefs": {},
 }
 

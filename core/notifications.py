@@ -108,6 +108,83 @@ def _extract_notif_config(settings: dict[str, Any]) -> dict[str, Any]:
     return base
 
 
+def _resolve_chat_info(
+    conv_id: str | None,
+    global_state: dict[str, Any],
+) -> dict[str, Any] | None:
+    cid = str(conv_id or "").strip()
+    if not cid:
+        return None
+    short_id = cid[:8]
+    meta: dict[str, Any] = {}
+    meta_map = global_state.get("chat_meta_by_id")
+    if isinstance(meta_map, dict) and isinstance(meta_map.get(cid), dict):
+        meta = meta_map[cid]
+    else:
+        latest_chat = global_state.get("latest_chat")
+        if (
+            isinstance(latest_chat, dict)
+            and str(latest_chat.get("conversation_id") or "").strip() == cid
+            and isinstance(latest_chat.get("chat_meta"), dict)
+        ):
+            meta = latest_chat["chat_meta"]
+        else:
+            recent = global_state.get("recent_sessions")
+            if isinstance(recent, list):
+                for s in recent:
+                    if isinstance(s, dict) and str(s.get("conversation_id") or "").strip() == cid:
+                        meta = s
+                        break
+    title = str(meta.get("chat_title") or "").strip()
+    project = str(meta.get("project_name") or "").strip()
+    repo = str(meta.get("repo_name") or "").strip()
+    label = str(meta.get("chat_label") or "").strip() or title or project or repo or f"Chat {short_id}"
+    return {
+        "conversation_id": cid,
+        "short_id": short_id,
+        "label": label,
+        "chat_title": title,
+        "project_name": project,
+        "repo_name": repo,
+    }
+
+
+def _collect_active_advisories(
+    global_state: dict[str, Any],
+    now_dt: datetime,
+) -> list[dict[str, Any]]:
+    by_chat = global_state.get("live_advisories_by_chat")
+    candidates: list[dict[str, Any]] = []
+    seen_cids: set[str] = set()
+    if isinstance(by_chat, dict) and by_chat:
+        for cid_key, adv in by_chat.items():
+            if not isinstance(adv, dict) or not adv.get("should_notify"):
+                continue
+            cid = str(adv.get("conversation_id") or cid_key or "").strip()
+            updated_raw = str(adv.get("updated_at") or "").strip()
+            if updated_raw:
+                try:
+                    upd_dt = datetime.fromisoformat(updated_raw.replace("Z", "+00:00"))
+                    if (now_dt - upd_dt).total_seconds() > 6 * 3600:
+                        continue
+                except ValueError:
+                    pass
+            if cid and cid in seen_cids:
+                continue
+            if cid:
+                seen_cids.add(cid)
+            entry = dict(adv)
+            if cid and not entry.get("conversation_id"):
+                entry["conversation_id"] = cid
+            candidates.append(entry)
+    single = global_state.get("live_advisory")
+    if isinstance(single, dict) and single.get("should_notify"):
+        cid = str(single.get("conversation_id") or "").strip()
+        if not cid or cid not in seen_cids:
+            candidates.append(dict(single))
+    return candidates
+
+
 def build_notifications(
     global_state: dict[str, Any],
     settings: dict[str, Any] | None = None,
@@ -303,22 +380,23 @@ def build_notifications(
                         except ValueError:
                             pass
 
-        # 4. Live advisory (model mismatch / overkill / underpowered)
-        advisory = global_state.get("live_advisory")
-        if cats.get("modelMismatch", True) and isinstance(advisory, dict) and advisory.get("should_notify"):
-            sev_raw = str(advisory.get("severity") or "info")
-            sev = "warning" if sev_raw in ("overkill", "underpowered", "warning") else "info"
-            conv = str(advisory.get("conversation_id") or "live")[:12]
-            rec_m = str(advisory.get("recommended_model_id") or "")
-            nid = f"advisory:{conv}:{sev_raw}:{rec_m}"
-            if nid not in dismissed:
-                title = (
-                    f"Sugestão de modelo: {rec_m}"
-                    if rec_m
-                    else "Alerta de alinhamento de modelo"
-                )
-                items.append(
-                    {
+        # 4. Live advisory (model mismatch / overkill / underpowered) across active chats
+        if cats.get("modelMismatch", True):
+            for advisory in _collect_active_advisories(global_state, now_dt):
+                sev_raw = str(advisory.get("severity") or "info")
+                sev = "warning" if sev_raw in ("overkill", "underpowered", "warning") else "info"
+                full_cid = str(advisory.get("conversation_id") or "").strip()
+                conv = (full_cid or "live")[:12]
+                rec_m = str(advisory.get("recommended_model_id") or "")
+                nid = f"advisory:{conv}:{sev_raw}:{rec_m}"
+                if nid not in dismissed:
+                    title = (
+                        f"Sugestão de modelo: {rec_m}"
+                        if rec_m
+                        else "Alerta de alinhamento de modelo"
+                    )
+                    chat_info = _resolve_chat_info(full_cid, global_state)
+                    item_dict: dict[str, Any] = {
                         "id": nid,
                         "category": "modelMismatch",
                         "severity": sev,
@@ -332,37 +410,46 @@ def build_notifications(
                             "payload": {"tab": "rec"},
                         },
                     }
-                )
+                    if chat_info is not None:
+                        item_dict["chat"] = chat_info
+                    items.append(item_dict)
 
         # 5. Context window /compact threshold
         latest_chat = global_state.get("latest_chat")
         if cats.get("contextCompact", True) and isinstance(latest_chat, dict):
             last_task = latest_chat.get("last_task")
+            if not isinstance(last_task, dict):
+                lt_tasks = latest_chat.get("tasks")
+                if isinstance(lt_tasks, list) and lt_tasks and isinstance(lt_tasks[-1], dict):
+                    last_task = lt_tasks[-1]
             ctx_tokens = int((last_task or {}).get("context_after_tokens") or 0) if isinstance(last_task, dict) else 0
             budget = max(1, int(cfg_all.get("contextBudgetTokens") or 256_000))
             ctx_pct = (ctx_tokens / budget) * 100.0
             warn_pct = float(thr.get("contextWarnPct", 75))
             if ctx_pct >= warn_pct:
-                conv_id = str(latest_chat.get("conversation_id") or "chat")[:12]
+                full_cid = str(latest_chat.get("conversation_id") or "").strip()
+                conv_id = (full_cid or "chat")[:12]
                 bucket = int(ctx_pct // 10) * 10
                 nid = f"context-compact:{conv_id}:{bucket}"
                 if nid not in dismissed:
-                    items.append(
-                        {
-                            "id": nid,
-                            "category": "contextCompact",
-                            "severity": "warning" if ctx_pct < 95 else "critical",
-                            "title": f"Contexto em {round(ctx_tokens / 1000)}k ({ctx_pct:.0f}% do teto)",
-                            "body": "Janela próxima do teto operacional. Use /compact ou abra um Novo Chat para evitar queima extra de cota.",
-                            "timestamp": str((last_task or {}).get("ended_at") or now_iso),
-                            "read": nid in read_ids,
-                            "action": {
-                                "type": "switch_tab",
-                                "label": "Ver Janela",
-                                "payload": {"tab": "now"},
-                            },
-                        }
-                    )
+                    chat_info = _resolve_chat_info(full_cid, global_state)
+                    ctx_item: dict[str, Any] = {
+                        "id": nid,
+                        "category": "contextCompact",
+                        "severity": "warning" if ctx_pct < 95 else "critical",
+                        "title": f"Contexto em {round(ctx_tokens / 1000)}k ({ctx_pct:.0f}% do teto)",
+                        "body": "Janela próxima do teto operacional. Use /compact ou abra um Novo Chat para evitar queima extra de cota.",
+                        "timestamp": str((last_task or {}).get("ended_at") or now_iso),
+                        "read": nid in read_ids,
+                        "action": {
+                            "type": "switch_tab",
+                            "label": "Ver Janela",
+                            "payload": {"tab": "now"},
+                        },
+                    }
+                    if chat_info is not None:
+                        ctx_item["chat"] = chat_info
+                    items.append(ctx_item)
 
         # 6. Model matrix TTL expired
         mmh = global_state.get("model_matrix_health")
@@ -408,6 +495,8 @@ def build_notifications(
                 "sent_at": now_iso,
                 "status": "read" if it.get("read") else "active",
             }
+            if isinstance(it.get("chat"), dict):
+                rec["chat"] = it["chat"]
             history.append(rec)
             by_hist_id[iid] = rec
             history_changed = True

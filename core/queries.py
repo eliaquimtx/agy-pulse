@@ -527,6 +527,23 @@ def get_global_state(
             or intent.load_live_advisory()
         )
         live_advisories_by_chat = intent.load_all_live_advisories()
+        adv_cids: list[str] = []
+        if target_adv_cid:
+            adv_cids.append(target_adv_cid)
+        if isinstance(live_advisory, dict):
+            c_adv = str(live_advisory.get("conversation_id") or "").strip()
+            if c_adv:
+                adv_cids.append(c_adv)
+        if isinstance(live_advisories_by_chat, dict):
+            for c_key, c_val in live_advisories_by_chat.items():
+                cid_cand = str(
+                    (c_val.get("conversation_id") if isinstance(c_val, dict) else None)
+                    or c_key
+                    or ""
+                ).strip()
+                if cid_cand:
+                    adv_cids.append(cid_cand)
+        chat_meta_by_id = quota.get_chats_agent_metadata(conn, adv_cids) if adv_cids else {}
 
         rollup_rows = conn.execute(
             """
@@ -624,6 +641,7 @@ def get_global_state(
             "pool_concurrency": pool_concurrency,
             "live_advisory": live_advisory,
             "live_advisories_by_chat": live_advisories_by_chat,
+            "chat_meta_by_id": chat_meta_by_id,
             "archetype_matrix": archetype_matrix,
             "archetype_guide": archetype_guide,
             "hierarchical_guide": hierarchical_guide,
@@ -1123,6 +1141,7 @@ def query_tasks_explorer(
                     or task_query in str(row.get("checklist_step_title") or "").lower()
                     or task_query in str(row.get("chat_title") or "").lower()
                     or task_query in str(row.get("chat_label") or "").lower()
+                    or task_query in str(row.get("conversation_id") or "").lower()
                     or task_query in str(row.get("task_archetype") or "").lower()
                 )
             ]

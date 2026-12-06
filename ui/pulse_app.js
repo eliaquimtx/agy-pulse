@@ -916,6 +916,56 @@
       if (sub) sub.textContent = `${items.length} alertas ativos · ${unread} não lidos`;
     }
 
+    function renderNotifChatRow(chat) {
+      if (!chat || !chat.conversation_id) return '';
+      const label = chat.label || chat.chat_title || chat.project_name || `Chat ${chat.short_id || ''}`;
+      const proj = chat.project_name && chat.project_name !== label ? chat.project_name : '';
+      const shortId = chat.short_id || String(chat.conversation_id).slice(0, 8);
+      return (
+        `<div class="notif-chat-row">` +
+        `<button type="button" class="notif-chat-pill notif-copy-chat" title="Copiar nome do chat para buscar no Antigravity">` +
+        `<span class="notif-chat-label">💬 ${esc(label)}</span>` +
+        `${proj ? `<span class="notif-chat-proj">· ${esc(proj)}</span>` : ''}` +
+        `<span class="notif-chat-id">${esc(shortId)}</span>` +
+        `</button></div>`
+      );
+    }
+
+    function openNotifChatInExplorer(chat) {
+      if (!chat || !chat.conversation_id) return;
+      const backdrop = q('#notif-drawer-backdrop');
+      if (backdrop) backdrop.classList.remove('open');
+      const queryEl = q('#exp-task-q');
+      if (queryEl) queryEl.value = chat.short_id || String(chat.conversation_id).slice(0, 8);
+      const periodEl = q('#exp-period');
+      if (periodEl && periodEl.value === '24h') periodEl.value = '7d';
+      switchTab('explore');
+      loadExplorer();
+    }
+
+    function bindNotifChatControls(card, chat) {
+      if (!card || !chat || !chat.conversation_id) return;
+      const copyBtn = card.querySelector('.notif-copy-chat');
+      if (copyBtn) {
+        copyBtn.addEventListener('click', () => {
+          const text = chat.chat_title || chat.label || chat.short_id || chat.conversation_id;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).catch(() => {});
+          }
+          const lbl = copyBtn.querySelector('.notif-chat-label');
+          if (lbl) {
+            const orig = lbl.textContent;
+            lbl.textContent = '✓ Copiado!';
+            setTimeout(() => { lbl.textContent = orig; }, 1400);
+          }
+        });
+      }
+      const openBtn = card.querySelector('.notif-open-chat');
+      if (openBtn) {
+        openBtn.addEventListener('click', () => openNotifChatInExplorer(chat));
+      }
+    }
+
     function renderNotifDrawerBody() {
       const notif = (lastGlobal && lastGlobal.notifications) || {};
       const list = q('#notif-drawer-list');
@@ -935,8 +985,12 @@
           card.className = `notif-card sev-${esc(h.severity || 'info')} ${st === 'active' ? 'unread' : 'read'}`;
           card.innerHTML =
             `<div class="notif-card-head"><span class="notif-card-title">${esc(h.title)}</span><span class="badge ${stCls}">${stLbl}</span></div>` +
+            renderNotifChatRow(h.chat) +
             `<div class="notif-card-body">${esc(h.body)}</div>` +
-            `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(h.sent_at || h.timestamp))}</span></div>`;
+            `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(h.sent_at || h.timestamp))}</span>` +
+            `${h.chat && h.chat.conversation_id ? '<button class="btn btn-xs notif-open-chat" type="button">Ver Chat</button>' : ''}` +
+            `</div>`;
+          bindNotifChatControls(card, h.chat);
           list.appendChild(card);
         });
         return;
@@ -951,12 +1005,15 @@
         card.innerHTML =
           `<div class="notif-card-head"><span class="notif-card-title">${esc(item.title)}</span>` +
           `<button class="btn btn-xs notif-dismiss" type="button" title="Dispensar">✕</button></div>` +
+          renderNotifChatRow(item.chat) +
           `<div class="notif-card-body">${esc(item.body)}</div>` +
           `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(item.timestamp))}</span>` +
-          `<div style="display:flex;gap:4px;">` +
+          `<div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">` +
+          `${item.chat && item.chat.conversation_id ? '<button class="btn btn-xs notif-open-chat" type="button">Ver Chat</button>' : ''}` +
           `${!isRead ? '<button class="btn btn-xs notif-read" type="button">Lida</button>' : ''}` +
           `${item.action ? `<button class="btn btn-primary btn-xs notif-act" type="button">${esc(item.action.label || 'Abrir')}</button>` : ''}` +
           `</div></div>`;
+        bindNotifChatControls(card, item.chat);
         card.querySelector('.notif-dismiss').addEventListener('click', () => {
           optimisticDismissed.add(item.id);
           optimisticRead.add(item.id);
@@ -1007,9 +1064,15 @@
       card.innerHTML =
         `<div class="notif-card-head"><span class="notif-card-title">${esc(item.title)}</span>` +
         `<button class="btn btn-xs toast-close" type="button" aria-label="Fechar">✕</button></div>` +
+        renderNotifChatRow(item.chat) +
         `<div class="notif-card-body">${esc(item.body)}</div>` +
         `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(item.timestamp))}</span>` +
-        `${item.action ? `<button class="btn btn-primary btn-xs toast-act" type="button">${esc(item.action.label || 'Abrir')}</button>` : ''}</div>`;
+        `<div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">` +
+        `${item.chat && item.chat.conversation_id ? '<button class="btn btn-xs notif-open-chat" type="button">Ver Chat</button>' : ''}` +
+        `${item.action ? `<button class="btn btn-primary btn-xs toast-act" type="button">${esc(item.action.label || 'Abrir')}</button>` : ''}</div></div>`;
+      bindNotifChatControls(card, item.chat);
+      const toastChatBtn = card.querySelector('.notif-open-chat');
+      if (toastChatBtn) toastChatBtn.addEventListener('click', () => card.remove());
       card.querySelector('.toast-close').addEventListener('click', () => {
         optimisticRead.add(item.id);
         card.remove();

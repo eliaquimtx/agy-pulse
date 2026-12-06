@@ -354,6 +354,63 @@ class TestPhaseCCompositeArmsAndPareto(unittest.TestCase):
         orch_sum = guide.get("orchestrator_summary") or {}
         self.assertEqual((orch_sum.get("counts") or {}).get("orchestrator"), 6)
 
+    def test_notifications_include_chat_metadata_for_multiple_chats(self) -> None:
+        from core import notifications
+
+        settings_path = self.db_path.parent / "settings.json"
+        global_state = {
+            "active_account_id": "acc-1",
+            "live_advisories_by_chat": {
+                "conv-alpha-11112222": {
+                    "conversation_id": "conv-alpha-11112222",
+                    "should_notify": True,
+                    "severity": "overkill",
+                    "recommended_model_id": "gemini-4-neon-low",
+                    "message": "Contexto em 270k.",
+                    "updated_at": "2026-12-06T14:30:00Z",
+                },
+                "conv-beta-99998888": {
+                    "conversation_id": "conv-beta-99998888",
+                    "should_notify": True,
+                    "severity": "info",
+                    "recommended_model_id": "gemini-4-hydrogen-low",
+                    "message": "Troque para T3.",
+                    "updated_at": "2026-12-06T14:35:00Z",
+                },
+            },
+            "chat_meta_by_id": {
+                "conv-alpha-11112222": {
+                    "conversation_id": "conv-alpha-11112222",
+                    "chat_short_id": "conv-alp",
+                    "chat_title": "Integrated Plugin Development",
+                    "project_name": "agy-pulse",
+                    "chat_label": "Integrated Plugin Development",
+                },
+                "conv-beta-99998888": {
+                    "conversation_id": "conv-beta-99998888",
+                    "chat_short_id": "conv-bet",
+                    "chat_title": "Fix RLS Policies",
+                    "project_name": "veno",
+                    "chat_label": "Fix RLS Policies",
+                },
+            },
+        }
+        now_dt = datetime(2026, 12, 6, 14, 40, tzinfo=timezone.utc)
+        res = notifications.build_notifications(
+            global_state,
+            settings={"notifications": {"enabled": True}},
+            settings_path=settings_path,
+            now=now_dt,
+        )
+        items = [it for it in res["items"] if it["category"] == "modelMismatch"]
+        self.assertEqual(len(items), 2)
+        by_cid = {it["chat"]["conversation_id"]: it for it in items}
+        self.assertEqual(by_cid["conv-alpha-11112222"]["chat"]["label"], "Integrated Plugin Development")
+        self.assertEqual(by_cid["conv-alpha-11112222"]["chat"]["project_name"], "agy-pulse")
+        self.assertEqual(by_cid["conv-beta-99998888"]["chat"]["label"], "Fix RLS Policies")
+        hist = res["history"]
+        self.assertTrue(any((h.get("chat") or {}).get("conversation_id") == "conv-alpha-11112222" for h in hist))
+
 
 if __name__ == "__main__":
     unittest.main()

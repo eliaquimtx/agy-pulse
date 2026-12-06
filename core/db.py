@@ -116,7 +116,12 @@ CREATE TABLE IF NOT EXISTS quota_snapshots (
     window_type TEXT NOT NULL,
     remaining_fraction REAL NOT NULL,
     reset_time TEXT,
-    source TEXT NOT NULL DEFAULT 'manual_calibration'
+    source TEXT NOT NULL DEFAULT 'manual_calibration',
+    inferred_remaining_fraction REAL,
+    inferred_error_pct REAL,
+    rate_before_pct_per_usd REAL,
+    rate_after_pct_per_usd REAL,
+    auto_adjusted INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS model_catalog (
@@ -235,6 +240,21 @@ def init_db(db_path: Path | None = None) -> int:
         }
         if "prompt_preview" not in task_cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN prompt_preview TEXT NOT NULL DEFAULT ''")
+
+        snap_cols = {
+            str(r["name"])
+            for r in conn.execute("PRAGMA table_info(quota_snapshots)").fetchall()
+        }
+        if "inferred_remaining_fraction" not in snap_cols:
+            conn.execute("ALTER TABLE quota_snapshots ADD COLUMN inferred_remaining_fraction REAL")
+        if "inferred_error_pct" not in snap_cols:
+            conn.execute("ALTER TABLE quota_snapshots ADD COLUMN inferred_error_pct REAL")
+        if "rate_before_pct_per_usd" not in snap_cols:
+            conn.execute("ALTER TABLE quota_snapshots ADD COLUMN rate_before_pct_per_usd REAL")
+        if "rate_after_pct_per_usd" not in snap_cols:
+            conn.execute("ALTER TABLE quota_snapshots ADD COLUMN rate_after_pct_per_usd REAL")
+        if "auto_adjusted" not in snap_cols:
+            conn.execute("ALTER TABLE quota_snapshots ADD COLUMN auto_adjusted INTEGER NOT NULL DEFAULT 0")
 
         acc_count = conn.execute("SELECT COUNT(*) AS c FROM accounts").fetchone()["c"]
         if acc_count == 0:

@@ -134,8 +134,12 @@ class TestNotificationsAndPopupModes(unittest.TestCase):
                 res = quota.delete_calibration_snapshot(conn, int(hist[0]["id"]))
                 self.assertTrue(res["deleted"])
                 hist_after = quota.get_calibration_history(conn)
-                self.assertEqual(len(hist_after), 1)
-                self.assertEqual(hist_after[0]["origin_kind"], "manual")
+                persisted_after = [h for h in hist_after if not h.get("is_live_inference")]
+                self.assertEqual(len(persisted_after), 1)
+                self.assertEqual(persisted_after[0]["origin_kind"], "manual")
+                live_after = [h for h in hist_after if h.get("is_live_inference")]
+                self.assertEqual(len(live_after), 1)
+                self.assertEqual(live_after[0]["origin_kind"], "inferred")
             finally:
                 conn.close()
 

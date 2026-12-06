@@ -87,6 +87,76 @@ class TestAccountsAndQuota(unittest.TestCase):
             self.assertAlmostEqual(pct, 10.0, places=1)  # 20% per $1.00 -> $0.50 = 10%
             conn.close()
 
+    def test_live_inference_appears_in_history_and_manual_correction_auto_adjusts(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+
+            now = datetime.now(timezone.utc)
+            t0 = (now - timedelta(minutes=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t1_s = (now - timedelta(minutes=35)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t1_e = (now - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t2 = (now - timedelta(minutes=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t3_s = (now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t3_e = (now - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t4 = (now - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t5_s = (now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t5_e = (now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+            # Baseline: 100% -> spend $1 -> 90% => initial rate = 10%/USD
+            quota.record_snapshot(conn, "acc-1", "gemini", "5h", 1.00, "manual_calibration", ts=t0)
+            conn.execute(
+                "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, model_id, tier, usd_equivalent) "
+                "VALUES ('c1', 1, 'acc-1', ?, ?, 300, 'gemini-4-neon-medium', 'T2', 1.00)",
+                (t1_s, t1_e),
+            )
+            conn.commit()
+            quota.record_snapshot(conn, "acc-1", "gemini", "5h", 0.90, "manual_calibration", ts=t2)
+
+            # Next spend $1: algorithm infers 80%, user observes real 60% (-20 pp error)
+            conn.execute(
+                "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, model_id, tier, usd_equivalent) "
+                "VALUES ('c1', 2, 'acc-1', ?, ?, 300, 'gemini-4-neon-medium', 'T2', 1.00)",
+                (t3_s, t3_e),
+            )
+            conn.commit()
+
+            # Before manual correction, live inference MUST be visible at top of history
+            hist_before = quota.get_calibration_history(conn, account_id="acc-1", limit=10)
+            self.assertTrue(any(h.get("is_live_inference") and h.get("origin_kind") == "inferred" for h in hist_before))
+            live_entry = next(h for h in hist_before if h.get("is_live_inference"))
+            self.assertAlmostEqual(float(live_entry["remaining_pct"]), 80.0, places=1)
+
+            # User submits manual correction (60% instead of inferred 80%)
+            res = quota.record_snapshot(conn, "acc-1", "gemini", "5h", 0.60, "manual", ts=t4)
+            self.assertTrue(res["auto_adjusted"])
+            self.assertAlmostEqual(float(res["inferred_remaining_pct"]), 80.0, places=1)
+            self.assertAlmostEqual(float(res["inferred_error_pct"]), -20.0, places=1)
+            self.assertGreater(float(res["rate_after_pct_per_usd"]), float(res["rate_before_pct_per_usd"]))
+
+            # Flat confirmation (60% -> 60% after $0.50 spend) should self-correct rate downward
+            conn.execute(
+                "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, model_id, tier, usd_equivalent) "
+                "VALUES ('c1', 3, 'acc-1', ?, ?, 180, 'gemini-4-neon-medium', 'T2', 0.50)",
+                (t5_s, t5_e),
+            )
+            conn.commit()
+            rate_pre_flat = float(res["rate_after_pct_per_usd"])
+            res_flat = quota.record_snapshot(conn, "acc-1", "gemini", "5h", 0.60, "manual")
+            self.assertTrue(res_flat["auto_adjusted"])
+            self.assertLess(float(res_flat["rate_after_pct_per_usd"]), rate_pre_flat)
+
+            # History retains inferred comparison on the manual rows
+            hist_after = quota.get_calibration_history(conn, account_id="acc-1", limit=10)
+            manual_corr = next(h for h in hist_after if not h.get("is_live_inference") and h.get("id") == res["id"])
+            self.assertTrue(manual_corr["auto_adjusted"])
+            self.assertAlmostEqual(float(manual_corr["inferred_remaining_pct"]), 80.0, places=1)
+            self.assertAlmostEqual(float(manual_corr["inferred_error_pct"]), -20.0, places=1)
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

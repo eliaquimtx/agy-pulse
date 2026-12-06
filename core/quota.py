@@ -29,6 +29,87 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _has_snapshot_inference_cols(conn: sqlite3.Connection) -> bool:
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(quota_snapshots)").fetchall()}
+    return "inferred_remaining_fraction" in cols and "auto_adjusted" in cols
+
+
+def _estimate_window_consumption(
+    conn: sqlite3.Connection,
+    account_id: str,
+    pool: str,
+    window_type: str,
+    since_ts: str,
+    until_ts: str | None = None,
+) -> dict[str, object]:
+    """Compute USD spent and inferred % drop since a snapshot using per-model rates when calibrated."""
+    pool_filter = (
+        "(LOWER(t.model_id) LIKE '%claude%' OR LOWER(t.model_id) LIKE '%gpt%')"
+        if pool == "claude_gpt"
+        else "(LOWER(t.model_id) NOT LIKE '%claude%' AND LOWER(t.model_id) NOT LIKE '%gpt%')"
+    )
+    params: list[object] = [account_id, since_ts]
+    upper_clause = ""
+    if until_ts:
+        upper_clause = "AND COALESCE(t.ended_at, t.started_at) <= ?"
+        params.append(until_ts)
+
+    rows = conn.execute(
+        f"""
+        SELECT
+            LOWER(TRIM(t.model_id)) AS mid,
+            COUNT(*) AS task_cnt,
+            COALESCE(SUM(t.usd_equivalent + COALESCE(t.subagent_usd_equivalent, 0.0)), 0.0) AS usd,
+            MAX(COALESCE(t.ended_at, t.started_at)) AS last_ts
+        FROM tasks t
+        LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+        WHERE COALESCE(s.is_subagent, 0) = 0
+          AND t.account_id = ?
+          AND COALESCE(t.ended_at, t.started_at) > ?
+          {upper_clause}
+          AND {pool_filter}
+        GROUP BY LOWER(TRIM(t.model_id))
+        """,
+        params,
+    ).fetchall()
+
+    pool_rate, pool_src = _resolve_burn_rate(conn, account_id, pool, window_type)
+    model_rates = estimate_model_burn_rates(conn, account_id, pool, window_type)
+
+    total_usd = 0.0
+    total_tasks = 0
+    est_drop_pct = 0.0
+    last_task_ts: str | None = None
+    used_model_rate = False
+    for r in rows:
+        mid = str(r["mid"] or "")
+        u = float(r["usd"] or 0.0)
+        c = int(r["task_cnt"] or 0)
+        lts = str(r["last_ts"] or "")
+        if lts and (last_task_ts is None or lts > last_task_ts):
+            last_task_ts = lts
+        total_usd += u
+        total_tasks += c
+        if mid in model_rates and model_rates[mid].get("source") == "calibrated_model":
+            r_rate = float(model_rates[mid]["rate"])
+            used_model_rate = True
+        else:
+            r_rate = pool_rate
+        est_drop_pct += u * r_rate
+
+    eff_rate = (est_drop_pct / total_usd) if total_usd > 0.001 else pool_rate
+    eff_src = "calibrated_model" if used_model_rate else pool_src
+    return {
+        "usd": round(total_usd, 4),
+        "tasks": total_tasks,
+        "est_drop_pct": est_drop_pct,
+        "effective_rate": round(eff_rate, 4),
+        "pool_rate": round(pool_rate, 4),
+        "burn_source": eff_src,
+        "last_task_ts": last_task_ts,
+    }
+
+
 def record_snapshot(
     conn: sqlite3.Connection,
     account_id: str,
@@ -41,16 +122,114 @@ def record_snapshot(
 ) -> dict[str, object]:
     snap_ts = ts or _utc_now_iso()
     clamped = max(0.0, min(1.0, float(remaining_fraction)))
-    conn.execute(
-        """
-        INSERT INTO quota_snapshots(
-            ts, account_id, pool, window_type, remaining_fraction, reset_time, source
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
-        (snap_ts, account_id, pool, window_type, clamped, reset_time, source),
+    real_pct = round(clamped * 100.0, 1)
+
+    is_manual_src = str(source or "").strip().lower() in (
+        "manual",
+        "manual_calibration",
+        "early_reset_confirmed",
     )
+    inferred_frac: float | None = None
+    inferred_pct: float | None = None
+    inferred_err: float | None = None
+    rate_before: float | None = None
+    rate_after: float | None = None
+    auto_adjusted = False
+    usd_since = 0.0
+    is_reset = False
+
+    if is_manual_src:
+        prev_row = conn.execute(
+            """
+            SELECT ts, remaining_fraction
+            FROM quota_snapshots
+            WHERE account_id = ? AND pool = ? AND window_type = ? AND ts < ?
+            ORDER BY ts DESC, id DESC LIMIT 1
+            """,
+            (account_id, pool, window_type, snap_ts),
+        ).fetchone()
+        if prev_row is not None:
+            prev_ts = str(prev_row["ts"])
+            prev_pct = round(float(prev_row["remaining_fraction"]) * 100.0, 1)
+            is_reset = real_pct > prev_pct
+            prev_dt = _parse_iso(prev_ts)
+            snap_dt = _parse_iso(snap_ts)
+            window_delta = timedelta(days=7) if window_type == "weekly" else timedelta(hours=5)
+            auto_rolled = (
+                prev_dt is not None and snap_dt is not None and (snap_dt - prev_dt) >= window_delta
+            )
+            eff_base_pct = 100.0 if auto_rolled else prev_pct
+            eff_since_ts = (
+                (snap_dt - window_delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+                if (auto_rolled and snap_dt is not None)
+                else prev_ts
+            )
+            cons = _estimate_window_consumption(
+                conn, account_id, pool, window_type, eff_since_ts, until_ts=snap_ts
+            )
+            usd_since = float(cons["usd"])
+            rate_before = float(cons["effective_rate"])
+            if usd_since > 0.001 and not is_reset:
+                inferred_pct = round(
+                    max(0.0, min(100.0, eff_base_pct - float(cons["est_drop_pct"]))), 1
+                )
+                inferred_frac = round(inferred_pct / 100.0, 4)
+                inferred_err = round(real_pct - inferred_pct, 1)
+
+    has_inf_cols = _has_snapshot_inference_cols(conn)
+    if has_inf_cols:
+        cur = conn.execute(
+            """
+            INSERT INTO quota_snapshots(
+                ts, account_id, pool, window_type, remaining_fraction, reset_time, source,
+                inferred_remaining_fraction, inferred_error_pct, rate_before_pct_per_usd,
+                rate_after_pct_per_usd, auto_adjusted
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)
+            """,
+            (
+                snap_ts,
+                account_id,
+                pool,
+                window_type,
+                clamped,
+                reset_time,
+                source,
+                inferred_frac,
+                inferred_err,
+                rate_before,
+            ),
+        )
+        new_id = int(cur.lastrowid or 0)
+    else:
+        cur = conn.execute(
+            """
+            INSERT INTO quota_snapshots(
+                ts, account_id, pool, window_type, remaining_fraction, reset_time, source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (snap_ts, account_id, pool, window_type, clamped, reset_time, source),
+        )
+        new_id = int(cur.lastrowid or 0)
     conn.commit()
+
+    if is_manual_src and usd_since > 0.001 and not is_reset:
+        new_rate, _ = _resolve_burn_rate(conn, account_id, pool, window_type)
+        rate_after = round(float(new_rate), 4)
+        if inferred_err is not None and abs(inferred_err) >= 1.5:
+            auto_adjusted = True
+        if has_inf_cols and new_id > 0:
+            conn.execute(
+                """
+                UPDATE quota_snapshots
+                SET rate_after_pct_per_usd = ?, auto_adjusted = ?
+                WHERE id = ?
+                """,
+                (rate_after, 1 if auto_adjusted else 0, new_id),
+            )
+            conn.commit()
+
     return {
+        "id": new_id,
         "ts": snap_ts,
         "account_id": account_id,
         "pool": pool,
@@ -58,6 +237,11 @@ def record_snapshot(
         "remaining_fraction": clamped,
         "reset_time": reset_time,
         "source": source,
+        "inferred_remaining_pct": inferred_pct,
+        "inferred_error_pct": inferred_err,
+        "rate_before_pct_per_usd": rate_before,
+        "rate_after_pct_per_usd": rate_after,
+        "auto_adjusted": auto_adjusted,
     }
 
 
@@ -88,10 +272,13 @@ def _collect_calibration_intervals(
         curr_ts = str(snaps[i]["ts"])
         prev_rem = float(snaps[i - 1]["remaining_fraction"])
         curr_rem = float(snaps[i]["remaining_fraction"])
-        if curr_rem >= prev_rem:
+        if curr_rem > prev_rem:
             run_id += 1
             continue
-        pct_drop = (prev_rem - curr_rem) * 100.0
+        if curr_rem == prev_rem and curr_rem <= 0.0:
+            run_id += 1
+            continue
+        pct_drop = max(0.0, (prev_rem - curr_rem) * 100.0)
         rows = conn.execute(
             f"""
             SELECT
@@ -113,6 +300,9 @@ def _collect_calibration_intervals(
         if interval_usd <= 0.001:
             # Break the contiguous run so untracked drops / manual typo corrections aren't attributed to the next tiny task
             run_id += 1
+            continue
+        if pct_drop == 0.0 and interval_usd < 0.05:
+            # Ignore duplicate confirmations with negligible spend between them
             continue
         intervals.append(
             {
@@ -139,7 +329,7 @@ def _merge_micro_intervals(
 
     def _flush() -> None:
         nonlocal acc_drop, acc_usd, acc_models, acc_run
-        if acc_drop > 0.0 and acc_usd > 0.001:
+        if (acc_drop > 0.0 and acc_usd > 0.001) or (acc_drop == 0.0 and acc_usd >= 0.25):
             merged.append(
                 {
                     "pct_drop": acc_drop,
@@ -186,14 +376,20 @@ def _compute_ewma_pct_per_usd(
         interval_usd = float(b["interval_usd"])
         if interval_usd <= 0.001:
             continue
-        sample_pct_per_usd = float(b["pct_drop"]) / interval_usd
-        # Huber-style clamp relative to overall pool ratio to guard against 1%-quantization or partial-sync spikes
-        if global_rate is not None and len(blocks) >= 2:
-            sample_pct_per_usd = max(global_rate * 0.35, min(global_rate * 2.5, sample_pct_per_usd))
+        pct_drop = float(b["pct_drop"])
+        # When UI remained flat after >= $0.25 spend, treat as <0.5% quantized upper bound so burn rate self-corrects downward
+        eff_drop = pct_drop if pct_drop > 0.0 else 0.45
+        sample_pct_per_usd = eff_drop / interval_usd
+        # Huber-style clamp relative to overall pool ratio while allowing faster self-correction on real drift
+        if global_rate is not None and global_rate > 0.0 and len(blocks) >= 2:
+            sample_pct_per_usd = max(global_rate * 0.20, min(global_rate * 3.5, sample_pct_per_usd))
         if ewma is None:
             ewma = sample_pct_per_usd
         else:
-            ewma = _EWMA_ALPHA * sample_pct_per_usd + (1.0 - _EWMA_ALPHA) * ewma
+            rel_err = abs(sample_pct_per_usd - ewma) / max(ewma, 0.05)
+            # Adaptive alpha: larger manual correction error accelerates convergence toward observed reality
+            alpha = min(0.65, _EWMA_ALPHA + 0.25 * min(1.0, max(0.0, rel_err - 0.25)))
+            ewma = alpha * sample_pct_per_usd + (1.0 - alpha) * ewma
     return ewma
 
 
@@ -670,30 +866,16 @@ def compute_live_quota_status(
                     else snap_ts
                 )
 
-                pool_filter = (
-                    "(LOWER(t.model_id) LIKE '%claude%' OR LOWER(t.model_id) LIKE '%gpt%')"
-                    if pool == "claude_gpt"
-                    else "(LOWER(t.model_id) NOT LIKE '%claude%' AND LOWER(t.model_id) NOT LIKE '%gpt%')"
+                cons = _estimate_window_consumption(
+                    conn, acc_id, pool, win, effective_since_ts
                 )
-                spent_row = conn.execute(
-                    f"""
-                    SELECT
-                        COALESCE(SUM(t.usd_equivalent + t.subagent_usd_equivalent), 0.0) AS usd,
-                        COUNT(*) AS task_cnt
-                    FROM tasks t
-                    LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
-                    WHERE COALESCE(s.is_subagent, 0) = 0
-                      AND t.account_id = ?
-                      AND COALESCE(t.ended_at, t.started_at) > ?
-                      AND {pool_filter}
-                    """,
-                    (acc_id, effective_since_ts),
-                ).fetchone()
-                usd_since = round(float(spent_row["usd"]) if spent_row else 0.0, 4)
-                tasks_since = int(spent_row["task_cnt"]) if spent_row else 0
+                usd_since = float(cons["usd"])
+                tasks_since = int(cons["tasks"])
+                eff_burn_rate = float(cons["effective_rate"])
+                eff_burn_src = str(cons["burn_source"])
 
                 est_rem = round(
-                    max(0.0, min(100.0, effective_base_pct - usd_since * burn_rate)), 1
+                    max(0.0, min(100.0, effective_base_pct - float(cons["est_drop_pct"]))), 1
                 )
                 possible_early_reset = (
                     not auto_rolled and est_rem <= 2.0 and tasks_since > 0
@@ -712,8 +894,8 @@ def compute_live_quota_status(
                         "snapshot_pct": effective_base_pct,
                         "estimated_remaining_pct": est_rem,
                         "usd_since_snapshot": usd_since,
-                        "pct_per_usd": round(burn_rate, 4),
-                        "burn_source": burn_src,
+                        "pct_per_usd": round(eff_burn_rate, 4),
+                        "burn_source": eff_burn_src,
                         "source": eff_source,
                         "origin_kind": origin_kind,
                         "origin_label": origin_label,
@@ -748,6 +930,8 @@ def classify_quota_origin(
         if has_inferred_consumption:
             return ("inferred", "Inferida (algoritmo · base manual)")
         return ("manual", "Manual (você)")
+    if src == "live_inference":
+        return ("inferred", "Inferida (algoritmo · ao vivo)")
     if src == "window_auto_reset":
         return ("inferred", "Inferida (reset 5h)")
     if src in ("auto_stop_hook", "auto_exhaustion", "exhaustion"):
@@ -886,8 +1070,9 @@ def get_calibration_history(
     conn: sqlite3.Connection,
     account_id: str | None = None,
     limit: int = 30,
+    include_live_inferences: bool = True,
 ) -> list[dict[str, object]]:
-    """Return chronological quota calibration log enriched with interval tasks, models, USD and EWMA."""
+    """Return chronological quota calibration log enriched with interval tasks, models, USD, EWMA and live inferences."""
     acc_labels = {
         str(r["id"]): str(r["label"])
         for r in conn.execute("SELECT id, label FROM accounts").fetchall()
@@ -898,9 +1083,15 @@ def get_calibration_history(
         where = "WHERE account_id = ?"
         params.append(account_id)
 
+    has_inf_cols = _has_snapshot_inference_cols(conn)
+    extra_cols = (
+        ", inferred_remaining_fraction, inferred_error_pct, rate_before_pct_per_usd, rate_after_pct_per_usd, auto_adjusted"
+        if has_inf_cols
+        else ""
+    )
     rows = conn.execute(
         f"""
-        SELECT id, ts, account_id, pool, window_type, remaining_fraction, reset_time, source
+        SELECT id, ts, account_id, pool, window_type, remaining_fraction, reset_time, source{extra_cols}
         FROM quota_snapshots
         {where}
         ORDER BY ts ASC, id ASC
@@ -921,7 +1112,8 @@ def get_calibration_history(
         rem_pct = round(float(r["remaining_fraction"]) * 100.0, 1)
         key = (acc_id, pool, win)
         prev = prev_by_key.get(key)
-        ewma = ewma_by_key.get(key)
+        ewma_prev = ewma_by_key.get(key)
+        ewma = ewma_prev
 
         prev_rem_pct: float | None = None
         delta_pct: float | None = None
@@ -948,13 +1140,13 @@ def get_calibration_history(
                 f"""
                 SELECT
                     COUNT(*) AS c,
-                    COALESCE(SUM(t.usd_equivalent), 0.0) AS total_usd,
+                    COALESCE(SUM(t.usd_equivalent + COALESCE(t.subagent_usd_equivalent, 0.0)), 0.0) AS total_usd,
                     COALESCE(SUM(t.input_tokens + t.output_tokens), 0) AS total_tok
                 FROM tasks t
                 LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
                 WHERE COALESCE(s.is_subagent, 0) = 0
                   AND t.account_id = ?
-                  AND COALESCE(t.ended_at, t.started_at) >= ? AND t.started_at <= ?
+                  AND COALESCE(t.ended_at, t.started_at) > ? AND COALESCE(t.ended_at, t.started_at) <= ?
                   AND {pool_filter}
                 """,
                 (acc_id, prev_ts, ts),
@@ -966,12 +1158,12 @@ def get_calibration_history(
 
             m_rows = conn.execute(
                 f"""
-                SELECT t.model_id, COUNT(*) AS c, ROUND(SUM(t.usd_equivalent), 4) AS usd
+                SELECT t.model_id, COUNT(*) AS c, ROUND(SUM(t.usd_equivalent + COALESCE(t.subagent_usd_equivalent, 0.0)), 4) AS usd
                 FROM tasks t
                 LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
                 WHERE COALESCE(s.is_subagent, 0) = 0
                   AND t.account_id = ?
-                  AND COALESCE(t.ended_at, t.started_at) >= ? AND t.started_at <= ?
+                  AND COALESCE(t.ended_at, t.started_at) > ? AND COALESCE(t.ended_at, t.started_at) <= ?
                   AND {pool_filter}
                 GROUP BY t.model_id
                 ORDER BY usd DESC
@@ -986,12 +1178,12 @@ def get_calibration_history(
 
             c_rows = conn.execute(
                 f"""
-                SELECT t.conversation_id, COUNT(*) AS c, ROUND(SUM(t.usd_equivalent), 4) AS usd
+                SELECT t.conversation_id, COUNT(*) AS c, ROUND(SUM(t.usd_equivalent + COALESCE(t.subagent_usd_equivalent, 0.0)), 4) AS usd
                 FROM tasks t
                 LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
                 WHERE COALESCE(s.is_subagent, 0) = 0
                   AND t.account_id = ?
-                  AND COALESCE(t.ended_at, t.started_at) >= ? AND t.started_at <= ?
+                  AND COALESCE(t.ended_at, t.started_at) > ? AND COALESCE(t.ended_at, t.started_at) <= ?
                   AND {pool_filter}
                 GROUP BY t.conversation_id
                 ORDER BY usd DESC, c DESC
@@ -1023,14 +1215,19 @@ def get_calibration_history(
                     }
                 )
 
-            if not is_reset and delta_pct > 0 and interval_usd > 0.001:
-                observed_rate = round(delta_pct / interval_usd, 3)
-                ewma = (
-                    observed_rate
-                    if ewma is None
-                    else round(_EWMA_ALPHA * observed_rate + (1.0 - _EWMA_ALPHA) * ewma, 3)
-                )
-                ewma_by_key[key] = ewma
+            if not is_reset and interval_usd > 0.001:
+                if delta_pct > 0:
+                    observed_rate = round(delta_pct / interval_usd, 3)
+                elif delta_pct == 0 and interval_usd >= 0.25 and rem_pct > 0.0:
+                    observed_rate = round(0.45 / interval_usd, 3)
+                if observed_rate is not None:
+                    if ewma is None:
+                        ewma = observed_rate
+                    else:
+                        rel_err = abs(observed_rate - ewma) / max(ewma, 0.05)
+                        alpha = min(0.65, _EWMA_ALPHA + 0.25 * min(1.0, max(0.0, rel_err - 0.25)))
+                        ewma = round(alpha * observed_rate + (1.0 - alpha) * ewma, 3)
+                    ewma_by_key[key] = ewma
 
         if not chats_used:
             # Fallback: most recent active primary chat for this account up to snapshot ts
@@ -1073,12 +1270,45 @@ def get_calibration_history(
         )
         any_subagents = any(bool(ch.get("has_subagents")) for ch in chats_used)
 
+        inferred_rem_pct: float | None = None
+        inferred_err_pct: float | None = None
+        rate_before: float | None = None
+        rate_after: float | None = None
+        auto_adj = False
+        if has_inf_cols:
+            if r["inferred_remaining_fraction"] is not None:
+                inferred_rem_pct = round(float(r["inferred_remaining_fraction"]) * 100.0, 1)
+            if r["inferred_error_pct"] is not None:
+                inferred_err_pct = round(float(r["inferred_error_pct"]), 1)
+            if r["rate_before_pct_per_usd"] is not None:
+                rate_before = round(float(r["rate_before_pct_per_usd"]), 3)
+            if r["rate_after_pct_per_usd"] is not None:
+                rate_after = round(float(r["rate_after_pct_per_usd"]), 3)
+            auto_adj = bool(r["auto_adjusted"])
+
+        # Retrospective estimate for historical manual snapshots recorded before inference columns existed
+        if (
+            inferred_rem_pct is None
+            and prev_rem_pct is not None
+            and not is_reset
+            and interval_usd > 0.001
+            and ewma_prev is not None
+        ):
+            inferred_rem_pct = round(max(0.0, min(100.0, prev_rem_pct - interval_usd * ewma_prev)), 1)
+            inferred_err_pct = round(rem_pct - inferred_rem_pct, 1)
+            rate_before = round(ewma_prev, 3)
+            if ewma is not None:
+                rate_after = round(ewma, 3)
+            if abs(inferred_err_pct) >= 1.5 and rate_after is not None and rate_before != rate_after:
+                auto_adj = True
+
         src_str = str(r["source"] or "manual")
         origin_kind, origin_label = classify_quota_origin(src_str, has_inferred_consumption=False)
         prev_by_key[key] = {"ts": ts, "remaining_pct": rem_pct}
         entries.append(
             {
                 "id": int(r["id"]),
+                "is_live_inference": False,
                 "ts": ts,
                 "account_id": acc_id,
                 "account_label": acc_labels.get(acc_id, acc_id),
@@ -1091,6 +1321,11 @@ def get_calibration_history(
                 "source": src_str,
                 "origin_kind": origin_kind,
                 "origin_label": origin_label,
+                "inferred_remaining_pct": inferred_rem_pct,
+                "inferred_error_pct": inferred_err_pct,
+                "rate_before_pct_per_usd": rate_before,
+                "rate_after_pct_per_usd": rate_after,
+                "auto_adjusted": auto_adj,
                 "tasks_in_interval": tasks_in_interval,
                 "interval_usd": interval_usd,
                 "interval_tokens": interval_tokens,
@@ -1104,5 +1339,130 @@ def get_calibration_history(
             }
         )
 
+    # Append active live inferences (since latest snapshot) so inferences stay visible in calibration history
+    live_entries: list[dict[str, object]] = []
+    if include_live_inferences:
+        now_dt = datetime.now(timezone.utc)
+        for (acc_id, pool, win), last_snap in prev_by_key.items():
+            last_ts = str(last_snap["ts"])
+            last_pct = float(last_snap["remaining_pct"])
+            last_dt = _parse_iso(last_ts)
+            window_delta = timedelta(days=7) if win == "weekly" else timedelta(hours=5)
+            auto_rolled = last_dt is not None and (now_dt - last_dt) >= window_delta
+            eff_base_pct = 100.0 if auto_rolled else last_pct
+            eff_since_ts = (
+                (now_dt - window_delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+                if auto_rolled
+                else last_ts
+            )
+            cons = _estimate_window_consumption(conn, acc_id, pool, win, eff_since_ts)
+            usd_since = float(cons["usd"])
+            if usd_since <= 0.001:
+                continue
+            est_rem = round(max(0.0, min(100.0, eff_base_pct - float(cons["est_drop_pct"]))), 1)
+            est_delta = round(eff_base_pct - est_rem, 1)
+            pool_filter = (
+                "(LOWER(t.model_id) LIKE '%claude%' OR LOWER(t.model_id) LIKE '%gpt%')"
+                if pool == "claude_gpt"
+                else "(LOWER(t.model_id) NOT LIKE '%claude%' AND LOWER(t.model_id) NOT LIKE '%gpt%')"
+            )
+            m_rows = conn.execute(
+                f"""
+                SELECT t.model_id, COUNT(*) AS c, ROUND(SUM(t.usd_equivalent + COALESCE(t.subagent_usd_equivalent, 0.0)), 4) AS usd
+                FROM tasks t
+                LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+                WHERE COALESCE(s.is_subagent, 0) = 0
+                  AND t.account_id = ?
+                  AND COALESCE(t.ended_at, t.started_at) > ?
+                  AND {pool_filter}
+                GROUP BY t.model_id
+                ORDER BY usd DESC
+                LIMIT 4
+                """,
+                (acc_id, eff_since_ts),
+            ).fetchall()
+            live_models = [
+                {"model_id": str(mr["model_id"]), "tasks": int(mr["c"] or 0), "usd": float(mr["usd"] or 0.0)}
+                for mr in m_rows
+            ]
+            c_rows = conn.execute(
+                f"""
+                SELECT t.conversation_id, COUNT(*) AS c, ROUND(SUM(t.usd_equivalent + COALESCE(t.subagent_usd_equivalent, 0.0)), 4) AS usd
+                FROM tasks t
+                LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+                WHERE COALESCE(s.is_subagent, 0) = 0
+                  AND t.account_id = ?
+                  AND COALESCE(t.ended_at, t.started_at) > ?
+                  AND {pool_filter}
+                GROUP BY t.conversation_id
+                ORDER BY usd DESC, c DESC
+                LIMIT 4
+                """,
+                (acc_id, eff_since_ts),
+            ).fetchall()
+            chat_ids = [str(cr["conversation_id"]) for cr in c_rows if cr["conversation_id"]]
+            chat_meta_map = get_chats_agent_metadata(conn, chat_ids)
+            live_chats: list[dict[str, object]] = []
+            for cr in c_rows:
+                cid = str(cr["conversation_id"] or "")
+                if not cid:
+                    continue
+                meta = chat_meta_map.get(cid) or {}
+                live_chats.append(
+                    {
+                        "conversation_id": cid,
+                        "chat_short_id": meta.get("chat_short_id", cid[:8]),
+                        "chat_title": meta.get("chat_title", ""),
+                        "project_name": meta.get("project_name", ""),
+                        "repo_name": meta.get("repo_name", ""),
+                        "chat_label": meta.get("chat_label", f"Chat {cid[:8]}"),
+                        "tasks": int(cr["c"] or 0),
+                        "usd": float(cr["usd"] or 0.0),
+                        "has_subagents": bool(meta.get("has_subagents", False)),
+                        "subagent_count": int(meta.get("subagent_count") or 0),
+                        "agent_mode": str(meta.get("agent_mode") or "single"),
+                        "subagent_models": list(meta.get("subagent_models") or []),
+                    }
+                )
+            live_primary = live_chats[0] if live_chats else None
+            live_sub_models = sorted({m for ch in live_chats for m in (ch.get("subagent_models") or [])})
+            live_has_sub = any(bool(ch.get("has_subagents")) for ch in live_chats)
+            live_ts = str(cons.get("last_task_ts") or _utc_now_iso())
+            live_entries.append(
+                {
+                    "id": None,
+                    "is_live_inference": True,
+                    "ts": live_ts,
+                    "account_id": acc_id,
+                    "account_label": acc_labels.get(acc_id, acc_id),
+                    "pool": pool,
+                    "window_type": win,
+                    "remaining_pct": est_rem,
+                    "prev_remaining_pct": eff_base_pct,
+                    "delta_pct": est_delta,
+                    "is_reset": auto_rolled,
+                    "source": "live_inference",
+                    "origin_kind": "inferred",
+                    "origin_label": "Inferida (algoritmo · ao vivo)",
+                    "inferred_remaining_pct": est_rem,
+                    "inferred_error_pct": None,
+                    "rate_before_pct_per_usd": None,
+                    "rate_after_pct_per_usd": round(float(cons["effective_rate"]), 3),
+                    "auto_adjusted": False,
+                    "tasks_in_interval": int(cons["tasks"]),
+                    "interval_usd": usd_since,
+                    "interval_tokens": 0,
+                    "models_used": live_models,
+                    "chats_used": live_chats,
+                    "primary_chat": live_primary,
+                    "has_subagents": live_has_sub,
+                    "subagent_models": live_sub_models,
+                    "observed_pct_per_usd": None,
+                    "ewma_after_pct_per_usd": round(float(cons["effective_rate"]), 3),
+                }
+            )
+        live_entries.sort(key=lambda item: str(item.get("ts") or ""), reverse=True)
+
     entries.reverse()
-    return entries[: max(1, int(limit))]
+    combined = live_entries + entries
+    return combined[: max(1, int(limit))]

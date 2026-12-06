@@ -149,12 +149,37 @@ class TestAccountsAndQuota(unittest.TestCase):
             self.assertTrue(res_flat["auto_adjusted"])
             self.assertLess(float(res_flat["rate_after_pct_per_usd"]), rate_pre_flat)
 
-            # History retains inferred comparison on the manual rows
+            # History retains inferred comparison & automatic accuracy evaluation on the manual rows
             hist_after = quota.get_calibration_history(conn, account_id="acc-1", limit=10)
             manual_corr = next(h for h in hist_after if not h.get("is_live_inference") and h.get("id") == res["id"])
             self.assertTrue(manual_corr["auto_adjusted"])
             self.assertAlmostEqual(float(manual_corr["inferred_remaining_pct"]), 80.0, places=1)
             self.assertAlmostEqual(float(manual_corr["inferred_error_pct"]), -20.0, places=1)
+            ev = manual_corr.get("inference_eval")
+            self.assertIsInstance(ev, dict)
+            self.assertEqual(ev["grade"], "poor")
+            self.assertEqual(ev["bias_direction"], "optimistic")
+            self.assertIn("EWMA", str(ev["impact_tooltip"]))
+            self.assertIn("BwK", str(ev["impact_tooltip"]))
+
+            summary = quota.compute_inference_accuracy_summary(hist_after)
+            self.assertGreaterEqual(int(summary["evaluated_count"]), 1)
+            self.assertIsNotNone(summary["mae_pct"])
+            self.assertIsNotNone(summary["last_eval"])
+
+            # Direct unit check for accurate inference (<= 1pp error)
+            good_ev = quota.score_inference_accuracy(
+                real_pct=79.5,
+                inferred_pct=80.0,
+                rate_before=2.0,
+                rate_after=2.02,
+                pool="gemini",
+                window_type="5h",
+            )
+            self.assertIsNotNone(good_ev)
+            self.assertEqual(good_ev["grade"], "excellent")
+            self.assertGreaterEqual(int(good_ev["score"]), 95)
+            self.assertIn("estáveis", str(good_ev["impact_tooltip"]))
             conn.close()
 
 

@@ -500,7 +500,11 @@
         </section>
 
         <section class="glass-card hover-glow card" aria-label="Histórico de Calibrações">
-          <span class="meta-label">Histórico de Calibrações de Cota (EWMA por Intervalo)</span>
+          <div class="row" style="align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span class="meta-label">Histórico de Calibrações de Cota (EWMA por Intervalo)</span>
+            <button id="btn-toggle-live-inf" class="btn btn-xs" type="button" style="display:none;" title="Mostrar ou ocultar estimativas ao vivo (opcional: o algoritmo já avalia automaticamente quando você faz um registro manual)">Ver inferências ao vivo (0)</button>
+          </div>
+          <div id="cal-inference-summary" style="display:none;margin:6px 0 8px;padding:8px 10px;border-radius:10px;border:1px solid var(--border);background:var(--card-muted);font-size:11.5px;"></div>
           <div class="table-wrap">
             <table class="table">
               <thead><tr><th>Horário (SP)</th><th>Conta</th><th>Chat / Projeto / Repo / ID</th><th>Subagentes (Chat)</th><th>Pool / Janela</th><th>Origem</th><th>Antes → Agora (Δ%)</th><th>Tarefas &amp; Modelos</th><th>$ Intervalo</th><th>EWMA</th><th>Ação</th></tr></thead>
@@ -791,19 +795,85 @@
     }
     const closeQuickCal = () => q('#quick-cal-backdrop').classList.remove('open');
 
+    let showLiveInferences = false;
+    let lastManualCalEval = null;
+
+    function toneBadgeClass(tone) {
+      if (tone === 'ok') return 'badge-ok';
+      if (tone === 'warn') return 'badge-warn';
+      if (tone === 'danger') return 'badge-danger';
+      return 'badge-subtle';
+    }
+
+    function renderInferenceEvalSummary(summaryObj, fallbackEval) {
+      const box = q('#cal-inference-summary');
+      if (!box) return;
+      const s = summaryObj && typeof summaryObj === 'object' ? summaryObj : {};
+      const ev = (fallbackEval && fallbackEval.score != null ? fallbackEval : null) || s.last_eval || null;
+      if (!ev) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+      }
+      const errVal = Number(ev.error_pct ?? 0);
+      const errSign = errVal > 0 ? '+' : '';
+      const pLbl = ev.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
+      const wLbl = ev.window_type === '5h' ? '5h' : 'Sem.';
+      const accLbl = ev.account_label ? `${ev.account_label} · ` : '';
+      const tipText = String(ev.impact_tooltip || ev.short_summary || '');
+      const statsParts = [];
+      if (s.evaluated_count > 0 && s.mae_pct != null) {
+        statsParts.push(`MAE médio: ${Number(s.mae_pct).toFixed(1)} pp (${s.evaluated_count} aval.)`);
+      }
+      if (s.good_rate_pct != null && s.evaluated_count > 0) {
+        statsParts.push(`${s.good_rate_pct}% boas/precisas`);
+      }
+      const badgeStyle = ev.tone === 'danger' ? 'background:color-mix(in srgb,var(--status-danger) 18%,transparent);color:var(--status-danger);border-color:color-mix(in srgb,var(--status-danger) 45%,transparent);' : '';
+      box.style.display = 'block';
+      box.innerHTML =
+        `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">` +
+        `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">` +
+        `<span class="meta-label" style="font-weight:700;">Última inferência avaliada:</span>` +
+        `<span class="badge ${toneBadgeClass(ev.tone)}" style="${badgeStyle}">${esc(ev.label || 'Avaliada')}${ev.score != null ? ` · ${ev.score}/100` : ''}</span>` +
+        `<span class="tabular-nums">Inferido <strong>${Number(ev.inferred_pct ?? 0).toFixed(1)}%</strong> vs Real <strong>${Number(ev.real_pct ?? 0).toFixed(1)}%</strong> (${errSign}${errVal.toFixed(1)} pp)</span>` +
+        `<span class="meta-label">(${esc(`${accLbl}${pLbl} · ${wLbl}`)})</span>` +
+        `</div>` +
+        `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">` +
+        (statsParts.length ? `<span class="meta-label tabular-nums">${esc(statsParts.join(' · '))}</span>` : '') +
+        `<span class="task-tip-wrap" tabindex="0" title="${esc(tipText)}">` +
+        `<span class="badge badge-subtle" style="cursor:help;">ⓘ Impacto no algoritmo</span>` +
+        `<span class="task-tip-pop" role="tooltip" style="max-width:340px;">` +
+        `<div class="task-tip-pop-head">Como esta diferença ajusta o algoritmo</div>` +
+        `<div>${esc(tipText)}</div>` +
+        `</span></span>` +
+        `</div>` +
+        `</div>`;
+    }
+
+    const btnToggleLiveInf = q('#btn-toggle-live-inf');
+    if (btnToggleLiveInf) {
+      btnToggleLiveInf.addEventListener('click', () => {
+        showLiveInferences = !showLiveInferences;
+        if (lastGlobal) renderGlobal(lastGlobal);
+      });
+    }
+
     q('#btn-qcal-close').addEventListener('click', closeQuickCal);
     q('#btn-qcal-cancel').addEventListener('click', closeQuickCal);
     q('#quick-cal-backdrop').addEventListener('click', (e) => { if (e.target === q('#quick-cal-backdrop')) closeQuickCal(); });
     q('#btn-open-qcal').addEventListener('click', () => openQuickCal(lastGlobal?.active_account_id || 'acc-1', 'gemini', '5h', 80));
     q('#btn-qcal-save').addEventListener('click', async () => {
       const pct = Math.max(0, Math.min(100, Number(q('#qcal-pct').value) || 0));
-      await apiPost('/api/quota/calibrate', {
+      const res = await apiPost('/api/quota/calibrate', {
         account_id: q('#qcal-acc').value || lastGlobal?.active_account_id || 'acc-1',
         pool: q('#qcal-pool').value || 'gemini',
         window_type: q('#qcal-win').value || '5h',
         remaining_fraction: pct / 100,
         source: 'manual',
       });
+      if (res && res.snapshot && res.snapshot.inference_eval && res.snapshot.inference_eval.score != null) {
+        lastManualCalEval = res.snapshot.inference_eval;
+      }
       closeQuickCal();
       refreshAll();
     });
@@ -1447,19 +1517,36 @@
       }
 
       const calBody = q('#cal-history-body');
-      const calRows = state.calibration_history || [];
+      const allCalRows = state.calibration_history || [];
+      const liveInfRows = allCalRows.filter((r) => Boolean(r.is_live_inference));
+      const closedCalRows = allCalRows.filter((r) => !r.is_live_inference);
+      const toggleLiveBtn = q('#btn-toggle-live-inf');
+      if (toggleLiveBtn) {
+        if (liveInfRows.length > 0) {
+          toggleLiveBtn.style.display = 'inline-flex';
+          toggleLiveBtn.textContent = showLiveInferences
+            ? `Ocultar inferências ao vivo (${liveInfRows.length})`
+            : `Ver inferências ao vivo (${liveInfRows.length})`;
+          toggleLiveBtn.classList.toggle('btn-primary', showLiveInferences);
+        } else {
+          toggleLiveBtn.style.display = 'none';
+        }
+      }
+      renderInferenceEvalSummary(state.inference_accuracy_summary || {}, lastManualCalEval);
+      const calRows = showLiveInferences ? [...closedCalRows, ...liveInfRows] : closedCalRows;
       calBody.innerHTML = calRows.length ? '' : '<tr><td colspan="11" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>';
       calRows.forEach((c) => {
         const tr = document.createElement('tr');
         const isLiveInf = Boolean(c.is_live_inference);
         if (isLiveInf) {
-          tr.style.background = 'color-mix(in srgb, var(--status-warn) 7%, transparent)';
+          tr.style.background = 'color-mix(in srgb, var(--muted-fg) 6%, transparent)';
+          tr.style.opacity = '0.88';
         }
         const pLbl = c.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
         const wLbl = c.window_type === '5h' ? '5h' : 'Sem.';
         const isManual = !isLiveInf && (c.origin_kind === 'manual' || (!c.origin_kind && ['manual', 'manual_calibration', 'early_reset_confirmed'].includes(String(c.source || '').toLowerCase())));
         const originHtml = isLiveInf
-          ? `<span class="badge badge-warn" title="${esc(c.origin_label || 'Inferida (algoritmo · ao vivo)')}">Inferida · ao vivo</span>`
+          ? `<span class="badge badge-subtle" title="${esc(c.origin_label || 'Estimativa em aberto (avaliada automaticamente no próximo registro manual)')}">Inferida · ao vivo</span>`
           : isManual
             ? `<span class="badge badge-ok" title="${esc(c.origin_label || 'Manual (você)')}">Manual</span>${c.auto_adjusted ? '<div class="meta-label" style="margin-top:2px;font-size:10px;color:var(--accent);">Auto-ajuste</div>' : ''}`
             : `<span class="badge badge-warn" title="${esc(c.origin_label || 'Inferida pelo algoritmo')}">Inferida</span>`;
@@ -1467,7 +1554,22 @@
           ? `${Number(c.prev_remaining_pct).toFixed(0)}% → ${Number(c.remaining_pct).toFixed(isLiveInf ? 1 : 0)}% (${c.is_reset ? 'Reset' : `-${Number(c.delta_pct).toFixed(1)}%`})`
           : `${Number(c.remaining_pct).toFixed(0)}% (base)`;
         let inferSubHtml = '';
-        if (!isLiveInf && c.inferred_remaining_pct != null && c.inferred_error_pct != null) {
+        const ev = !isLiveInf && c.inference_eval && typeof c.inference_eval === 'object' ? c.inference_eval : null;
+        if (ev && ev.score != null && ev.inferred_pct != null && ev.error_pct != null) {
+          const errVal = Number(ev.error_pct);
+          const errSign = errVal > 0 ? '+' : '';
+          const tip = String(ev.impact_tooltip || '');
+          const bStyle = ev.tone === 'danger' ? 'background:color-mix(in srgb,var(--status-danger) 18%,transparent);color:var(--status-danger);border-color:color-mix(in srgb,var(--status-danger) 45%,transparent);' : '';
+          inferSubHtml =
+            `<div style="margin-top:3px;display:flex;align-items:center;gap:4px;flex-wrap:wrap;">` +
+            `<span class="task-tip-wrap" tabindex="0" title="${esc(tip)}">` +
+            `<span class="badge ${toneBadgeClass(ev.tone)}" style="font-size:9.5px;padding:1px 5px;cursor:help;${bStyle}">${esc(ev.label)} · ${ev.score}</span>` +
+            `<span class="meta-label" style="font-size:10.5px;margin-left:3px;">Inf. ${Number(ev.inferred_pct).toFixed(1)}% (${errSign}${errVal.toFixed(1)} pp) ⓘ</span>` +
+            `<span class="task-tip-pop" role="tooltip" style="max-width:320px;">` +
+            `<div class="task-tip-pop-head">Impacto no algoritmo</div>` +
+            `<div>${esc(tip)}</div>` +
+            `</span></span></div>`;
+        } else if (!isLiveInf && c.inferred_remaining_pct != null && c.inferred_error_pct != null) {
           const errVal = Number(c.inferred_error_pct);
           const errSign = errVal > 0 ? '+' : '';
           const errColor = Math.abs(errVal) >= 3 ? 'var(--status-warn)' : 'var(--muted-fg)';
@@ -1476,14 +1578,14 @@
         const modelsStr = (c.models_used || []).map((m) => `${m.model_id} (${m.tasks})`).join(', ') || (c.tasks_in_interval ? `${c.tasks_in_interval} tarefas` : '—');
         let ewmaHtml = c.ewma_after_pct_per_usd != null ? `${Number(c.ewma_after_pct_per_usd).toFixed(2)}%/USD` : '—';
         if (c.auto_adjusted && c.rate_before_pct_per_usd != null && c.rate_after_pct_per_usd != null) {
-          ewmaHtml = `${Number(c.rate_after_pct_per_usd).toFixed(2)}%/USD<div class="meta-label" style="font-size:10px;color:var(--accent);" title="Taxa ajustada automaticamente ao corrigir inferência">${Number(c.rate_before_pct_per_usd).toFixed(2)} → ${Number(c.rate_after_pct_per_usd).toFixed(2)}</div>`;
+          ewmaHtml = `${Number(c.rate_after_pct_per_usd).toFixed(2)}%/USD<div class="meta-label" style="font-size:10px;color:var(--accent);" title="Taxa ajustada automaticamente ao calibrar">${Number(c.rate_before_pct_per_usd).toFixed(2)} → ${Number(c.rate_after_pct_per_usd).toFixed(2)}</div>`;
         }
         const pc = c.primary_chat || (Array.isArray(c.chats_used) && c.chats_used[0]) || null;
         const extraChats = Array.isArray(c.chats_used) && c.chats_used.length > 1 ? c.chats_used.length - 1 : 0;
         const chatHtml = pc ? formatChatCell(pc, extraChats) : '<span class="meta-label">—</span>';
         const agentsHtml = formatAgentsCell(Boolean(c.has_subagents || pc?.has_subagents), Number(pc?.subagent_count || 0), c.subagent_models || pc?.subagent_models || []);
         const actionHtml = isLiveInf
-          ? `<button class="btn btn-xs btn-fix-inf" data-qacc="${esc(c.account_id)}" data-qpool="${esc(c.pool)}" data-qwin="${esc(c.window_type)}" data-qpct="${Math.round(Number(c.remaining_pct || 0))}" type="button" title="Corrigir esta inferência com o valor real da UI e ajustar a taxa automaticamente">Corrigir</button>`
+          ? `<button class="btn btn-xs btn-fix-inf" data-qacc="${esc(c.account_id)}" data-qpool="${esc(c.pool)}" data-qwin="${esc(c.window_type)}" data-qpct="${Math.round(Number(c.remaining_pct || 0))}" type="button" title="Opcional: registrar valor real diretamente para esta janela">Ajustar</button>`
           : `<button class="btn btn-xs btn-del-cal" data-snap-id="${Number(c.id)}" type="button" title="Excluir registro">✕</button>`;
         tr.innerHTML =
           `<td class="tabular-nums">${esc(fmtSpDateTime(c.ts))}</td>` +
@@ -2181,13 +2283,16 @@
 
     q('#btn-cal').addEventListener('click', async () => {
       const pct = Math.max(0, Math.min(100, Number(q('#cal-pct').value) || 0));
-      await apiPost('/api/quota/calibrate', {
+      const res = await apiPost('/api/quota/calibrate', {
         account_id: lastGlobal?.active_account_id || 'acc-1',
         pool: q('#exhaust-pool').value,
         window_type: q('#exhaust-win').value,
         remaining_fraction: pct / 100,
         source: 'manual',
       });
+      if (res && res.snapshot && res.snapshot.inference_eval && res.snapshot.inference_eval.score != null) {
+        lastManualCalEval = res.snapshot.inference_eval;
+      }
       refreshAll();
     });
 

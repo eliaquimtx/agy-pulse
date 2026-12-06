@@ -29,6 +29,197 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def score_inference_accuracy(
+    real_pct: float,
+    inferred_pct: float | None,
+    rate_before: float | None = None,
+    rate_after: float | None = None,
+    *,
+    is_reset: bool = False,
+    usd_since: float = 0.0,
+    models_used: list[str] | None = None,
+    pool: str = "gemini",
+    window_type: str = "5h",
+) -> dict[str, object] | None:
+    """Evaluate how accurate the prior algorithm inference was when a manual snapshot is recorded.
+
+    Returns a structured score (0-100), grade, bias direction, and a concrete Portuguese tooltip
+    explaining how the discrepancy adjusts EWMA, per-model Ridge burn rates, and BwK pacing.
+    """
+    if is_reset:
+        return {
+            "grade": "reset",
+            "label": "Reset",
+            "score": None,
+            "tone": "subtle",
+            "inferred_pct": inferred_pct,
+            "real_pct": round(float(real_pct), 1),
+            "error_pct": None,
+            "abs_error_pct": None,
+            "bias_direction": "reset",
+            "rate_before": round(float(rate_before), 3) if rate_before is not None else None,
+            "rate_after": round(float(rate_after), 3) if rate_after is not None else None,
+            "rate_delta_pct": None,
+            "auto_adjusted": False,
+            "short_summary": "Reset de janela detectado — inferência anterior não penalizada.",
+            "impact_tooltip": (
+                "Reset de cota detectado (valor real maior que o registro anterior). "
+                "O intervalo não altera a taxa EWMA nem penaliza a precisão das inferências."
+            ),
+        }
+
+    if inferred_pct is None:
+        return None
+
+    real_r = round(float(real_pct), 1)
+    inf_r = round(float(inferred_pct), 1)
+    err = round(real_r - inf_r, 1)
+    abs_err = round(abs(err), 1)
+
+    if abs_err <= 1.0:
+        grade = "excellent"
+        label = "Precisa"
+        tone = "ok"
+        score = int(round(100 - abs_err * 5.0))
+    elif abs_err <= 2.5:
+        grade = "good"
+        label = "Boa"
+        tone = "ok"
+        score = int(round(94 - (abs_err - 1.0) * 9.3))
+    elif abs_err <= 5.0:
+        grade = "fair"
+        label = "Desvio moderado"
+        tone = "warn"
+        score = int(round(79 - (abs_err - 2.5) * 9.6))
+    else:
+        grade = "poor"
+        label = "Desvio alto"
+        tone = "danger"
+        score = max(10, int(round(55 - (abs_err - 5.0) * 3.0)))
+
+    if abs_err < 0.5:
+        bias_direction = "aligned"
+        bias_desc = "em linha com o real"
+    elif err > 0:
+        bias_direction = "conservative"
+        bias_desc = "algoritmo conservador (estimou gasto maior que o real)"
+    else:
+        bias_direction = "optimistic"
+        bias_desc = "algoritmo otimista (subestimou o gasto real)"
+
+    rb = round(float(rate_before), 3) if rate_before is not None else None
+    ra = round(float(rate_after), 3) if rate_after is not None else None
+    rate_delta_pct: float | None = None
+    if rb is not None and ra is not None and rb > 0.001:
+        rate_delta_pct = round(((ra - rb) / rb) * 100.0, 1)
+
+    auto_adj = abs_err >= 1.5 and (rb is None or ra is None or rb != ra)
+    sign = "+" if err > 0 else ""
+    pool_lbl = "Claude/GPT" if pool == "claude_gpt" else "Gemini"
+    win_lbl = "5h" if window_type == "5h" else "Semanal"
+
+    parts: list[str] = [
+        f"Avaliação ({pool_lbl} · {win_lbl}): {label} ({score}/100).",
+        f"Inferido: {inf_r:.1f}% vs. Real: {real_r:.1f}% (Δ {sign}{err:.1f} pp — {bias_desc}).",
+    ]
+
+    if rb is not None and ra is not None:
+        if abs(ra - rb) >= 0.005:
+            direction_verb = "sobe" if ra > rb else "cai"
+            pct_str = f" ({'+' if (rate_delta_pct or 0) > 0 else ''}{rate_delta_pct:.1f}%)" if rate_delta_pct is not None else ""
+            parts.append(f"Taxa EWMA {direction_verb}: {rb:.2f} → {ra:.2f}%/USD{pct_str}.")
+        else:
+            parts.append(f"Taxa EWMA mantida em {ra:.2f}%/USD.")
+
+    if abs_err >= 1.5:
+        if models_used:
+            m_str = ", ".join(models_used[:3])
+            parts.append(
+                f"Impacto: alpha adaptativo acelerado e regressão Ridge repondera {m_str}."
+            )
+        else:
+            parts.append("Impacto: alpha adaptativo acelerado para convergir à queima real.")
+        if err < 0:
+            parts.append(
+                "No recomendador (BwK): aumenta o peso da cota nas próximas recomendações, favorecendo modelos econômicos mais cedo."
+            )
+        else:
+            parts.append(
+                "No recomendador (BwK): alivia a pressão de cota, liberando modelos mais capazes quando compensar."
+            )
+    else:
+        parts.append(
+            "Impacto: erro dentro da margem de arredondamento (±1.5 pp); taxa e pressão do BwK permanecem estáveis."
+        )
+
+    short_summary = f"{label} ({score}/100) · Inf. {inf_r:.1f}% vs Real {real_r:.1f}% ({sign}{err:.1f} pp)"
+    return {
+        "grade": grade,
+        "label": label,
+        "score": score,
+        "tone": tone,
+        "inferred_pct": inf_r,
+        "real_pct": real_r,
+        "error_pct": err,
+        "abs_error_pct": abs_err,
+        "bias_direction": bias_direction,
+        "rate_before": rb,
+        "rate_after": ra,
+        "rate_delta_pct": rate_delta_pct,
+        "auto_adjusted": auto_adj,
+        "usd_since": round(float(usd_since), 4),
+        "short_summary": short_summary,
+        "impact_tooltip": " ".join(parts),
+    }
+
+
+def compute_inference_accuracy_summary(
+    history: list[dict[str, object]],
+) -> dict[str, object]:
+    """Summarize automatic inference evaluations across closed manual calibration records."""
+    evaluated: list[dict[str, object]] = []
+    live_pending_count = 0
+    for item in history:
+        if item.get("is_live_inference"):
+            live_pending_count += 1
+            continue
+        ev = item.get("inference_eval")
+        if isinstance(ev, dict) and ev.get("score") is not None and ev.get("abs_error_pct") is not None:
+            evaluated.append(
+                {
+                    "snapshot_id": item.get("id"),
+                    "ts": item.get("ts"),
+                    "account_id": item.get("account_id"),
+                    "account_label": item.get("account_label"),
+                    "pool": item.get("pool"),
+                    "window_type": item.get("window_type"),
+                    **ev,
+                }
+            )
+
+    if not evaluated:
+        return {
+            "evaluated_count": 0,
+            "mae_pct": None,
+            "avg_score": None,
+            "good_rate_pct": None,
+            "live_pending_count": live_pending_count,
+            "last_eval": None,
+        }
+
+    abs_errs = [float(x["abs_error_pct"]) for x in evaluated]
+    scores = [int(x["score"]) for x in evaluated]
+    good_cnt = sum(1 for x in evaluated if str(x.get("grade")) in ("excellent", "good"))
+    return {
+        "evaluated_count": len(evaluated),
+        "mae_pct": round(sum(abs_errs) / len(abs_errs), 2),
+        "avg_score": int(round(sum(scores) / len(scores))),
+        "good_rate_pct": int(round((good_cnt / len(evaluated)) * 100.0)),
+        "live_pending_count": live_pending_count,
+        "last_eval": evaluated[0],
+    }
+
+
 def _has_snapshot_inference_cols(conn: sqlite3.Connection) -> bool:
     cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(quota_snapshots)").fetchall()}
     return "inferred_remaining_fraction" in cols and "auto_adjusted" in cols
@@ -228,6 +419,21 @@ def record_snapshot(
             )
             conn.commit()
 
+    inference_eval = (
+        score_inference_accuracy(
+            real_pct=real_pct,
+            inferred_pct=inferred_pct,
+            rate_before=rate_before,
+            rate_after=rate_after,
+            is_reset=is_reset,
+            usd_since=usd_since,
+            pool=pool,
+            window_type=window_type,
+        )
+        if is_manual_src
+        else None
+    )
+
     return {
         "id": new_id,
         "ts": snap_ts,
@@ -242,6 +448,7 @@ def record_snapshot(
         "rate_before_pct_per_usd": rate_before,
         "rate_after_pct_per_usd": rate_after,
         "auto_adjusted": auto_adjusted,
+        "inference_eval": inference_eval,
     }
 
 
@@ -1304,6 +1511,22 @@ def get_calibration_history(
 
         src_str = str(r["source"] or "manual")
         origin_kind, origin_label = classify_quota_origin(src_str, has_inferred_consumption=False)
+        eval_models = [str(m["model_id"]) for m in models_used if m.get("model_id")]
+        inference_eval = (
+            score_inference_accuracy(
+                real_pct=rem_pct,
+                inferred_pct=inferred_rem_pct,
+                rate_before=rate_before,
+                rate_after=rate_after,
+                is_reset=is_reset,
+                usd_since=interval_usd,
+                models_used=eval_models,
+                pool=pool,
+                window_type=win,
+            )
+            if origin_kind == "manual"
+            else None
+        )
         prev_by_key[key] = {"ts": ts, "remaining_pct": rem_pct}
         entries.append(
             {
@@ -1326,6 +1549,7 @@ def get_calibration_history(
                 "rate_before_pct_per_usd": rate_before,
                 "rate_after_pct_per_usd": rate_after,
                 "auto_adjusted": auto_adj,
+                "inference_eval": inference_eval,
                 "tasks_in_interval": tasks_in_interval,
                 "interval_usd": interval_usd,
                 "interval_tokens": interval_tokens,

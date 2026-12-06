@@ -509,6 +509,7 @@ def get_global_state(
 
         live_quota = quota.compute_live_quota_status(conn, acc_list)
         calibration_history = quota.get_calibration_history(conn, limit=30)
+        inference_accuracy_summary = quota.compute_inference_accuracy_summary(calibration_history)
         model_burn_rates = {
             "gemini": quota.estimate_model_burn_rates(conn, active_acc_id, "gemini", "5h"),
             "claude_gpt": quota.estimate_model_burn_rates(conn, active_acc_id, "claude_gpt", "5h"),
@@ -606,6 +607,7 @@ def get_global_state(
             "quota_snapshots": latest_snapshots,
             "live_quota": live_quota,
             "calibration_history": calibration_history,
+            "inference_accuracy_summary": inference_accuracy_summary,
             "model_burn_rates": model_burn_rates,
             "pending_quota_anomaly": pending_quota_anomaly,
             "live_advisory": live_advisory,

@@ -10,7 +10,7 @@ _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
-from core import accounts, bandit, db, intent, notifications, pricing, quota, settings, transcript
+from core import accounts, bandit, db, intent, notifications, pricing, quota, settings, taxonomy, transcript
 
 
 def _infer_pool(model_id: str) -> str:
@@ -1278,6 +1278,64 @@ def query_tasks_explorer(
                     (str(d["conversation_id"]), int(d["root_task_seq"])), []
                 ).append(d)
 
+        # Preload step-level rollup metrics (calls, USD, models, tools/archetype) per checklist_step_id
+        # so multi-step continuous turns show exact per-step consumption and archetype instead of 0.00%
+        all_cs_ids = sorted(
+            {int(cm["id"]) for c_list in cs_meta_by_group.values() for cm in c_list if cm.get("id")}
+        )
+        step_rollup_by_csid: dict[int, dict[str, object]] = {}
+        if all_cs_ids:
+            try:
+                ph_cs = ",".join("?" for _ in all_cs_ids)
+                sr_agg_rows = conn.execute(
+                    f"""
+                    SELECT
+                        sr.checklist_step_id,
+                        sr.model_id,
+                        sr.tool_name,
+                        sr.step_usd,
+                        sr.tool_error
+                    FROM steps_rollup sr
+                    WHERE sr.checklist_step_id IN ({ph_cs})
+                    """,
+                    all_cs_ids,
+                ).fetchall()
+                tmp_by_cs: dict[int, dict[str, object]] = {}
+                for srr in sr_agg_rows:
+                    csid_k = int(srr["checklist_step_id"])
+                    st_b = tmp_by_cs.setdefault(
+                        csid_k,
+                        {"calls": 0, "usd": 0.0, "model_usd": {}, "tools": {}, "errors": 0},
+                    )
+                    st_b["calls"] = int(st_b["calls"]) + 1
+                    u_s = float(srr["step_usd"] or 0.0)
+                    st_b["usd"] = float(st_b["usd"]) + u_s
+                    st_b["errors"] = int(st_b["errors"]) + int(srr["tool_error"] or 0)
+                    m_s = str(srr["model_id"] or "").strip()
+                    if m_s:
+                        mu = st_b["model_usd"]
+                        mu[m_s] = float(mu.get(m_s, 0.0)) + max(0.0001, u_s)  # type: ignore[index]
+                    tn_s = str(srr["tool_name"] or "").strip()
+                    if tn_s and tn_s not in ("update_steps", "update_focus"):
+                        tc_d = st_b["tools"]
+                        tc_d[tn_s] = int(tc_d.get(tn_s, 0)) + 1  # type: ignore[index]
+                for csid_k, st_b in tmp_by_cs.items():
+                    mu = st_b["model_usd"]  # type: ignore[assignment]
+                    sorted_models = [
+                        k for k, _ in sorted(mu.items(), key=lambda kv: kv[1], reverse=True)  # type: ignore[union-attr]
+                    ]
+                    arch_step = transcript.classify_archetype(
+                        st_b["tools"], int(st_b["errors"])  # type: ignore[arg-type]
+                    )
+                    step_rollup_by_csid[csid_k] = {
+                        "calls": int(st_b["calls"]),
+                        "usd": round(float(st_b["usd"]), 4),
+                        "models": sorted_models,
+                        "archetype": arch_step,
+                    }
+            except sqlite3.OperationalError:
+                step_rollup_by_csid = {}
+
         groups: list[dict[str, object]] = []
         for gk in group_order[: max(limit, 50)]:
             cid, rseq = gk
@@ -1312,30 +1370,75 @@ def query_tasks_explorer(
                 else:
                     unassigned.append(gt)
 
+            # Detect whether this group has step-level rollup breakdown across multiple checklist steps
+            group_cs_rows = cs_meta_by_group.get(gk, [])
+            group_has_step_rollups = sum(
+                1 for cm in group_cs_rows if int(step_rollup_by_csid.get(int(cm["id"]), {}).get("calls") or 0) > 0
+            ) >= 1 and len(group_cs_rows) >= 2 and len(g_tasks) < len(group_cs_rows)
+            group_sr_total_usd = sum(
+                float(step_rollup_by_csid.get(int(cm["id"]), {}).get("usd") or 0.0)
+                for cm in group_cs_rows
+            )
+
             # Build Level 2 nodes preserving step_order (include defined steps even if 0 direct tasks matched filters only when no archetype/error filter narrows them)
             step_nodes: list[dict[str, object]] = []
             seen_sids: set[int] = set()
-            for cmeta_row in cs_meta_by_group.get(gk, []):
+            for cmeta_row in group_cs_rows:
                 sid = int(cmeta_row["id"])
                 s_tasks = tasks_by_step.get(sid, [])
-                if not s_tasks and (archetype or errors_only or model_id or tier or task_query):
+                sr_info = step_rollup_by_csid.get(sid)
+                has_sr = bool(sr_info and int(sr_info.get("calls") or 0) > 0)
+                if not s_tasks and not has_sr and (archetype or errors_only or model_id or tier or task_query):
                     continue
                 seen_sids.add(sid)
                 c_rating = checklist_ratings.get(sid)
                 s_eff = c_rating if c_rating in (1, -1) else p_rating
                 s_src = "direct" if c_rating in (1, -1) else ("prompt" if p_rating in (1, -1) else "implicit")
+                step_cat = str(cmeta_row.get("step_category") or "").strip().lower()
+                if not step_cat:
+                    step_cat = taxonomy.classify_step_category(str(cmeta_row.get("title") or ""))
+                fallback_arch = str(taxonomy.category_meta(step_cat).get("default_archetype") or "code_edit")
+
+                if has_sr and (not s_tasks or group_has_step_rollups):
+                    s_usd = float(sr_info["usd"])  # type: ignore[index]
+                    # Distribute group's exact 5h/weekly quota proportionally by real step_usd
+                    if group_sr_total_usd > 0.0001 and g_q5 > 0.0:
+                        share = s_usd / group_sr_total_usd
+                        s_q5 = round(g_q5 * share, 3)
+                        s_qw = round(g_qw * share, 3)
+                    else:
+                        dom_m = (sr_info["models"][0] if sr_info["models"] else (g_models[0] if g_models else ""))  # type: ignore[index]
+                        qd = quota.estimate_task_quota_deltas(conn, str(lead.get("account_id") or active_acc_id), _infer_pool(dom_m), s_usd, model_id=dom_m)
+                        s_q5 = float(qd["pct_5h"])
+                        s_qw = float(qd["pct_weekly"])
+                    s_models = list(sr_info["models"])  # type: ignore[index]
+                    sr_arch = str(sr_info["archetype"] or "chat")  # type: ignore[index]
+                    s_archs = [sr_arch if sr_arch != "chat" else fallback_arch]
+                    s_calls = int(sr_info["calls"])  # type: ignore[index]
+                    s_task_cnt = len(s_tasks) if s_tasks else 0
+                else:
+                    s_usd = round(sum(float(x.get("total_usd") or 0.0) for x in s_tasks), 4)
+                    s_q5 = round(sum(float(x.get("quota_pct_5h") or 0.0) for x in s_tasks), 3)
+                    s_qw = round(sum(float(x.get("quota_pct_weekly") or 0.0) for x in s_tasks), 3)
+                    s_models = list(dict.fromkeys(str(x.get("model_id") or "") for x in s_tasks if x.get("model_id")))
+                    s_archs = list(dict.fromkeys(str(x.get("task_archetype") or "") for x in s_tasks if x.get("task_archetype"))) or [fallback_arch]
+                    s_calls = int(sr_info["calls"]) if has_sr else sum(int(x.get("inference_calls") or 1) for x in s_tasks)  # type: ignore[index]
+                    s_task_cnt = len(s_tasks)
+
                 step_nodes.append(
                     {
                         "checklist_step_id": sid,
                         "step_order": int(cmeta_row.get("step_order") or 0),
                         "title": str(cmeta_row.get("title") or ""),
+                        "step_category": step_cat,
                         "status": str(cmeta_row.get("status") or "pending"),
-                        "task_count": len(s_tasks),
-                        "total_usd": round(sum(float(x.get("total_usd") or 0.0) for x in s_tasks), 4),
-                        "quota_pct_5h": round(sum(float(x.get("quota_pct_5h") or 0.0) for x in s_tasks), 3),
-                        "quota_pct_weekly": round(sum(float(x.get("quota_pct_weekly") or 0.0) for x in s_tasks), 3),
-                        "models": list(dict.fromkeys(str(x.get("model_id") or "") for x in s_tasks if x.get("model_id"))),
-                        "archetypes": list(dict.fromkeys(str(x.get("task_archetype") or "") for x in s_tasks if x.get("task_archetype"))),
+                        "task_count": s_task_cnt,
+                        "step_calls": s_calls,
+                        "total_usd": s_usd,
+                        "quota_pct_5h": s_q5,
+                        "quota_pct_weekly": s_qw,
+                        "models": s_models,
+                        "archetypes": s_archs,
                         "checklist_rating": c_rating,
                         "effective_rating": s_eff,
                         "rating_source": s_src,

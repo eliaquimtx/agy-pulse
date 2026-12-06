@@ -620,6 +620,28 @@ def ingest_delta(
             if prev_context > 0:
                 last_ctx_by_model[prev_model] = prev_context
 
+        # Resolve root_task_seq early so each PLANNER_RESPONSE in steps_rollup gets the exact active checklist_step_id
+        seg_has_user_input = any(
+            str(e.get("type") or "") == "USER_INPUT" and sanitize_prompt_preview(str(e.get("content") or ""))
+            for e in seg_events
+        )
+        early_root_row = conn.execute(
+            "SELECT root_task_seq, prompt_preview FROM tasks WHERE conversation_id = ? AND task_seq = ?",
+            (conversation_id, task_seq),
+        ).fetchone()
+        if early_root_row is not None and int(early_root_row["root_task_seq"] or 0) > 0:
+            early_root_seq = int(early_root_row["root_task_seq"])
+        else:
+            early_has_prompt = seg_has_user_input or bool(
+                early_root_row is not None and str(early_root_row["prompt_preview"] or "").strip()
+            )
+            early_root_seq = _resolve_root_task_seq(
+                conn, conversation_id, task_seq, has_own_prompt=early_has_prompt
+            )
+        live_checklist_step_id, _ = _lookup_active_checklist_step(
+            conn, conversation_id, early_root_seq
+        )
+
         for ev in seg_events:
             ev_ts = str(ev.get("created_at") or now)
             timestamps.append(ev_ts)
@@ -699,6 +721,7 @@ def ingest_delta(
 
                 raw_tcs = ev.get("tool_calls")
                 first_tool: str | None = None
+                first_non_meta_tool: str | None = None
                 step_tool_names: list[str] = []
                 if isinstance(raw_tcs, list):
                     for tc in raw_tcs:
@@ -707,6 +730,8 @@ def ingest_delta(
                             step_tool_names.append(tname)
                             if first_tool is None:
                                 first_tool = tname
+                            if first_non_meta_tool is None and tname not in ("update_steps", "update_focus"):
+                                first_non_meta_tool = tname
                             tool_calls_count += 1
                             tool_counts[tname] = tool_counts.get(tname, 0) + 1
                             tc_json = json.dumps(tc)
@@ -724,15 +749,21 @@ def ingest_delta(
                                 parsed_steps = _parse_update_steps_args(tc)
                                 if parsed_steps:
                                     seg_checklist_updates.append((parsed_steps, ev_ts))
+                                    act_id_now, _ = _upsert_checklist_steps(
+                                        conn, conversation_id, early_root_seq, parsed_steps, ev_ts
+                                    )
+                                    if act_id_now is not None:
+                                        live_checklist_step_id = act_id_now
 
+                stored_tool = first_non_meta_tool or first_tool
                 conn.execute(
                     """
                     INSERT INTO steps_rollup(
                         conversation_id, task_seq, step_index, ts, model_id,
                         input_tokens, cache_read_tokens, output_tokens, context_tokens,
                         cache_miss, tool_name, tool_error, latency_ms,
-                        step_usd, pool, account_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0.0, ?, ?, ?)
+                        step_usd, pool, account_id, checklist_step_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0.0, ?, ?, ?, ?)
                     """,
                     (
                         conversation_id,
@@ -745,10 +776,11 @@ def ingest_delta(
                         out,
                         ctx,
                         cache_miss,
-                        first_tool,
+                        stored_tool,
                         round(step_usd, 6),
                         step_spec.pool,
                         account_id,
+                        live_checklist_step_id,
                     ),
                 )
                 seg_step_records.append(
@@ -1702,6 +1734,102 @@ def backfill_taxonomy_categories(
         "steps_categorized": steps_categorized,
         "tasks_categorized": tasks_categorized,
     }
+
+
+def backfill_step_checklist_attribution(
+    conn: sqlite3.Connection,
+    *,
+    force: bool = False,
+) -> dict[str, int]:
+    """Backfill steps_rollup.checklist_step_id for historical multi-step turns using
+    checklist_steps.last_updated_at / step_order boundaries (and task.checklist_step_id fallback).
+    """
+    groups = conn.execute(
+        "SELECT DISTINCT conversation_id, root_task_seq FROM checklist_steps ORDER BY conversation_id, root_task_seq"
+    ).fetchall()
+    steps_updated = 0
+    groups_processed = 0
+
+    for g in groups:
+        cid = str(g["conversation_id"])
+        rseq = int(g["root_task_seq"])
+        cs_rows = conn.execute(
+            """
+            SELECT id, step_order, first_seen_at, last_updated_at, status
+            FROM checklist_steps
+            WHERE conversation_id = ? AND root_task_seq = ?
+            ORDER BY step_order ASC, id ASC
+            """,
+            (cid, rseq),
+        ).fetchall()
+        if not cs_rows:
+            continue
+
+        null_filter = "" if force else "AND sr.checklist_step_id IS NULL"
+        sr_rows = conn.execute(
+            f"""
+            SELECT sr.id, sr.ts, sr.step_index, sr.tool_name, t.checklist_step_id AS task_csid
+            FROM steps_rollup sr
+            JOIN tasks t
+              ON t.conversation_id = sr.conversation_id AND t.task_seq = sr.task_seq
+            WHERE sr.conversation_id = ?
+              AND (CASE WHEN COALESCE(t.root_task_seq, 0) > 0 THEN t.root_task_seq ELSE t.task_seq END) = ?
+              {null_filter}
+            ORDER BY sr.step_index ASC, sr.id ASC
+            """,
+            (cid, rseq),
+        ).fetchall()
+        if not sr_rows:
+            continue
+
+        groups_processed += 1
+        ordered_ids = [int(r["id"]) for r in cs_rows]
+        upd_indices = [
+            idx for idx, sr in enumerate(sr_rows)
+            if str(sr["tool_name"] or "").strip().lower() == "update_steps"
+        ]
+        distinct_ts = {str(r["last_updated_at"] or "") for r in cs_rows if r["last_updated_at"]}
+        updates: list[tuple[int, int]] = []
+
+        if len(upd_indices) >= 2 and len(ordered_ids) >= 2:
+            # Exact step transitions from update_steps markers inside the turn
+            cur_step_pos = 0
+            seen_first_upd = False
+            for idx, sr in enumerate(sr_rows):
+                if str(sr["tool_name"] or "").strip().lower() == "update_steps":
+                    if seen_first_upd:
+                        cur_step_pos = min(len(ordered_ids) - 1, cur_step_pos + 1)
+                    else:
+                        seen_first_upd = True
+                updates.append((ordered_ids[cur_step_pos], int(sr["id"])))
+        elif len(distinct_ts) >= 2:
+            ordered_cs = [
+                (int(r["id"]), str(r["last_updated_at"] or ""))
+                for r in cs_rows
+            ]
+            for sr in sr_rows:
+                sr_ts = str(sr["ts"] or "")
+                chosen_id = ordered_cs[-1][0]
+                for csid, bound_ts in ordered_cs:
+                    if bound_ts and sr_ts <= bound_ts:
+                        chosen_id = csid
+                        break
+                updates.append((chosen_id, int(sr["id"])))
+        else:
+            fallback_id = ordered_ids[0]
+            for sr in sr_rows:
+                chosen_id = int(sr["task_csid"]) if sr["task_csid"] is not None else fallback_id
+                updates.append((chosen_id, int(sr["id"])))
+
+        if updates:
+            conn.executemany(
+                "UPDATE steps_rollup SET checklist_step_id = ? WHERE id = ?",
+                updates,
+            )
+            steps_updated += len(updates)
+
+    conn.commit()
+    return {"groups_processed": groups_processed, "steps_updated": steps_updated}
 
 
 def get_latest_primary_conversation_id(conn: sqlite3.Connection) -> str | None:

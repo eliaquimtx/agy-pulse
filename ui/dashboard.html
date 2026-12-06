@@ -1871,7 +1871,16 @@
               sh.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;padding:4px 6px;border-radius:7px;background:rgba(255,255,255,0.03);';
               sh.addEventListener('click', () => { if (sOpen) expOpenSteps.delete(sk); else expOpenSteps.add(sk); renderExpHier(groups); });
               const sl = document.createElement('div');
-              sl.innerHTML = `<span>${(st.tasks || []).length ? (sOpen ? '▾' : '▸') : '·'}</span> <span style="font-size:12px;font-weight:500;">${esc(st.title)}</span> <span class="meta-label">(${st.task_count} exec. · ${Number(st.quota_pct_5h || 0).toFixed(2)}% · $${Number(st.total_usd || 0).toFixed(2)})</span>`;
+              sl.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;';
+              const sCalls = Number(st.step_calls || 0);
+              const sExecLbl = st.task_count > 0
+                ? `${st.task_count} exec.${sCalls > 1 ? ` · ${sCalls} steps` : ''}`
+                : (sCalls > 0 ? `${sCalls} steps` : '0 exec.');
+              const sArch = Array.isArray(st.archetypes) && st.archetypes.length ? String(st.archetypes[0]) : '';
+              const sMod = Array.isArray(st.models) && st.models.length ? String(st.models[0]) : '';
+              const archBadge = sArch ? `<span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;text-transform:uppercase;">${esc(sArch)}</span>` : '';
+              const modBadge = sMod ? `<span class="meta-label" style="font-size:10px;">${esc(sMod)}</span>` : '';
+              sl.innerHTML = `<span>${(st.tasks || []).length ? (sOpen ? '▾' : '▸') : '·'}</span> <span style="font-size:12px;font-weight:500;">${esc(st.title)}</span> <span class="meta-label tabular-nums">(${sExecLbl} · ${Number(st.quota_pct_5h || 0).toFixed(2)}% · $${Number(st.total_usd || 0).toFixed(2)})</span> ${archBadge} ${modBadge}`;
               sh.appendChild(sl);
               sh.appendChild(expFbControls(st.checklist_rating ?? null, st.effective_rating ?? null, st.rating_source || 'implicit', async (rating) => {
                 await callTool('app_task_feedback', { scope_level: 'checklist', checklist_step_id: st.checklist_step_id, rating });

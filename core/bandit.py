@@ -719,6 +719,46 @@ def _update_hierarchy_state(
             (item, ts, success, rating_src, raw_cost, q_pct)
         )
 
+    # Supplement Level 2 step_units from steps_rollup.checklist_step_id so multi-step continuous turns
+    # (where 1 task covers N checklist steps) also feed real per-step cost/model/votes into HierTS L2
+    try:
+        sr_step_rows = conn.execute(
+            """
+            SELECT
+                sr.conversation_id,
+                cs.root_task_seq,
+                sr.checklist_step_id,
+                LOWER(TRIM(sr.model_id)) AS model_id,
+                COUNT(*) AS calls,
+                COALESCE(SUM(sr.step_usd), 0.0) AS usd,
+                COALESCE(SUM(sr.tool_error), 0) AS errs,
+                MAX(sr.ts) AS last_ts
+            FROM steps_rollup sr
+            JOIN checklist_steps cs ON cs.id = sr.checklist_step_id
+            LEFT JOIN sessions s ON s.conversation_id = sr.conversation_id
+            WHERE COALESCE(s.is_subagent, 0) = 0
+              AND sr.checklist_step_id IS NOT NULL
+              AND TRIM(sr.model_id) != ''
+            GROUP BY sr.conversation_id, cs.root_task_seq, sr.checklist_step_id, LOWER(TRIM(sr.model_id))
+            """
+        ).fetchall()
+        for srr in sr_step_rows:
+            ukey = (str(srr["conversation_id"]), int(srr["root_task_seq"]), int(srr["checklist_step_id"]))
+            if ukey in step_units:
+                continue
+            mid_s = str(srr["model_id"] or "")
+            u_usd = float(srr["usd"] or 0.0)
+            spec_s = pricing.resolve_model(mid_s, matrix)
+            q_s = float(quota.estimate_task_quota_deltas(conn, active_acc_id, spec_s.pool, u_usd, model_id=mid_s).get("pct_5h") or 0.0)
+            errs_s = int(srr["errs"] or 0)
+            succ_s = max(0.25, 1.0 - min(0.45, 0.15 * errs_s))
+            ts_s = _parse_iso_utc(str(srr["last_ts"] or ""))
+            step_units.setdefault(ukey, []).append(
+                ({"model_id": mid_s, "orchestrator_profile": ""}, ts_s, succ_s, "implicit", u_usd, q_s)
+            )
+    except sqlite3.OperationalError:
+        pass
+
     # Level 2: checklist step categories (aggregated per checklist step unit)
     for (conv_id, rseq, cs_id), entries in sorted(
         step_units.items(),

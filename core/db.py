@@ -104,7 +104,8 @@ CREATE TABLE IF NOT EXISTS steps_rollup (
     latency_ms REAL NOT NULL DEFAULT 0.0,
     step_usd REAL NOT NULL DEFAULT 0.0,
     pool TEXT NOT NULL DEFAULT '',
-    account_id TEXT NOT NULL DEFAULT ''
+    account_id TEXT NOT NULL DEFAULT '',
+    checklist_step_id INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS account_events (
@@ -407,8 +408,11 @@ def init_db(db_path: Path | None = None) -> int:
             conn.execute("ALTER TABLE steps_rollup ADD COLUMN pool TEXT NOT NULL DEFAULT ''")
         if "account_id" not in step_cols:
             conn.execute("ALTER TABLE steps_rollup ADD COLUMN account_id TEXT NOT NULL DEFAULT ''")
+        if "checklist_step_id" not in step_cols:
+            conn.execute("ALTER TABLE steps_rollup ADD COLUMN checklist_step_id INTEGER")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_steps_conv_task ON steps_rollup(conversation_id, task_seq)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_steps_ts_pool ON steps_rollup(ts, pool)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_steps_checklist ON steps_rollup(conversation_id, checklist_step_id)")
 
         acc_count = conn.execute("SELECT COUNT(*) AS c FROM accounts").fetchone()["c"]
         if acc_count == 0:

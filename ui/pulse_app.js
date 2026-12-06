@@ -2013,11 +2013,20 @@
             const sLeft = document.createElement('div');
             sLeft.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;flex:1;flex-wrap:wrap;';
             const sTasks = Array.isArray(st.tasks) ? st.tasks : [];
+            const sCalls = Number(st.step_calls || 0);
+            const sExecLbl = st.task_count > 0
+              ? `${st.task_count} exec.${sCalls > 1 ? ` · ${sCalls} steps` : ''}`
+              : (sCalls > 0 ? `${sCalls} steps` : '0 exec.');
+            const sArch = Array.isArray(st.archetypes) && st.archetypes.length ? String(st.archetypes[0]) : '';
+            const sMod = Array.isArray(st.models) && st.models.length ? String(st.models[0]) : '';
+            const archBadge = sArch ? `<span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;text-transform:uppercase;">${esc(sArch)}</span>` : '';
+            const modBadge = sMod ? `<span class="meta-label" style="font-size:10px;">${esc(sMod)}</span>` : '';
             sLeft.innerHTML =
               `<span style="font-size:11px;opacity:.7;">${sTasks.length ? (sOpen ? '▾' : '▸') : '·'}</span>` +
               `${stepStatusGlyph(st.status)}` +
               `<span style="font-size:12px;font-weight:500;">${esc(st.title)}</span>` +
-              `<span class="meta-label tabular-nums" style="font-size:10.5px;">(${st.task_count} exec. · ${Number(st.quota_pct_5h || 0).toFixed(2)}% · $${Number(st.total_usd || 0).toFixed(2)})</span>`;
+              `<span class="meta-label tabular-nums" style="font-size:10.5px;">(${sExecLbl} · ${Number(st.quota_pct_5h || 0).toFixed(2)}% · $${Number(st.total_usd || 0).toFixed(2)})</span>` +
+              `${archBadge}${modBadge}`;
 
             const sFb = renderFeedbackControls(
               st.checklist_rating != null ? Number(st.checklist_rating) : null,

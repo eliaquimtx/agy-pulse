@@ -761,3 +761,83 @@ def test_llm_refiner_connection_and_batch_labels(tmp_path: Path) -> None:
     finally:
         conn.close()
 
+
+def test_stop_hook_reconciles_prediction_run_with_real_steps_duration_and_model_quota(
+    tmp_path: Path,
+) -> None:
+    import os
+    from hooks import collect
+
+    db_path = tmp_path / "t.db"
+    sp_path = tmp_path / "s.json"
+    db.init_db(db_path)
+    tr = tmp_path / "transcript.jsonl"
+    events = [
+        {
+            "step_index": 0,
+            "type": "USER_INPUT",
+            "content": "Fix bug in core/quota.py",
+            "created_at": "2026-12-06T10:00:00Z",
+        },
+        {
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "model": "gemini-4-neon-low",
+            "input_tokens": 5000,
+            "cache_read_tokens": 10000,
+            "output_tokens": 500,
+            "created_at": "2026-12-06T10:00:10Z",
+        },
+    ]
+    tr.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+
+    with mock.patch.dict(
+        os.environ,
+        {"AGY_PULSE_DB": str(db_path), "AGY_PULSE_SETTINGS": str(sp_path)},
+        clear=False,
+    ):
+        collect._handle_event(
+            {
+                "hookEventName": "PreInvocation",
+                "conversationId": "conv-pred-rec",
+                "lastUserInput": "Fix bug in core/quota.py",
+                "modelName": "gemini-4-neon-low",
+                "cwd": str(tmp_path),
+            }
+        )
+        collect._handle_event(
+            {
+                "hookEventName": "PostInvocation",
+                "conversationId": "conv-pred-rec",
+                "transcriptPath": str(tr),
+                "modelName": "gemini-4-neon-low",
+                "cwd": str(tmp_path),
+            }
+        )
+        # Stop with 0 new events after PostInvocation
+        collect._handle_event(
+            {
+                "hookEventName": "Stop",
+                "conversationId": "conv-pred-rec",
+                "transcriptPath": str(tr),
+                "modelName": "gemini-4-neon-low",
+                "cwd": str(tmp_path),
+            }
+        )
+
+    conn = db.connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT actual_steps, actual_usd, actual_quota_5h_pct, actual_duration_sec, resolved_at "
+            "FROM prediction_runs WHERE conversation_id = 'conv-pred-rec' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        assert row is not None
+        assert row["resolved_at"] is not None
+        assert int(row["actual_steps"] or 0) > 0
+        assert float(row["actual_usd"] or 0.0) > 0.0
+        assert float(row["actual_quota_5h_pct"] or 0.0) > 0.0
+        assert float(row["actual_duration_sec"] if row["actual_duration_sec"] is not None else -1.0) >= 0.0
+    finally:
+        conn.close()
+
+

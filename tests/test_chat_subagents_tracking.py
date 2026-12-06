@@ -184,6 +184,111 @@ class ChatAndSubagentTrackingTests(unittest.TestCase):
             self.assertTrue(cont_row["prompt_inherited"])
             self.assertEqual(cont_row["parent_task_seq"], 1)
 
+    def test_subagent_stop_refreshes_parent_subagent_usd_and_quota_pool(self) -> None:
+        from core import pricing, quota, transcript
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                matrix = pricing.load_matrix()
+                parent_id = "aaaaaaaa-1111-4222-8333-444444444444"
+                child_id = "bbbbbbbb-1111-4222-8333-444444444444"
+                parent_tr = Path(tmp) / "parent.jsonl"
+                child_tr = Path(tmp) / "child.jsonl"
+
+                # Parent starts on gemini and spawns subagent (before child has written its transcript)
+                parent_events = [
+                    {
+                        "step_index": 0,
+                        "type": "USER_INPUT",
+                        "content": "Delegate task",
+                        "created_at": "2026-12-06T12:00:00Z",
+                    },
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-neon-low",
+                        "input_tokens": 1000,
+                        "output_tokens": 200,
+                        "tool_calls": [
+                            {
+                                "name": "invoke_subagent",
+                                "arguments": {"conversationId": child_id},
+                            }
+                        ],
+                        "created_at": "2026-12-06T12:00:05Z",
+                    },
+                ]
+                parent_tr.write_text(
+                    "\n".join(json.dumps(e) for e in parent_events) + "\n", encoding="utf-8"
+                )
+                transcript.ingest_delta(
+                    conn=conn,
+                    conversation_id=parent_id,
+                    transcript_path=parent_tr,
+                    matrix=matrix,
+                    baseline_model_id="gemini-4-neon-high",
+                    account_id="acc-1",
+                    project_name="test-proj",
+                    finalize_task=False,
+                )
+
+                # Child runs on claude_gpt and finishes after parent started
+                child_events = [
+                    {
+                        "step_index": 0,
+                        "type": "SYSTEM_MESSAGE",
+                        "content": f"sender={parent_id}",
+                        "created_at": "2026-12-06T12:00:06Z",
+                    },
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "claude-sonnet-4.6",
+                        "input_tokens": 10000,
+                        "output_tokens": 2000,
+                        "created_at": "2026-12-06T12:00:10Z",
+                    },
+                ]
+                child_tr.write_text(
+                    "\n".join(json.dumps(e) for e in child_events) + "\n", encoding="utf-8"
+                )
+                child_summary = transcript.ingest_delta(
+                    conn=conn,
+                    conversation_id=child_id,
+                    transcript_path=child_tr,
+                    matrix=matrix,
+                    baseline_model_id="gemini-4-neon-high",
+                    account_id="acc-1",
+                    project_name="test-proj",
+                    finalize_task=True,
+                )
+                child_usd = float(child_summary["usd_equivalent"])
+                self.assertGreater(child_usd, 0.0)
+
+                parent_row = conn.execute(
+                    "SELECT subagent_usd_equivalent, extra_json FROM tasks "
+                    "WHERE conversation_id = ? AND task_seq = 1",
+                    (parent_id,),
+                ).fetchone()
+                self.assertAlmostEqual(float(parent_row["subagent_usd_equivalent"]), child_usd, places=5)
+
+                # Quota interval spend must attribute child spend to claude_gpt, not gemini
+                gem_by_model, _ = quota._query_interval_spend_by_model(
+                    conn, "acc-1", "gemini", "2026-12-06T11:59:00Z"
+                )
+                cg_by_model, _ = quota._query_interval_spend_by_model(
+                    conn, "acc-1", "claude_gpt", "2026-12-06T11:59:00Z"
+                )
+                gem_total_usd = sum(float(v.get("usd") or 0.0) for v in gem_by_model.values())
+                cg_total_usd = sum(float(v.get("usd") or 0.0) for v in cg_by_model.values())
+                self.assertAlmostEqual(cg_total_usd, child_usd, places=5)
+                self.assertLess(gem_total_usd, child_usd)
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

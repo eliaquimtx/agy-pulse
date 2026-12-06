@@ -161,13 +161,17 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
                             (conv_id,),
                         ).fetchone()
                         t_seq = int(seq_row["last_seq"] or 0) if seq_row and seq_row["last_seq"] is not None else 0
-                    actual_usd = float(summary.get("usd_equivalent") or 0.0)
+                    actual_usd = float(summary.get("usd_equivalent") or 0.0) + float(
+                        summary.get("subagent_usd_equivalent") or 0.0
+                    )
                     raw_q_delta = summary.get("quota_pct_delta")
                     if raw_q_delta is not None:
                         actual_q5h = float(raw_q_delta)
                     else:
                         spec = pricing.resolve_model(str(summary.get("model_id") or ""), matrix)
-                        q_est = quota.estimate_task_quota_deltas(conn, account_id, spec.pool, actual_usd)
+                        q_est = quota.estimate_task_quota_deltas(
+                            conn, account_id, spec.pool, actual_usd, model_id=spec.model_id
+                        )
                         actual_q5h = float(q_est.get("pct_5h") or 0.0)
                     predictor.reconcile_prediction_run(
                         conn=conn,

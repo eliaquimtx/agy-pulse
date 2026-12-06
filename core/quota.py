@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -549,27 +550,28 @@ def _query_interval_spend_by_model(
                 if mid in by_model:
                     by_model[mid]["steps"] = int(by_model[mid]["steps"]) + sc
 
-            # Also include subagent_usd_equivalent for tasks that had priced steps in this interval
+            # Also include subagent_usd_equivalent for tasks that had priced steps in this interval.
+            # O QUE FAZ: Atribui gasto de subagente ao pool real do filho via extra_json.subagent_usd_by_pool (fallback ao pool do pai em registros legados).
             sub_params: list[object] = [account_id, since_ts]
             sub_upper = ""
             if until_ts:
                 sub_upper = "AND COALESCE(t.ended_at, t.started_at) <= ?"
                 sub_params.append(until_ts)
             task_pool_expr = _pool_sql_expr("t", has_pool_col=False)
-            sub_params.append(pool)
             sub_rows = conn.execute(
                 f"""
                 SELECT
                     LOWER(TRIM(t.model_id)) AS mid,
-                    COALESCE(SUM(COALESCE(t.subagent_usd_equivalent, 0.0)), 0.0) AS sub_usd,
-                    MAX(COALESCE(t.ended_at, t.started_at)) AS last_ts
+                    COALESCE(t.subagent_usd_equivalent, 0.0) AS sub_usd,
+                    t.extra_json AS extra_json,
+                    ({task_pool_expr}) AS task_pool,
+                    COALESCE(t.ended_at, t.started_at) AS last_ts
                 FROM tasks t
                 LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
                 WHERE COALESCE(s.is_subagent, 0) = 0
                   AND t.account_id = ?
                   AND COALESCE(t.ended_at, t.started_at) > ?
                   {sub_upper}
-                  AND ({task_pool_expr}) = ?
                   AND COALESCE(t.subagent_usd_equivalent, 0.0) > 0.0
                   AND EXISTS (
                       SELECT 1 FROM steps_rollup sr
@@ -577,12 +579,25 @@ def _query_interval_spend_by_model(
                         AND sr.task_seq = t.task_seq
                         AND sr.step_usd > 0.0
                   )
-                GROUP BY LOWER(TRIM(t.model_id))
                 """,
                 sub_params,
             ).fetchall()
             for r in sub_rows:
-                u = float(r["sub_usd"] or 0.0)
+                u = 0.0
+                used_pool_map = False
+                raw_ex = r["extra_json"]
+                if raw_ex:
+                    try:
+                        parsed_ex = json.loads(str(raw_ex))
+                        if isinstance(parsed_ex, dict):
+                            by_pool = parsed_ex.get("subagent_usd_by_pool")
+                            if isinstance(by_pool, dict) and by_pool:
+                                used_pool_map = True
+                                u = float(by_pool.get(pool) or 0.0)
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        pass
+                if not used_pool_map and str(r["task_pool"] or "") == pool:
+                    u = float(r["sub_usd"] or 0.0)
                 if u > 0.0:
                     _accum(str(r["mid"] or ""), u, 0, str(r["last_ts"] or "") or None)
         except sqlite3.OperationalError:

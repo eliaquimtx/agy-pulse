@@ -276,6 +276,253 @@ class TestTranscriptIngest(unittest.TestCase):
             self.assertEqual(acc, "acc-2")
             conn.close()
 
+    def test_stop_with_empty_delta_preserves_accumulated_metrics_and_returns_real_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                tr = Path(tmp) / "transcript.jsonl"
+                events = [
+                    {
+                        "step_index": 0,
+                        "type": "USER_INPUT",
+                        "content": "Fix parser bug",
+                        "created_at": "2026-12-06T10:00:00Z",
+                    },
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-neon-low",
+                        "input_tokens": 2000,
+                        "cache_read_tokens": 10000,
+                        "output_tokens": 300,
+                        "tool_calls": [{"name": "read_file", "arguments": {"path": "a.py"}}],
+                        "created_at": "2026-12-06T10:00:05Z",
+                    },
+                    {
+                        "step_index": 2,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-neon-low",
+                        "input_tokens": 3000,
+                        "cache_read_tokens": 15000,
+                        "output_tokens": 400,
+                        "tool_calls": [{"name": "edit_file", "arguments": {"path": "a.py"}}],
+                        "created_at": "2026-12-06T10:00:15Z",
+                    },
+                ]
+                tr.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+                matrix = pricing.load_matrix()
+
+                transcript.ingest_delta(
+                    conn=conn,
+                    conversation_id="conv-empty-stop",
+                    transcript_path=tr,
+                    matrix=matrix,
+                    baseline_model_id="gemini-4-neon-high",
+                    account_id="acc-1",
+                    project_name="test-proj",
+                    finalize_task=False,
+                )
+                row_before = conn.execute(
+                    "SELECT inference_to_tool_ratio, context_growth_per_turn, usd_equivalent, ended_at "
+                    "FROM tasks WHERE conversation_id = 'conv-empty-stop' AND task_seq = 1"
+                ).fetchone()
+                self.assertIsNone(row_before["ended_at"])
+                self.assertGreater(float(row_before["inference_to_tool_ratio"]), 0.0)
+                prev_growth = float(row_before["context_growth_per_turn"])
+
+                # Stop with 0 new events
+                summary = transcript.ingest_delta(
+                    conn=conn,
+                    conversation_id="conv-empty-stop",
+                    transcript_path=tr,
+                    matrix=matrix,
+                    baseline_model_id="gemini-4-neon-high",
+                    account_id="acc-1",
+                    project_name="test-proj",
+                    finalize_task=True,
+                )
+                row_after = conn.execute(
+                    "SELECT inference_to_tool_ratio, context_growth_per_turn, ended_at "
+                    "FROM tasks WHERE conversation_id = 'conv-empty-stop' AND task_seq = 1"
+                ).fetchone()
+                self.assertIsNotNone(row_after["ended_at"])
+                self.assertGreater(float(row_after["inference_to_tool_ratio"]), 0.0)
+                self.assertAlmostEqual(float(row_after["context_growth_per_turn"]), prev_growth, places=2)
+                self.assertGreater(float(summary.get("usd_equivalent") or 0.0), 0.0)
+                self.assertGreater(int(summary.get("inference_calls") or 0), 0)
+                self.assertGreaterEqual(float(summary.get("duration_sec") or -1.0), 0.0)
+                self.assertGreater(float(summary.get("quota_pct_delta") or 0.0), 0.0)
+            finally:
+                conn.close()
+
+    def test_multi_delta_accumulates_ratios_tools_and_orchestration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                tr = Path(tmp) / "transcript.jsonl"
+                delta1 = [
+                    {
+                        "step_index": 0,
+                        "type": "USER_INPUT",
+                        "content": "Refactor module cleanly",
+                        "created_at": "2026-12-06T10:00:00Z",
+                    },
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-neon-high",
+                        "input_tokens": 4000,
+                        "cache_read_tokens": 0,
+                        "output_tokens": 500,
+                        "tool_calls": [
+                            {"name": "edit_file", "arguments": {"path": "a.py", "text": "x" * 200}},
+                        ],
+                        "created_at": "2026-12-06T10:00:05Z",
+                    },
+                    {
+                        "step_index": 2,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-neon-high",
+                        "input_tokens": 4200,
+                        "cache_read_tokens": 2000,
+                        "output_tokens": 400,
+                        "tool_calls": [
+                            {"name": "edit_file", "arguments": {"path": "b.py", "text": "y" * 200}},
+                        ],
+                        "created_at": "2026-12-06T10:00:08Z",
+                    },
+                ]
+                tr.write_text("\n".join(json.dumps(e) for e in delta1) + "\n", encoding="utf-8")
+                matrix = pricing.load_matrix()
+                transcript.ingest_delta(
+                    conn=conn,
+                    conversation_id="conv-multi-delta",
+                    transcript_path=tr,
+                    matrix=matrix,
+                    baseline_model_id="gemini-4-neon-high",
+                    account_id="acc-1",
+                    project_name="test-proj",
+                    finalize_task=False,
+                )
+
+                delta2 = [
+                    {
+                        "step_index": 3,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-hydrogen-low",
+                        "input_tokens": 5000,
+                        "cache_read_tokens": 4000,
+                        "output_tokens": 400,
+                        "tool_calls": [
+                            {"name": "edit_file", "arguments": {"path": "c.py", "text": "z" * 100}},
+                            {"name": "edit_file", "arguments": {"path": "d.py", "text": "w" * 100}},
+                        ],
+                        "created_at": "2026-12-06T10:00:15Z",
+                    },
+                    {
+                        "step_index": 4,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-hydrogen-low",
+                        "input_tokens": 2000,
+                        "cache_read_tokens": 8000,
+                        "output_tokens": 300,
+                        "tool_calls": [
+                            {"name": "read_file", "arguments": {"path": "d.py"}},
+                        ],
+                        "created_at": "2026-12-06T10:00:25Z",
+                    },
+                ]
+                with tr.open("a", encoding="utf-8") as fh:
+                    for e in delta2:
+                        fh.write(json.dumps(e) + "\n")
+
+                transcript.ingest_delta(
+                    conn=conn,
+                    conversation_id="conv-multi-delta",
+                    transcript_path=tr,
+                    matrix=matrix,
+                    baseline_model_id="gemini-4-neon-high",
+                    account_id="acc-1",
+                    project_name="test-proj",
+                    finalize_task=True,
+                )
+                row = conn.execute(
+                    "SELECT execution_mode, task_archetype, inference_calls, tool_calls, "
+                    "inference_to_tool_ratio, top_heavy_tools_json, task_category "
+                    "FROM tasks WHERE conversation_id = 'conv-multi-delta' AND task_seq = 1"
+                ).fetchone()
+                self.assertEqual(row["execution_mode"], "orchestrator")
+                self.assertEqual(row["task_archetype"], "refactor")
+                self.assertEqual(int(row["inference_calls"]), 4)
+                self.assertEqual(int(row["tool_calls"]), 5)
+                self.assertAlmostEqual(float(row["inference_to_tool_ratio"]), 4 / 5, places=3)
+                heavy = json.loads(str(row["top_heavy_tools_json"]))
+                heavy_map = {h["tool"]: int(h["bytes"]) for h in heavy}
+                self.assertIn("edit_file", heavy_map)
+                self.assertGreater(heavy_map["edit_file"], 400)
+                self.assertTrue(bool(str(row["task_category"] or "").strip()))
+            finally:
+                conn.close()
+
+    def test_steps_rollup_records_tool_error_and_latency_ms(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                tr = Path(tmp) / "transcript.jsonl"
+                events = [
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-neon-low",
+                        "input_tokens": 1000,
+                        "output_tokens": 100,
+                        "tool_calls": [{"name": "run_command", "arguments": {"cmd": "pytest"}}],
+                        "created_at": "2026-12-06T10:00:00Z",
+                    },
+                    {
+                        "step_index": 2,
+                        "type": "TOOL_RESULT",
+                        "is_error": True,
+                        "content": "AssertionError: failed",
+                        "created_at": "2026-12-06T10:00:02Z",
+                    },
+                    {
+                        "step_index": 3,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-neon-low",
+                        "input_tokens": 1200,
+                        "output_tokens": 150,
+                        "created_at": "2026-12-06T10:00:05Z",
+                    },
+                ]
+                tr.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+                transcript.ingest_delta(
+                    conn=conn,
+                    conversation_id="conv-step-err",
+                    transcript_path=tr,
+                    matrix=pricing.load_matrix(),
+                    baseline_model_id="gemini-4-neon-high",
+                    account_id="acc-1",
+                    project_name="test-proj",
+                    finalize_task=True,
+                )
+                steps = conn.execute(
+                    "SELECT step_index, tool_error, latency_ms FROM steps_rollup "
+                    "WHERE conversation_id = 'conv-step-err' ORDER BY step_index ASC"
+                ).fetchall()
+                self.assertEqual(len(steps), 2)
+                self.assertEqual(int(steps[0]["tool_error"]), 1)
+                self.assertGreaterEqual(float(steps[0]["latency_ms"]), 0.0)
+                self.assertAlmostEqual(float(steps[1]["latency_ms"]), 5000.0, delta=10.0)
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

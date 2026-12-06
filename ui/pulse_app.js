@@ -41,6 +41,25 @@
   const maturityLabel = (m) => (m === 'reliable' ? 'Confiável' : m === 'partial' ? 'Parcial' : 'Aprendendo');
   const maturityClass = (m) => (m === 'reliable' ? 'badge-ok' : m === 'partial' ? 'badge-info' : 'badge-subtle');
 
+  function formatChatCell(chatLabel, shortId, fullId, extraCount) {
+    if (!fullId && !shortId) return '<span class="meta-label">—</span>';
+    const sid = shortId || String(fullId || '').slice(0, 8);
+    const lbl = chatLabel || `Chat ${sid}`;
+    const showId = lbl.toLowerCase().includes(sid.toLowerCase()) ? '' : ` <code style="font-size:10px;opacity:0.75;">${esc(sid)}</code>`;
+    const extra = extraCount > 0 ? ` <span class="badge badge-subtle">+${extraCount}</span>` : '';
+    return `<span title="ID completo: ${esc(fullId || sid)}">${esc(lbl)}${showId}${extra}</span>`;
+  }
+
+  function formatAgentsCell(hasSub, subCount, subModels) {
+    const models = Array.isArray(subModels) ? subModels.filter(Boolean) : [];
+    if (hasSub || subCount > 0 || models.length > 0) {
+      const n = Math.max(Number(subCount) || 0, models.length > 0 ? 1 : 0);
+      const mStr = models.length ? models.join(', ') : 'modelo n/d';
+      return `<span class="badge badge-info" title="Subagentes: ${esc(mStr)}">Sub (${n})</span> <span class="meta-label" style="font-size:10.5px;" title="${esc(mStr)}">${esc(mStr)}</span>`;
+    }
+    return '<span class="badge badge-subtle">Único</span>';
+  }
+
   async function apiGet(path) {
     if (window.antigravity && typeof window.antigravity.api === 'function') {
       try {
@@ -135,7 +154,8 @@
         <button class="nav-tab" role="tab" data-tab="rec" aria-selected="false" type="button">Recomendações</button>
         <button class="nav-tab" role="tab" data-tab="explore" aria-selected="false" type="button">Explorar</button>
         <button class="nav-tab" role="tab" data-tab="longterm" aria-selected="false" type="button">Longo Prazo</button>
-        <button class="nav-tab" role="tab" data-tab="config" aria-selected="false" type="button">Contas &amp; Config</button>
+        <button class="nav-tab" role="tab" data-tab="accounts" aria-selected="false" type="button">Contas</button>
+        <button class="nav-tab" role="tab" data-tab="settings" aria-selected="false" type="button">Configurações</button>
         <button class="nav-tab" role="tab" data-tab="methodology" aria-selected="false" type="button">Metodologia</button>
       </nav>
 
@@ -321,8 +341,8 @@
           </div>
           <div class="table-wrap">
             <table class="table">
-              <thead><tr><th>Data (SP)</th><th>Arq.</th><th>Modelo</th><th>Tier</th><th>% 5h</th><th>% Sem.</th><th>$/turno</th><th>Total</th><th>Nota</th></tr></thead>
-              <tbody id="explore-body"><tr><td colspan="9" class="meta-label">Carregando...</td></tr></tbody>
+              <thead><tr><th>Data (SP)</th><th>Chat / ID</th><th>Agentes</th><th>Arq.</th><th>Modelo</th><th>Tier</th><th>% 5h</th><th>% Sem.</th><th>$/turno</th><th>Total</th><th>Nota</th></tr></thead>
+              <tbody id="explore-body"><tr><td colspan="11" class="meta-label">Carregando...</td></tr></tbody>
             </table>
           </div>
         </section>
@@ -351,8 +371,8 @@
         </section>
       </section>
 
-      <!-- TAB 5: CONTAS & CONFIG -->
-      <section id="pane-config" class="tab-pane" role="tabpanel">
+      <!-- TAB 5: CONTAS -->
+      <section id="pane-accounts" class="tab-pane" role="tabpanel">
         <section class="glass-card hover-glow card" aria-label="Contas e Calibração">
           <div class="row">
             <span class="meta-label">Contas &amp; Calibração de Cota</span>
@@ -373,12 +393,15 @@
           <span class="meta-label">Histórico de Calibrações de Cota (EWMA por Intervalo)</span>
           <div class="table-wrap">
             <table class="table">
-              <thead><tr><th>Horário (SP)</th><th>Conta</th><th>Pool / Janela</th><th>Origem</th><th>Antes → Agora (Δ%)</th><th>Tarefas &amp; Modelos</th><th>$ Intervalo</th><th>EWMA</th><th>Ação</th></tr></thead>
-              <tbody id="cal-history-body"><tr><td colspan="9" class="meta-label">Nenhuma calibração registrada ainda.</td></tr></tbody>
+              <thead><tr><th>Horário (SP)</th><th>Conta</th><th>Chat / ID</th><th>Agentes</th><th>Pool / Janela</th><th>Origem</th><th>Antes → Agora (Δ%)</th><th>Tarefas &amp; Modelos</th><th>$ Intervalo</th><th>EWMA</th><th>Ação</th></tr></thead>
+              <tbody id="cal-history-body"><tr><td colspan="11" class="meta-label">Nenhuma calibração registrada ainda.</td></tr></tbody>
             </table>
           </div>
         </section>
+      </section>
 
+      <!-- TAB 6: CONFIGURAÇÕES -->
+      <section id="pane-settings" class="tab-pane" role="tabpanel">
         <div class="grid-2">
           <section class="glass-card hover-glow card" aria-label="Matriz de Modelos">
             <div class="row">
@@ -619,10 +642,11 @@
     let notifSaveTimer = null;
 
     function switchTab(tab) {
-      qa('.nav-tab').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false'));
-      qa('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `pane-${tab}`));
-      if (tab === 'explore' && !exploreLoaded) loadExplorer();
-      if (tab === 'longterm' && !longTermLoaded) loadLongTerm();
+      const target = tab === 'config' ? 'settings' : tab;
+      qa('.nav-tab').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === target ? 'true' : 'false'));
+      qa('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `pane-${target}`));
+      if (target === 'explore' && !exploreLoaded) loadExplorer();
+      if (target === 'longterm' && !longTermLoaded) loadLongTerm();
     }
 
     qa('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
@@ -964,7 +988,18 @@
       const savUsd = Number(totals.savings_usd || 0);
       const savQ = Number(totals.savings_quota_pct_5h || 0);
       q('#chat-kpi-savings').textContent = `$${savUsd.toFixed(2)}${savQ > 0 ? ` (~${savQ.toFixed(1)}%)` : ''}`;
-      q('#chat-conv-badge').textContent = chat?.conversation_id ? String(chat.conversation_id).slice(0, 8) : '—';
+      const cMeta = chat?.chat_meta || {};
+      const cBadge = q('#chat-conv-badge');
+      if (chat?.conversation_id) {
+        const sid = String(chat.conversation_id).slice(0, 8);
+        const subTag = cMeta.has_subagents
+          ? ` · Sub(${cMeta.subagent_count || 1}): ${(cMeta.subagent_models || []).join(', ') || 'ativo'}`
+          : ' · Agente único';
+        cBadge.textContent = `${cMeta.chat_label || `Chat ${sid}`} (${sid})${subTag}`;
+        cBadge.title = `ID completo: ${chat.conversation_id}`;
+      } else {
+        cBadge.textContent = '—';
+      }
 
       const bdBox = q('#context-breakdown-box');
       const cats = Array.isArray(cr?.categories) ? cr.categories : [];
@@ -1116,7 +1151,7 @@
 
       const calBody = q('#cal-history-body');
       const calRows = state.calibration_history || [];
-      calBody.innerHTML = calRows.length ? '' : '<tr><td colspan="9" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>';
+      calBody.innerHTML = calRows.length ? '' : '<tr><td colspan="11" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>';
       calRows.forEach((c) => {
         const tr = document.createElement('tr');
         const pLbl = c.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
@@ -1130,9 +1165,15 @@
           : `${Number(c.remaining_pct).toFixed(0)}% (base)`;
         const modelsStr = (c.models_used || []).map((m) => `${m.model_id} (${m.tasks})`).join(', ') || (c.tasks_in_interval ? `${c.tasks_in_interval} tarefas` : '—');
         const ewmaStr = c.ewma_after_pct_per_usd != null ? `${Number(c.ewma_after_pct_per_usd).toFixed(2)}%/USD` : '—';
+        const pc = c.primary_chat || (Array.isArray(c.chats_used) && c.chats_used[0]) || null;
+        const extraChats = Array.isArray(c.chats_used) && c.chats_used.length > 1 ? c.chats_used.length - 1 : 0;
+        const chatHtml = pc ? formatChatCell(pc.chat_label, pc.chat_short_id, pc.conversation_id, extraChats) : '<span class="meta-label">—</span>';
+        const agentsHtml = formatAgentsCell(Boolean(c.has_subagents || pc?.has_subagents), Number(pc?.subagent_count || 0), c.subagent_models || pc?.subagent_models || []);
         tr.innerHTML =
           `<td class="tabular-nums">${esc(fmtSpDateTime(c.ts))}</td>` +
           `<td>${esc(c.account_label || c.account_id)}</td>` +
+          `<td style="max-width:170px;overflow:hidden;text-overflow:ellipsis;">${chatHtml}</td>` +
+          `<td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;">${agentsHtml}</td>` +
           `<td>${pLbl} · ${wLbl}</td>` +
           `<td>${originHtml}</td>` +
           `<td class="tabular-nums">${esc(deltaStr)}</td>` +
@@ -1221,22 +1262,26 @@
         errors_only: q('#exp-errors').checked,
         limit: 60,
       });
-      const rows = res.tasks || res.items || [];
-      q('#explore-summary').textContent = `${res.total_count ?? rows.length} tarefas`;
+      const rows = res.rows || res.tasks || res.items || [];
+      q('#explore-summary').textContent = `${res.total ?? res.total_count ?? rows.length} tarefas`;
       const tbody = q('#explore-body');
-      tbody.innerHTML = rows.length ? '' : '<tr><td colspan="9" class="meta-label">Nenhuma tarefa encontrada.</td></tr>';
+      tbody.innerHTML = rows.length ? '' : '<tr><td colspan="11" class="meta-label">Nenhuma tarefa encontrada.</td></tr>';
       rows.forEach((t) => {
         const tr = document.createElement('tr');
         const q5 = Number(t.quota_pct_5h ?? t.quota_pct_delta ?? 0);
         const qw = Number(t.quota_pct_weekly ?? 0);
+        const chatHtml = formatChatCell(t.chat_label, t.chat_short_id, t.conversation_id, 0);
+        const agentsHtml = formatAgentsCell(Boolean(t.has_subagents), Number(t.subagent_count || 0), t.subagent_models || []);
         tr.innerHTML =
           `<td class="tabular-nums">${esc(fmtSpDateTime(t.started_at || t.ended_at))}</td>` +
+          `<td style="max-width:160px;overflow:hidden;text-overflow:ellipsis;">${chatHtml}</td>` +
+          `<td style="max-width:170px;overflow:hidden;text-overflow:ellipsis;">${agentsHtml}</td>` +
           `<td>${esc(t.task_archetype)}</td><td>${esc(t.model_id)}</td>` +
           `<td><span class="badge badge-subtle">${esc(t.tier)}</span></td>` +
           `<td class="tabular-nums">${q5.toFixed(2)}%</td>` +
           `<td class="tabular-nums">${qw.toFixed(2)}%</td>` +
           `<td class="tabular-nums">$${Number(t.usd_per_turn || 0).toFixed(3)}</td>` +
-          `<td class="tabular-nums">$${Number(t.usd_equivalent || 0).toFixed(2)}</td>` +
+          `<td class="tabular-nums">$${Number(t.total_usd ?? t.usd_equivalent ?? 0).toFixed(2)}</td>` +
           `<td><button class="btn btn-xs fb-up" type="button">👍</button> <button class="btn btn-xs fb-dn" type="button">👎</button></td>`;
         tr.querySelector('.fb-up').addEventListener('click', () => apiPost('/api/tasks/feedback', { task_id: t.id, rating: 1 }).then(() => loadExplorer()));
         tr.querySelector('.fb-dn').addEventListener('click', () => apiPost('/api/tasks/feedback', { task_id: t.id, rating: -1 }).then(() => loadExplorer()));
@@ -1475,7 +1520,7 @@
       q('#btn-notif-tab-active').classList.remove('active');
       renderNotifDrawerBody();
     });
-    q('#btn-notif-go-cfg').addEventListener('click', () => { notifBackdrop.classList.remove('open'); switchTab('config'); });
+    q('#btn-notif-go-cfg').addEventListener('click', () => { notifBackdrop.classList.remove('open'); switchTab('settings'); });
     q('#btn-notif-mark-all').addEventListener('click', () => {
       const ids = (lastGlobal?.notifications?.items || []).map((x) => x.id);
       ids.forEach((id) => optimisticRead.add(id));

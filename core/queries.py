@@ -124,8 +124,14 @@ def get_chat_state(
             model_spec.context_window if model_spec is not None and model_spec.priced else 1_048_576
         )
 
+        chat_meta = (
+            quota.get_chats_agent_metadata(conn, [resolved_id]).get(resolved_id)
+            if resolved_id
+            else None
+        )
         return {
             "conversation_id": resolved_id,
+            "chat_meta": chat_meta,
             "session": session_row,
             "active_account_id": active_acc_id,
             "active_account": active_acc,
@@ -379,8 +385,10 @@ def get_global_state(
                 lt_spec.context_window if lt_spec is not None and lt_spec.priced else 1_048_576
             )
             lt_sav_quota = _enrich_tasks_with_quota(conn, lt_rows, active_acc_id)
+            lt_meta = quota.get_chats_agent_metadata(conn, [latest_conv_id]).get(latest_conv_id)
             latest_chat = {
                 "conversation_id": latest_conv_id,
+                "chat_meta": lt_meta,
                 "session": dict(ls_row) if ls_row is not None else None,
                 "tasks": lt_rows[-10:],
                 "totals": {
@@ -888,6 +896,9 @@ def query_tasks_explorer(
         total_dur_sec = 0.0
         first_pass = 0
 
+        chat_meta_map = quota.get_chats_agent_metadata(
+            conn, [str(r.get("conversation_id") or "") for r in all_rows]
+        )
         enriched: list[dict[str, object]] = []
         for r in all_rows:
             usd = float(r.get("usd_equivalent") or 0.0) + float(r.get("subagent_usd_equivalent") or 0.0)
@@ -911,9 +922,17 @@ def query_tasks_explorer(
             total_qwk += qwk
             if int(r.get("tool_error_count") or 0) == 0 and int(r.get("user_correction_flag") or 0) == 0:
                 first_pass += 1
+            cid = str(r.get("conversation_id") or "")
+            cmeta = chat_meta_map.get(cid) or {}
             enriched.append(
                 {
                     **r,
+                    "chat_short_id": cmeta.get("chat_short_id", cid[:8]),
+                    "chat_label": cmeta.get("chat_label", f"Chat {cid[:8]}" if cid else "—"),
+                    "has_subagents": bool(cmeta.get("has_subagents", False)),
+                    "subagent_count": int(cmeta.get("subagent_count") or 0),
+                    "agent_mode": str(cmeta.get("agent_mode") or "single"),
+                    "subagent_models": list(cmeta.get("subagent_models") or []),
                     "total_usd": round(usd, 4),
                     "usd_per_turn": per_turn,
                     "quota_pct_5h": round(q5, 3),

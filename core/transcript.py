@@ -224,6 +224,31 @@ def _merge_step_tools(
     return merged
 
 
+_SUBAGENT_CONV_RE = re.compile(
+    r'"conversationId"\s*:\s*"([0-9a-fA-F-]{8,64})"'
+)
+_SUBAGENT_URI_RE = re.compile(
+    r'"(?:logAbsoluteUri|transcriptPath)"\s*:\s*"([^"]+)"'
+)
+_SENDER_UUID_RE = re.compile(
+    r'\bsender=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b'
+)
+
+
+def detect_parent_from_events(events: list[dict[str, object]]) -> str | None:
+    """Detect if a transcript belongs to a subagent from its initial SYSTEM_MESSAGE sender."""
+    for ev in events[:5]:
+        ev_type = str(ev.get("type") or "")
+        if ev_type == "USER_INPUT":
+            return None
+        if ev_type == "SYSTEM_MESSAGE" and int(ev.get("step_index") or 0) == 0:
+            content = str(ev.get("content") or "")
+            m = _SENDER_UUID_RE.search(content)
+            if m:
+                return m.group(1)
+    return None
+
+
 def extract_subagent_refs(events: list[dict[str, object]]) -> list[tuple[str, str]]:
     refs: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -240,6 +265,28 @@ def extract_subagent_refs(events: list[dict[str, object]]) -> list[tuple[str, st
                     parsed = candidate
             except json.JSONDecodeError:
                 parsed = None
+            if parsed is None:
+                # Embedded JSON after text header (e.g. "Created the following subagent:\n{...}")
+                brace_start = content.find("{")
+                brace_end = content.rfind("}")
+                if brace_start != -1 and brace_end > brace_start:
+                    try:
+                        candidate = json.loads(content[brace_start : brace_end + 1])
+                        if isinstance(candidate, dict):
+                            parsed = candidate
+                    except json.JSONDecodeError:
+                        parsed = None
+            if parsed is None:
+                # Regex fallback when multiple lines or extra text surround the subagent block
+                for m in _SUBAGENT_CONV_RE.finditer(content):
+                    cid = m.group(1)
+                    if cid and cid not in seen:
+                        seen.add(cid)
+                        tail = content[m.start() : m.start() + 600]
+                        um = _SUBAGENT_URI_RE.search(tail)
+                        path_str = _uri_to_path_str(um.group(1)) if um else ""
+                        refs.append((cid, path_str))
+                continue
 
         if parsed is None:
             continue
@@ -308,6 +355,16 @@ def ingest_delta(
         byte_offset = int(sess_row["transcript_offset"])
 
     events, new_offset = read_new_events(transcript_path, byte_offset)
+
+    # Auto-detect subagent session from initial SYSTEM_MESSAGE sender=<parent_uuid>
+    if is_subagent == 0 and byte_offset == 0 and events:
+        detected_parent = detect_parent_from_events(events)
+        if detected_parent and detected_parent != conversation_id:
+            is_subagent = 1
+            conn.execute(
+                "UPDATE sessions SET is_subagent = 1, parent_conversation_id = ? WHERE conversation_id = ?",
+                (detected_parent, conversation_id),
+            )
 
     # Previous step state for cache miss, compaction detection & incremental duration
     last_step = conn.execute(
@@ -875,6 +932,89 @@ def reconcile_from_transcripts(
         }
     finally:
         conn.close()
+
+
+def sync_subagent_links(
+    conn: sqlite3.Connection,
+    brain_dir: Path,
+) -> dict[str, int]:
+    """Lightweight backfill that links existing subagent sessions to their parent conversations."""
+    rows = conn.execute(
+        "SELECT conversation_id, account_id, project_name, is_subagent, parent_conversation_id FROM sessions"
+    ).fetchall()
+    linked = 0
+    for r in rows:
+        conv_id = str(r["conversation_id"])
+        tr_path = brain_dir / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+        if not tr_path.is_file():
+            continue
+        # 1) Check if this session itself is a subagent (inspect first 3 lines only)
+        if int(r["is_subagent"] or 0) == 0 or not r["parent_conversation_id"]:
+            head_events: list[dict[str, object]] = []
+            try:
+                with tr_path.open("r", encoding="utf-8", errors="ignore") as fh:
+                    for _ in range(3):
+                        line = fh.readline()
+                        if not line:
+                            break
+                        try:
+                            obj = json.loads(line)
+                            if isinstance(obj, dict):
+                                head_events.append(obj)
+                        except json.JSONDecodeError:
+                            continue
+            except OSError:
+                pass
+            parent_id = detect_parent_from_events(head_events)
+            if parent_id and parent_id != conv_id:
+                conn.execute(
+                    "UPDATE sessions SET is_subagent = 1, parent_conversation_id = ? WHERE conversation_id = ?",
+                    (parent_id, conv_id),
+                )
+                linked += 1
+                continue
+
+        # 2) Scan parent transcript for "Created the following subagent" references
+        try:
+            text = tr_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "Created the following subagent" not in text:
+            continue
+        now = _utc_now_iso()
+        for line in text.splitlines():
+            if "Created the following subagent" not in line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            for child_id, _ in extract_subagent_refs([ev]):
+                if child_id == conv_id:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO sessions(
+                        conversation_id, is_subagent, parent_conversation_id, account_id,
+                        project_name, compaction_count, peak_context_tokens, transcript_offset, last_active_at
+                    ) VALUES (?, 1, ?, ?, ?, 0, 0, 0, ?)
+                    ON CONFLICT(conversation_id) DO UPDATE SET
+                        is_subagent = 1,
+                        parent_conversation_id = excluded.parent_conversation_id
+                    """,
+                    (
+                        child_id,
+                        conv_id,
+                        str(r["account_id"] or "acc-1"),
+                        str(r["project_name"] or ""),
+                        now,
+                    ),
+                )
+                linked += 1
+    conn.commit()
+    return {"linked_subagents": linked}
 
 
 def get_latest_primary_conversation_id(conn: sqlite3.Connection) -> str | None:

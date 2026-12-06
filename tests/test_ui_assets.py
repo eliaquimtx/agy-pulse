@@ -91,8 +91,22 @@ class TestUiAssets(unittest.TestCase):
             "matrix-ttl-badge",
             "bandit-progress-badge",
             "set-inlineFooterMode",
+            "pane-accounts",
+            "pane-settings",
+            "formatChatCell",
+            "formatAgentsCell",
         ):
             self.assertIn(marker, bundle, f"ui/aux_pane.html+pulse_app.js missing marker: {marker}")
+
+    def test_dashboard_and_pulse_app_separate_accounts_and_settings_tabs(self) -> None:
+        dash = (UI_DIR / "dashboard.html").read_text(encoding="utf-8")
+        js = (UI_DIR / "pulse_app.js").read_text(encoding="utf-8")
+        for label, src in (("dashboard.html", dash), ("pulse_app.js", js)):
+            self.assertIn('data-tab="accounts"', src, f"{label} missing accounts tab")
+            self.assertIn('data-tab="settings"', src, f"{label} missing settings tab")
+            self.assertIn('id="pane-accounts"', src, f"{label} missing pane-accounts")
+            self.assertIn('id="pane-settings"', src, f"{label} missing pane-settings")
+            self.assertNotIn('id="pane-config"', src, f"{label} still has legacy merged pane-config")
 
 
 if __name__ == "__main__":

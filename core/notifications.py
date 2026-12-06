@@ -381,7 +381,7 @@ def build_notifications(
                         "action": {
                             "type": "switch_tab",
                             "label": "Configurações",
-                            "payload": {"tab": "config"},
+                            "payload": {"tab": "settings"},
                         },
                     }
                 )
@@ -491,7 +491,7 @@ def handle_notification_action(
             "action": {
                 "type": "switch_tab",
                 "label": "Abrir Config",
-                "payload": {"tab": "config"},
+                "payload": {"tab": "settings"},
             },
         }
         state["custom"].append(item)

@@ -786,6 +786,91 @@ def delete_calibration_snapshot(
     }
 
 
+def get_chats_agent_metadata(
+    conn: sqlite3.Connection,
+    conversation_ids: list[str],
+) -> dict[str, dict[str, object]]:
+    """Return chat label, short ID, subagent usage flag, count, and subagent models per conversation_id."""
+    unique_ids = sorted({str(cid).strip() for cid in conversation_ids if str(cid or "").strip()})
+    if not unique_ids:
+        return {}
+
+    placeholders = ",".join("?" for _ in unique_ids)
+    sess_rows = conn.execute(
+        f"""
+        SELECT conversation_id, project_name, last_active_at
+        FROM sessions
+        WHERE conversation_id IN ({placeholders})
+        """,
+        unique_ids,
+    ).fetchall()
+    sess_map = {str(r["conversation_id"]): dict(r) for r in sess_rows}
+
+    # Subagent sessions linked to these parent chats
+    sub_rows = conn.execute(
+        f"""
+        SELECT
+            s.parent_conversation_id AS parent_id,
+            s.conversation_id AS sub_id,
+            COALESCE(
+                NULLIF(t.model_id, ''),
+                NULLIF(sr.model_id, ''),
+                ''
+            ) AS sub_model
+        FROM sessions s
+        LEFT JOIN tasks t ON t.conversation_id = s.conversation_id
+        LEFT JOIN steps_rollup sr ON sr.conversation_id = s.conversation_id
+        WHERE s.is_subagent = 1
+          AND s.parent_conversation_id IN ({placeholders})
+        """,
+        unique_ids,
+    ).fetchall()
+
+    sub_ids_by_parent: dict[str, set[str]] = {cid: set() for cid in unique_ids}
+    sub_models_by_parent: dict[str, set[str]] = {cid: set() for cid in unique_ids}
+    for sr in sub_rows:
+        pid = str(sr["parent_id"] or "")
+        sid = str(sr["sub_id"] or "")
+        smod = str(sr["sub_model"] or "").strip()
+        if pid in sub_ids_by_parent:
+            if sid:
+                sub_ids_by_parent[pid].add(sid)
+            if smod:
+                sub_models_by_parent[pid].add(smod)
+
+    # Also check tasks.subagent_count fallback (when child transcript wasn't ingested as separate session)
+    task_sub_rows = conn.execute(
+        f"""
+        SELECT conversation_id, COALESCE(SUM(subagent_count), 0) AS tc
+        FROM tasks
+        WHERE conversation_id IN ({placeholders})
+        GROUP BY conversation_id
+        """,
+        unique_ids,
+    ).fetchall()
+    task_sub_map = {str(r["conversation_id"]): int(r["tc"] or 0) for r in task_sub_rows}
+
+    result: dict[str, dict[str, object]] = {}
+    for cid in unique_ids:
+        short_id = cid[:8]
+        s_info = sess_map.get(cid) or {}
+        proj = str(s_info.get("project_name") or "").strip()
+        chat_label = proj if proj else f"Chat {short_id}"
+        sub_count = max(len(sub_ids_by_parent.get(cid, set())), task_sub_map.get(cid, 0))
+        sub_models = sorted(sub_models_by_parent.get(cid, set()))
+        has_sub = sub_count > 0 or len(sub_models) > 0
+        result[cid] = {
+            "conversation_id": cid,
+            "chat_short_id": short_id,
+            "chat_label": chat_label,
+            "has_subagents": has_sub,
+            "subagent_count": sub_count,
+            "agent_mode": "subagents" if has_sub else "single",
+            "subagent_models": sub_models,
+        }
+    return result
+
+
 def get_calibration_history(
     conn: sqlite3.Connection,
     account_id: str | None = None,
@@ -834,6 +919,7 @@ def get_calibration_history(
         interval_usd = 0.0
         interval_tokens = 0
         models_used: list[dict[str, object]] = []
+        chats_used: list[dict[str, object]] = []
         observed_rate: float | None = None
 
         if prev is not None:
@@ -857,7 +943,7 @@ def get_calibration_history(
                 LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
                 WHERE COALESCE(s.is_subagent, 0) = 0
                   AND t.account_id = ?
-                  AND t.started_at >= ? AND t.started_at <= ?
+                  AND COALESCE(t.ended_at, t.started_at) >= ? AND t.started_at <= ?
                   AND {pool_filter}
                 """,
                 (acc_id, prev_ts, ts),
@@ -874,7 +960,7 @@ def get_calibration_history(
                 LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
                 WHERE COALESCE(s.is_subagent, 0) = 0
                   AND t.account_id = ?
-                  AND t.started_at >= ? AND t.started_at <= ?
+                  AND COALESCE(t.ended_at, t.started_at) >= ? AND t.started_at <= ?
                   AND {pool_filter}
                 GROUP BY t.model_id
                 ORDER BY usd DESC
@@ -887,6 +973,42 @@ def get_calibration_history(
                 for mr in m_rows
             ]
 
+            c_rows = conn.execute(
+                f"""
+                SELECT t.conversation_id, COUNT(*) AS c, ROUND(SUM(t.usd_equivalent), 4) AS usd
+                FROM tasks t
+                LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+                WHERE COALESCE(s.is_subagent, 0) = 0
+                  AND t.account_id = ?
+                  AND COALESCE(t.ended_at, t.started_at) >= ? AND t.started_at <= ?
+                  AND {pool_filter}
+                GROUP BY t.conversation_id
+                ORDER BY usd DESC, c DESC
+                LIMIT 4
+                """,
+                (acc_id, prev_ts, ts),
+            ).fetchall()
+            chat_ids = [str(cr["conversation_id"]) for cr in c_rows if cr["conversation_id"]]
+            chat_meta_map = get_chats_agent_metadata(conn, chat_ids)
+            for cr in c_rows:
+                cid = str(cr["conversation_id"] or "")
+                if not cid:
+                    continue
+                meta = chat_meta_map.get(cid) or {}
+                chats_used.append(
+                    {
+                        "conversation_id": cid,
+                        "chat_short_id": meta.get("chat_short_id", cid[:8]),
+                        "chat_label": meta.get("chat_label", f"Chat {cid[:8]}"),
+                        "tasks": int(cr["c"] or 0),
+                        "usd": float(cr["usd"] or 0.0),
+                        "has_subagents": bool(meta.get("has_subagents", False)),
+                        "subagent_count": int(meta.get("subagent_count") or 0),
+                        "agent_mode": str(meta.get("agent_mode") or "single"),
+                        "subagent_models": list(meta.get("subagent_models") or []),
+                    }
+                )
+
             if not is_reset and delta_pct > 0 and interval_usd > 0.001:
                 observed_rate = round(delta_pct / interval_usd, 3)
                 ewma = (
@@ -895,6 +1017,44 @@ def get_calibration_history(
                     else round(_EWMA_ALPHA * observed_rate + (1.0 - _EWMA_ALPHA) * ewma, 3)
                 )
                 ewma_by_key[key] = ewma
+
+        if not chats_used:
+            # Fallback: most recent active primary chat for this account up to snapshot ts
+            last_c = conn.execute(
+                """
+                SELECT t.conversation_id
+                FROM tasks t
+                LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+                WHERE COALESCE(s.is_subagent, 0) = 0
+                  AND t.account_id = ?
+                  AND t.started_at <= ?
+                ORDER BY COALESCE(t.ended_at, t.started_at) DESC
+                LIMIT 1
+                """,
+                (acc_id, ts),
+            ).fetchone()
+            if last_c is not None and last_c["conversation_id"]:
+                cid = str(last_c["conversation_id"])
+                meta = get_chats_agent_metadata(conn, [cid]).get(cid) or {}
+                chats_used.append(
+                    {
+                        "conversation_id": cid,
+                        "chat_short_id": meta.get("chat_short_id", cid[:8]),
+                        "chat_label": meta.get("chat_label", f"Chat {cid[:8]}"),
+                        "tasks": 0,
+                        "usd": 0.0,
+                        "has_subagents": bool(meta.get("has_subagents", False)),
+                        "subagent_count": int(meta.get("subagent_count") or 0),
+                        "agent_mode": str(meta.get("agent_mode") or "single"),
+                        "subagent_models": list(meta.get("subagent_models") or []),
+                    }
+                )
+
+        primary_chat = chats_used[0] if chats_used else None
+        agg_sub_models = sorted(
+            {m for ch in chats_used for m in (ch.get("subagent_models") or [])}
+        )
+        any_subagents = any(bool(ch.get("has_subagents")) for ch in chats_used)
 
         src_str = str(r["source"] or "manual")
         origin_kind, origin_label = classify_quota_origin(src_str, has_inferred_consumption=False)
@@ -918,6 +1078,10 @@ def get_calibration_history(
                 "interval_usd": interval_usd,
                 "interval_tokens": interval_tokens,
                 "models_used": models_used,
+                "chats_used": chats_used,
+                "primary_chat": primary_chat,
+                "has_subagents": any_subagents,
+                "subagent_models": agg_sub_models,
                 "observed_pct_per_usd": observed_rate,
                 "ewma_after_pct_per_usd": round(ewma, 3) if ewma is not None else None,
             }

@@ -206,13 +206,14 @@
       </div>
     </header>
 
-    <!-- 5 Dedicated Navigation Tabs -->
+    <!-- Dedicated Navigation Tabs -->
     <nav class="nav-tabs" role="tablist" aria-label="Seções do Agy Pulse">
       <button class="nav-tab" role="tab" data-tab="now" aria-selected="true" type="button">Agora</button>
       <button class="nav-tab" role="tab" data-tab="rec" aria-selected="false" type="button">Recomendações</button>
       <button class="nav-tab" role="tab" data-tab="explore" aria-selected="false" type="button">Explorar</button>
       <button class="nav-tab" role="tab" data-tab="longterm" aria-selected="false" type="button">Longo Prazo</button>
-      <button class="nav-tab" role="tab" data-tab="config" aria-selected="false" type="button">Contas &amp; Config</button>
+      <button class="nav-tab" role="tab" data-tab="accounts" aria-selected="false" type="button">Contas</button>
+      <button class="nav-tab" role="tab" data-tab="settings" aria-selected="false" type="button">Configurações</button>
       <button class="nav-tab" role="tab" data-tab="methodology" aria-selected="false" type="button">Metodologia</button>
     </nav>
 
@@ -446,10 +447,10 @@
         <div class="table-wrap">
           <table class="table">
             <thead>
-              <tr><th>Data</th><th>Arq.</th><th>Modelo</th><th>Tier</th><th>% 5h</th><th>% Sem.</th><th>$/Turno</th><th>Total</th><th>Nota</th></tr>
+              <tr><th>Data</th><th>Chat / ID</th><th>Agentes</th><th>Arq.</th><th>Modelo</th><th>Tier</th><th>% 5h</th><th>% Sem.</th><th>$/Turno</th><th>Total</th><th>Nota</th></tr>
             </thead>
             <tbody id="exp-table-body">
-              <tr><td colspan="9" class="meta-label">Carregando...</td></tr>
+              <tr><td colspan="11" class="meta-label">Carregando...</td></tr>
             </tbody>
           </table>
         </div>
@@ -498,8 +499,8 @@
       </section>
     </section>
 
-    <!-- TAB 5: CONTAS & CONFIG -->
-    <section id="pane-config" class="tab-pane" role="tabpanel">
+    <!-- TAB 5: CONTAS -->
+    <section id="pane-accounts" class="tab-pane" role="tabpanel">
       <section class="glass-card hover-glow card" aria-label="Timeline Multi-Conta">
         <div class="row">
           <span class="meta-label">Timeline Multi-Conta &amp; Calibração</span>
@@ -537,15 +538,18 @@
         <div class="table-wrap">
           <table class="table">
             <thead>
-              <tr><th>Horário (SP)</th><th>Conta</th><th>Pool / Janela</th><th>Origem</th><th>Antes → Agora (Δ%)</th><th>Tarefas &amp; Modelos no Intervalo</th><th>$ Intervalo</th><th>Taxa (EWMA)</th><th>Ação</th></tr>
+              <tr><th>Horário (SP)</th><th>Conta</th><th>Chat / ID</th><th>Agentes</th><th>Pool / Janela</th><th>Origem</th><th>Antes → Agora (Δ%)</th><th>Tarefas &amp; Modelos no Intervalo</th><th>$ Intervalo</th><th>Taxa (EWMA)</th><th>Ação</th></tr>
             </thead>
             <tbody id="cal-history-body">
-              <tr><td colspan="9" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>
+              <tr><td colspan="11" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>
             </tbody>
           </table>
         </div>
       </section>
+    </section>
 
+    <!-- TAB 6: CONFIGURAÇÕES -->
+    <section id="pane-settings" class="tab-pane" role="tabpanel">
       <div class="grid-2">
         <!-- Model Matrix & TTL Panel -->
         <section class="glass-card hover-glow card" aria-label="Matriz de Modelos e TTL">
@@ -861,13 +865,14 @@
       });
 
       function switchTab(tabName) {
-        document.querySelectorAll('.nav-tab').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === tabName)));
-        document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `pane-${tabName}`));
-        if (tabName === 'explore' && !exploreLoaded) loadExplorer();
-        if (tabName === 'longterm' && !longTermLoaded) loadLongTerm();
+        const target = tabName === 'config' ? 'settings' : tabName;
+        document.querySelectorAll('.nav-tab').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === target)));
+        document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `pane-${target}`));
+        if (target === 'explore' && !exploreLoaded) loadExplorer();
+        if (target === 'longterm' && !longTermLoaded) loadLongTerm();
       }
       document.querySelectorAll('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
-      document.getElementById('btn-goto-config-quota').addEventListener('click', () => switchTab('config'));
+      document.getElementById('btn-goto-config-quota').addEventListener('click', () => switchTab('accounts'));
 
       function renderTimeline(state) {
         const svg = document.getElementById('timeline-svg');
@@ -1013,6 +1018,25 @@
         return Number.isNaN(d.getTime()) ? String(iso).slice(5, 16).replace('T', ' ') : _spFmt.format(d);
       }
 
+      function formatChatCell(chatLabel, shortId, fullId, extraCount) {
+        if (!fullId && !shortId) return '<span class="meta-label">—</span>';
+        const sid = shortId || String(fullId || '').slice(0, 8);
+        const lbl = chatLabel || `Chat ${sid}`;
+        const showId = lbl.toLowerCase().includes(sid.toLowerCase()) ? '' : ` <code style="font-size:10px;opacity:0.75;">${esc(sid)}</code>`;
+        const extra = extraCount > 0 ? ` <span class="badge badge-subtle">+${extraCount}</span>` : '';
+        return `<span title="ID completo: ${esc(fullId || sid)}">${esc(lbl)}${showId}${extra}</span>`;
+      }
+
+      function formatAgentsCell(hasSub, subCount, subModels) {
+        const models = Array.isArray(subModels) ? subModels.filter(Boolean) : [];
+        if (hasSub || subCount > 0 || models.length > 0) {
+          const n = Math.max(Number(subCount) || 0, models.length > 0 ? 1 : 0);
+          const mStr = models.length ? models.join(', ') : 'modelo n/d';
+          return `<span class="badge badge-info" title="Subagentes: ${esc(mStr)}">Sub (${n})</span> <span class="meta-label" style="font-size:10.5px;" title="${esc(mStr)}">${esc(mStr)}</span>`;
+        }
+        return '<span class="badge badge-subtle">Único</span>';
+      }
+
       function render(state) {
         lastState = state;
         const k = state.kpis || {};
@@ -1111,7 +1135,7 @@
         const calBody = document.getElementById('cal-history-body');
         const calHist = state.calibration_history || [];
         if (calBody) {
-          calBody.innerHTML = calHist.length ? '' : '<tr><td colspan="9" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>';
+          calBody.innerHTML = calHist.length ? '' : '<tr><td colspan="11" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>';
           calHist.forEach((h) => {
             const tr = document.createElement('tr');
             const dt = fmtSpDateTime(h.ts);
@@ -1126,9 +1150,15 @@
               : `${Number(h.remaining_pct).toFixed(0)}% (base)`;
             const modelsStr = (h.models_used || []).map((m) => `${m.model_id} (${m.tasks})`).join(', ') || (h.tasks_in_interval ? `${h.tasks_in_interval} tarefas` : '—');
             const ewmaStr = h.ewma_after_pct_per_usd != null ? `${Number(h.ewma_after_pct_per_usd).toFixed(2)}%/USD` : '—';
+            const pc = h.primary_chat || (Array.isArray(h.chats_used) && h.chats_used[0]) || null;
+            const extraChats = Array.isArray(h.chats_used) && h.chats_used.length > 1 ? h.chats_used.length - 1 : 0;
+            const chatHtml = pc ? formatChatCell(pc.chat_label, pc.chat_short_id, pc.conversation_id, extraChats) : '<span class="meta-label">—</span>';
+            const agentsHtml = formatAgentsCell(Boolean(h.has_subagents || pc?.has_subagents), Number(pc?.subagent_count || 0), h.subagent_models || pc?.subagent_models || []);
             tr.innerHTML =
               `<td class="tabular-nums">${esc(dt)}</td>` +
               `<td>${esc(h.account_label || h.account_id)}</td>` +
+              `<td style="max-width:170px;overflow:hidden;text-overflow:ellipsis;">${chatHtml}</td>` +
+              `<td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;">${agentsHtml}</td>` +
               `<td>${pLbl} · ${wLbl}</td>` +
               `<td>${originHtml}</td>` +
               `<td class="tabular-nums">${esc(deltaStr)}</td>` +
@@ -1208,7 +1238,17 @@
         const lcSavUsd = Number(lcTotals.total_savings_usd) || 0;
         const lcSavQ5 = Number(lcTotals.total_savings_quota_pct_5h) || 0;
         document.getElementById('chat-kpi-savings').textContent = lcSavUsd > 0 ? `$${lcSavUsd.toFixed(2)} (${lcSavQ5.toFixed(1)}%)` : '$0.00 (0%)';
-        document.getElementById('chat-conv-badge').textContent = lc.conversation_id ? `Chat ${String(lc.conversation_id).slice(0, 8)}…` : 'Sem conversa';
+        const cMeta = lc.chat_meta || {};
+        const cBadgeEl = document.getElementById('chat-conv-badge');
+        if (lc.conversation_id) {
+          const subTag = cMeta.has_subagents
+            ? ` · Sub(${cMeta.subagent_count || 1}): ${(cMeta.subagent_models || []).join(', ') || 'ativo'}`
+            : ' · Agente único';
+          cBadgeEl.textContent = `${cMeta.chat_label || `Chat ${String(lc.conversation_id).slice(0, 8)}`} (${String(lc.conversation_id).slice(0, 8)})${subTag}`;
+          cBadgeEl.title = `ID completo: ${lc.conversation_id}`;
+        } else {
+          cBadgeEl.textContent = 'Sem conversa';
+        }
 
         const cGrid = document.getElementById('chat-dot-grid');
         cGrid.innerHTML = '';
@@ -1333,14 +1373,19 @@
 
           const body = document.getElementById('exp-table-body');
           const rows = res.rows || [];
-          body.innerHTML = rows.length ? '' : '<tr><td colspan="9" class="meta-label">Nenhuma tarefa neste filtro.</td></tr>';
+          body.innerHTML = rows.length ? '' : '<tr><td colspan="11" class="meta-label">Nenhuma tarefa neste filtro.</td></tr>';
           rows.forEach((r) => {
             const tr = document.createElement('tr');
             const dt = fmtSpDateTime(r.ended_at || r.started_at);
             const upCls = r.user_rating === 1 ? 'btn-primary' : '';
             const dnCls = r.user_rating === -1 ? 'btn-accent' : '';
+            const chatHtml = formatChatCell(r.chat_label, r.chat_short_id, r.conversation_id, 0);
+            const agentsHtml = formatAgentsCell(Boolean(r.has_subagents), Number(r.subagent_count || 0), r.subagent_models || []);
             tr.innerHTML =
-              `<td class="tabular-nums">${esc(dt)}</td><td>${esc(r.task_archetype)}</td><td>${esc(r.model_id)}</td>` +
+              `<td class="tabular-nums">${esc(dt)}</td>` +
+              `<td style="max-width:160px;overflow:hidden;text-overflow:ellipsis;">${chatHtml}</td>` +
+              `<td style="max-width:170px;overflow:hidden;text-overflow:ellipsis;">${agentsHtml}</td>` +
+              `<td>${esc(r.task_archetype)}</td><td>${esc(r.model_id)}</td>` +
               `<td><span class="badge badge-subtle">${esc(r.tier)}</span></td>` +
               `<td class="tabular-nums">${Number(r.quota_pct_5h || 0).toFixed(2)}%</td>` +
               `<td class="tabular-nums">${Number(r.quota_pct_weekly || 0).toFixed(2)}%</td>` +
@@ -1950,7 +1995,7 @@
       });
       document.getElementById('btn-notif-go-cfg').addEventListener('click', () => {
         notifBackdrop.classList.remove('open');
-        const btn = document.querySelector('.nav-tab[data-tab="config"]');
+        const btn = document.querySelector('.nav-tab[data-tab="settings"]');
         if (btn) btn.click();
       });
       document.getElementById('btn-notif-mark-all').addEventListener('click', () => {

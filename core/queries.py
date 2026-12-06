@@ -10,7 +10,7 @@ _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
-from core import accounts, bandit, db, intent, notifications, pricing, quota, settings, taxonomy, transcript
+from core import accounts, bandit, db, intent, notifications, predictor, pricing, quota, settings, taxonomy, transcript
 
 
 def _infer_pool(model_id: str) -> str:
@@ -208,11 +208,21 @@ def get_chat_state(
         chat_live_advisory = intent.load_live_advisory(conversation_id=resolved_id) if resolved_id else None
         pool_concurrency = quota.compute_pool_concurrency(conn, active_acc_id)
 
+        behavior_forecast = None
+        if resolved_id:
+            try:
+                behavior_forecast = predictor.compute_chat_behavior_forecast(
+                    conn, resolved_id, matrix=matrix
+                )
+            except Exception:
+                behavior_forecast = None
+
         return {
             "conversation_id": resolved_id,
             "chat_meta": chat_meta,
             "step_advisory": step_advisory,
             "live_advisory": chat_live_advisory,
+            "behavior_forecast": behavior_forecast,
             "pool_concurrency": pool_concurrency,
             "session": session_row,
             "active_account_id": active_acc_id,
@@ -513,7 +523,7 @@ def get_global_state(
             }
 
         live_quota = quota.compute_live_quota_status(conn, acc_list)
-        calibration_history = quota.get_calibration_history(conn, limit=30)
+        calibration_history = quota.get_calibration_history(conn, limit=50)
         inference_accuracy_summary = quota.compute_inference_accuracy_summary(calibration_history)
         model_burn_rates = {
             "gemini": quota.estimate_model_burn_rates(conn, active_acc_id, "gemini", "5h"),
@@ -622,6 +632,60 @@ def get_global_state(
             context_tokens=ctx_for_rec,
         )
 
+        # Compact predictive summary for Agora KPIs, HUD, and predictive notifications
+        predictions_summary: dict[str, object] = {}
+        try:
+            q_forecast = predictor.compute_quota_forecast(
+                conn, matrix=matrix, account_id=active_acc_id
+            )
+            pacing_info = predictor.compute_pacing_and_spillover(
+                conn, matrix=matrix, account_id=active_acc_id
+            )
+            latest_cid = (
+                str(latest_chat.get("conversation_id") or "").strip()
+                if isinstance(latest_chat, dict)
+                else ""
+            )
+            latest_behavior = (
+                predictor.compute_chat_behavior_forecast(conn, latest_cid, matrix=matrix)
+                if latest_cid
+                else None
+            )
+            active_behaviors: list[dict[str, object]] = []
+            seen_b_cids: set[str] = set()
+            if isinstance(latest_behavior, dict) and latest_cid:
+                active_behaviors.append(latest_behavior)
+                seen_b_cids.add(latest_cid)
+            if isinstance(pool_concurrency, dict):
+                for ac in pool_concurrency.get("active_chats") or []:
+                    if not isinstance(ac, dict):
+                        continue
+                    acid = str(ac.get("conversation_id") or "").strip()
+                    if acid and acid not in seen_b_cids and len(active_behaviors) < 5:
+                        seen_b_cids.add(acid)
+                        try:
+                            active_behaviors.append(
+                                predictor.compute_chat_behavior_forecast(conn, acid, matrix=matrix)
+                            )
+                        except Exception:
+                            pass
+            acc_summary = predictor.compute_prediction_accuracy(conn, days=30)
+            predictions_summary = {
+                "forecast": q_forecast,
+                "runway_by_pool": q_forecast.get("pools") or {},
+                "active_plans_burndown": q_forecast.get("active_plans_burndown") or [],
+                "pacing": pacing_info,
+                "latest_chat_behavior": latest_behavior,
+                "active_chats_behavior": active_behaviors,
+                "accuracy": {
+                    "resolved_count": acc_summary.get("resolved_count", 0),
+                    "mae_quota_5h_pct": acc_summary.get("mae_quota_5h_pct"),
+                    "p85_coverage_pct": acc_summary.get("p85_coverage_pct"),
+                },
+            }
+        except Exception:
+            predictions_summary = {}
+
         global_payload: dict[str, object] = {
             "kpis": kpis,
             "accounts": acc_list,
@@ -649,6 +713,7 @@ def get_global_state(
             "recommendation": recommendation,
             "recent_sessions": recent_sessions,
             "latest_chat": latest_chat,
+            "predictions": predictions_summary,
             "model_matrix_health": matrix_health,
             "tiers": matrix.get("tiers", {}),
             "models": matrix.get("models", {}),
@@ -1788,6 +1853,126 @@ def get_routing_profile(
         conn.close()
 
 
+def get_prediction_overview(
+    payload: dict[str, object] | None = None,
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, object]:
+    req = payload or {}
+    cfg = settings.load_settings(settings_path)
+    matrix = pricing.load_matrix()
+    conn = db.init_db(db_path)
+    try:
+        acc_id = str(req.get("account_id") or "").strip() or accounts.get_active_account_id(conn)
+        conv_id = str(req.get("conversation_id") or "").strip()
+        if not conv_id:
+            row = conn.execute(
+                "SELECT conversation_id FROM sessions ORDER BY last_seen_at DESC LIMIT 1"
+            ).fetchone()
+            conv_id = str(row["conversation_id"]) if row else ""
+        days = int(req.get("days") or 30)
+        forecast = predictor.compute_quota_forecast(conn, matrix=matrix, account_id=acc_id)
+        pacing = predictor.compute_pacing_and_spillover(conn, matrix=matrix, account_id=acc_id)
+        profiles = predictor.compute_project_cost_profiles(conn, days=days)
+        accuracy = predictor.compute_prediction_accuracy(conn, days=days)
+        chat_behavior = (
+            predictor.compute_chat_behavior_forecast(conn, conv_id, matrix=matrix)
+            if conv_id
+            else None
+        )
+        llm_cfg = (cfg.get("predictor") or {}).get("llmRefiner") or {}
+        return {
+            "account_id": acc_id,
+            "conversation_id": conv_id,
+            "forecast": forecast,
+            "pacing": pacing,
+            "chat_behavior": chat_behavior,
+            "project_profiles": profiles,
+            "accuracy": accuracy,
+            "llm_refiner_config": llm_cfg,
+        }
+    finally:
+        conn.close()
+
+
+def handle_simulate_prompt(
+    payload: dict[str, object],
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, object]:
+    cfg = settings.load_settings(settings_path)
+    matrix = pricing.load_matrix()
+    conn = db.init_db(db_path)
+    try:
+        acc_id = str(payload.get("account_id") or "").strip() or accounts.get_active_account_id(conn)
+        mode = str(payload.get("mode") or "single").strip().lower()
+        if mode == "batch" or isinstance(payload.get("items"), list):
+            items = payload.get("items") or []
+            return predictor.simulate_batch(
+                conn,
+                matrix=matrix,
+                items=items if isinstance(items, list) else [],
+                account_id=acc_id,
+                settings_cfg=cfg,
+            )
+        if mode == "concurrency" or payload.get("extra_chats") is not None:
+            return predictor.simulate_concurrency_what_if(
+                conn,
+                matrix=matrix,
+                account_id=acc_id,
+                extra_chats=int(payload.get("extra_chats") or 1),
+                pool=str(payload.get("pool") or "gemini"),
+                model_id=str(payload.get("model_id") or ""),
+            )
+        return predictor.simulate_prompt(
+            conn,
+            matrix=matrix,
+            prompt_text=str(payload.get("prompt_text") or ""),
+            account_id=acc_id,
+            project_name=str(payload.get("project_name") or ""),
+            context_tokens=int(payload.get("context_tokens") or 0),
+            execution_mode=str(payload.get("execution_mode") or "auto"),
+            use_llm_refiner=bool(payload.get("use_llm_refiner", False)),
+            settings_cfg=cfg,
+        )
+    finally:
+        conn.close()
+
+
+def handle_test_llm_refiner(
+    payload: dict[str, object] | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, object]:
+    from core import llm_refiner
+
+    cfg = settings.load_settings(settings_path)
+    base_refiner = dict((cfg.get("predictor") or {}).get("llmRefiner") or {})
+    if isinstance(payload, dict):
+        override = payload.get("llmRefiner") if isinstance(payload.get("llmRefiner"), dict) else payload
+        for k in ("enabled", "provider", "baseUrl", "model", "apiKeyEnvVar", "timeoutSec"):
+            if k in override:
+                base_refiner[k] = override[k]
+    return llm_refiner.test_refiner_connection(base_refiner)
+
+
+def handle_refine_history(
+    payload: dict[str, object] | None = None,
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, object]:
+    from core import llm_refiner
+
+    req = payload or {}
+    cfg = settings.load_settings(settings_path)
+    refiner_cfg = dict((cfg.get("predictor") or {}).get("llmRefiner") or {})
+    limit = int(req.get("limit") or 20)
+    conn = db.init_db(db_path)
+    try:
+        return llm_refiner.refine_recent_tasks_batch(conn, refiner_cfg, limit=limit)
+    finally:
+        conn.close()
+
+
 def _parse_cli_payload(argv: list[str]) -> dict[str, object]:
     if len(argv) < 3:
         return {}
@@ -1848,6 +2033,14 @@ def main(argv: list[str] | None = None) -> int:
             out = handle_task_feedback(payload)
         elif cmd == "notification-action":
             out = handle_notification_action(payload)
+        elif cmd == "predict-overview":
+            out = get_prediction_overview(payload)
+        elif cmd == "predict-simulate":
+            out = handle_simulate_prompt(payload)
+        elif cmd == "predict-test-refiner":
+            out = handle_test_llm_refiner(payload)
+        elif cmd == "predict-refine-history":
+            out = handle_refine_history(payload)
         else:
             raise ValueError(f"Unknown command: {cmd}")
     except Exception as exc:

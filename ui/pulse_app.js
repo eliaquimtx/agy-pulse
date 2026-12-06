@@ -1889,57 +1889,69 @@
         if (liveInfRows.length > 0) {
           toggleLiveBtn.style.display = 'inline-flex';
           toggleLiveBtn.textContent = showLiveInferences
-            ? `Ocultar inferências ao vivo (${liveInfRows.length})`
-            : `Ver inferências ao vivo (${liveInfRows.length})`;
+            ? `Ocultar inferências (${liveInfRows.length})`
+            : `Ver inferências (${liveInfRows.length})`;
           toggleLiveBtn.classList.toggle('btn-primary', showLiveInferences);
         } else {
           toggleLiveBtn.style.display = 'none';
         }
       }
       renderInferenceEvalSummary(state.inference_accuracy_summary || {}, lastManualCalEval);
+      const calRowRank = (r) => (r.source === 'live_inference' ? 2 : (!r.is_live_inference ? 1 : 0));
       const calRows = showLiveInferences
-        ? [...allCalRows].sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')))
+        ? [...allCalRows].sort((a, b) => {
+            const cmp = String(b.ts || '').localeCompare(String(a.ts || ''));
+            return cmp !== 0 ? cmp : calRowRank(b) - calRowRank(a);
+          })
         : closedCalRows;
       calBody.innerHTML = calRows.length ? '' : '<tr><td colspan="11" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>';
       calRows.forEach((c) => {
         const tr = document.createElement('tr');
         const isLiveInf = Boolean(c.is_live_inference);
+        const isTaskInf = isLiveInf && c.source === 'task_inference';
         if (isLiveInf) {
           tr.style.background = 'color-mix(in srgb, var(--muted-fg) 6%, transparent)';
-          tr.style.opacity = '0.88';
+          tr.style.opacity = isTaskInf ? '0.82' : '0.92';
         }
         const pLbl = c.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
         const wLbl = c.window_type === '5h' ? '5h' : 'Sem.';
         const isManual = !isLiveInf && (c.origin_kind === 'manual' || (!c.origin_kind && ['manual', 'manual_calibration', 'early_reset_confirmed'].includes(String(c.source || '').toLowerCase())));
         const originHtml = isLiveInf
-          ? `<span class="badge badge-subtle" title="${esc(c.origin_label || 'Estimativa em aberto (avaliada automaticamente no próximo registro manual)')}">Inferida · ao vivo</span>`
+          ? `<span class="badge badge-subtle" title="${esc(c.origin_label || (isTaskInf ? 'Inferência intermediária calculada ao final da tarefa (sincronizada com Agora)' : 'Estimativa em aberto (avaliada automaticamente no próximo registro manual)'))}">${isTaskInf ? 'Inferida · tarefa' : 'Inferida · ao vivo'}</span>`
           : isManual
             ? `<span class="badge badge-ok" title="${esc(c.origin_label || 'Manual (você)')}">Manual</span>${c.auto_adjusted ? '<div class="meta-label" style="margin-top:2px;font-size:10px;color:var(--accent);">Auto-ajuste</div>' : ''}`
             : `<span class="badge badge-warn" title="${esc(c.origin_label || 'Inferida pelo algoritmo')}">Inferida</span>`;
-        const deltaStr = c.prev_remaining_pct != null
-          ? `${Number(c.prev_remaining_pct).toFixed(0)}% → ${Number(c.remaining_pct).toFixed(isLiveInf ? 1 : 0)}% (${c.is_reset ? 'Reset' : `-${Number(c.delta_pct).toFixed(1)}%`})`
-          : `${Number(c.remaining_pct).toFixed(0)}% (base)`;
-        let inferSubHtml = '';
         const ev = !isLiveInf && c.inference_eval && typeof c.inference_eval === 'object' ? c.inference_eval : null;
-        if (ev && ev.score != null && ev.inferred_pct != null && ev.error_pct != null) {
-          const errVal = Number(ev.error_pct);
+        const hasInferredRef = !isLiveInf && !c.is_reset && (
+          (ev && ev.inferred_pct != null && ev.error_pct != null) ||
+          (c.inferred_remaining_pct != null && c.inferred_error_pct != null)
+        );
+        const intervalStr = c.prev_remaining_pct != null
+          ? `${Number(c.prev_remaining_pct).toFixed(isLiveInf ? 1 : 0)}% → ${Number(c.remaining_pct).toFixed(isLiveInf ? 1 : 0)}% (${c.is_reset ? 'Reset' : `-${Number(c.delta_pct).toFixed(1)}%`})`
+          : `${Number(c.remaining_pct).toFixed(0)}% (base)`;
+        let deltaCellHtml = esc(intervalStr);
+        let inferSubHtml = '';
+        if (hasInferredRef) {
+          const infPctVal = Number(ev && ev.inferred_pct != null ? ev.inferred_pct : c.inferred_remaining_pct);
+          const errVal = Number(ev && ev.error_pct != null ? ev.error_pct : c.inferred_error_pct);
           const errSign = errVal > 0 ? '+' : '';
-          const tip = String(ev.impact_tooltip || '');
-          const bStyle = ev.tone === 'danger' ? 'background:color-mix(in srgb,var(--status-danger) 18%,transparent);color:var(--status-danger);border-color:color-mix(in srgb,var(--status-danger) 45%,transparent);' : '';
-          inferSubHtml =
-            `<div style="margin-top:3px;display:flex;align-items:center;gap:4px;flex-wrap:wrap;">` +
-            `<span class="task-tip-wrap" tabindex="0">` +
-            `<span class="badge ${toneBadgeClass(ev.tone)}" style="font-size:9.5px;padding:1px 5px;cursor:help;${bStyle}">${esc(ev.label)} · ${ev.score}</span>` +
-            `<span class="meta-label" style="font-size:10.5px;margin-left:3px;">Inf. ${Number(ev.inferred_pct).toFixed(1)}% (${errSign}${errVal.toFixed(1)} pp) ⓘ</span>` +
-            `<span class="task-tip-pop" role="tooltip" style="max-width:320px;">` +
-            `<div class="task-tip-pop-head">Impacto no algoritmo</div>` +
-            `<div>${esc(tip)}</div>` +
-            `</span></span></div>`;
-        } else if (!isLiveInf && c.inferred_remaining_pct != null && c.inferred_error_pct != null) {
-          const errVal = Number(c.inferred_error_pct);
-          const errSign = errVal > 0 ? '+' : '';
-          const errColor = Math.abs(errVal) >= 3 ? 'var(--status-warn)' : 'var(--muted-fg)';
-          inferSubHtml = `<div class="meta-label" style="font-size:10.5px;margin-top:2px;color:${errColor};" title="Estimativa que o algoritmo tinha antes desta calibração manual">Inferido: ${Number(c.inferred_remaining_pct).toFixed(1)}% (${errSign}${errVal.toFixed(1)} pp)</div>`;
+          deltaCellHtml = `<strong>Inf. ${infPctVal.toFixed(1)}% → Real ${Number(c.remaining_pct).toFixed(0)}%</strong> <span style="opacity:0.9;">(${errSign}${errVal.toFixed(1)} pp)</span>`;
+          if (ev && ev.score != null) {
+            const tip = String(ev.impact_tooltip || '');
+            const bStyle = ev.tone === 'danger' ? 'background:color-mix(in srgb,var(--status-danger) 18%,transparent);color:var(--status-danger);border-color:color-mix(in srgb,var(--status-danger) 45%,transparent);' : '';
+            inferSubHtml =
+              `<div style="margin-top:3px;display:flex;align-items:center;gap:4px;flex-wrap:wrap;">` +
+              `<span class="task-tip-wrap" tabindex="0">` +
+              `<span class="badge ${toneBadgeClass(ev.tone)}" style="font-size:9.5px;padding:1px 5px;cursor:help;${bStyle}">${esc(ev.label)} · ${ev.score} ⓘ</span>` +
+              `<span class="task-tip-pop" role="tooltip" style="max-width:320px;">` +
+              `<div class="task-tip-pop-head">Impacto no algoritmo</div>` +
+              `<div>${esc(tip)}</div>` +
+              `</span></span>` +
+              `<span class="meta-label" style="font-size:10px;">Intervalo: ${esc(intervalStr)}</span>` +
+              `</div>`;
+          } else {
+            inferSubHtml = `<div class="meta-label" style="font-size:10px;margin-top:2px;">Intervalo: ${esc(intervalStr)}</div>`;
+          }
         }
         const modelsStr = (c.models_used || []).map((m) => `${m.model_id} (${m.tasks})`).join(', ') || (c.tasks_in_interval ? `${c.tasks_in_interval} tarefas` : '—');
         let ewmaHtml = c.ewma_after_pct_per_usd != null ? `${Number(c.ewma_after_pct_per_usd).toFixed(2)}%/USD` : '—';
@@ -1951,7 +1963,9 @@
         const chatHtml = pc ? formatChatCell(pc, extraChats) : '<span class="meta-label">—</span>';
         const agentsHtml = formatAgentsCell(Boolean(c.has_subagents || pc?.has_subagents), Number(pc?.subagent_count || 0), c.subagent_models || pc?.subagent_models || []);
         const actionHtml = isLiveInf
-          ? `<button class="btn btn-xs btn-fix-inf" data-qacc="${esc(c.account_id)}" data-qpool="${esc(c.pool)}" data-qwin="${esc(c.window_type)}" data-qpct="${Math.round(Number(c.remaining_pct || 0))}" type="button" title="Opcional: registrar valor real diretamente para esta janela">Ajustar</button>`
+          ? (isTaskInf
+              ? '<span class="meta-label">—</span>'
+              : `<button class="btn btn-xs btn-fix-inf" data-qacc="${esc(c.account_id)}" data-qpool="${esc(c.pool)}" data-qwin="${esc(c.window_type)}" data-qpct="${Math.round(Number(c.remaining_pct || 0))}" type="button" title="Opcional: registrar valor real diretamente para esta janela">Ajustar</button>`)
           : `<button class="btn btn-xs btn-del-cal" data-snap-id="${Number(c.id)}" type="button" title="Excluir registro">✕</button>`;
         tr.innerHTML =
           `<td class="tabular-nums">${esc(fmtSpDateTime(c.ts))}</td>` +
@@ -1960,7 +1974,7 @@
           `<td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;">${agentsHtml}</td>` +
           `<td>${pLbl} · ${wLbl}</td>` +
           `<td>${originHtml}</td>` +
-          `<td class="tabular-nums">${esc(deltaStr)}${inferSubHtml}</td>` +
+          `<td class="tabular-nums">${deltaCellHtml}${inferSubHtml}</td>` +
           `<td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(modelsStr)}">${esc(modelsStr)}</td>` +
           `<td class="tabular-nums">$${Number(c.interval_usd || 0).toFixed(3)}</td>` +
           `<td class="tabular-nums">${ewmaHtml}</td>` +

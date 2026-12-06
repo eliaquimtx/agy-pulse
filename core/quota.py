@@ -155,6 +155,8 @@ def score_inference_accuracy(
 
     short_summary = f"{label} ({score}/100) · Inf. {inf_r:.1f}% vs Real {real_disp}% ({sign}{err:.1f} pp)"
     return {
+        "pool": pool,
+        "window_type": window_type,
         "grade": grade,
         "label": label,
         "score": score,
@@ -1453,6 +1455,185 @@ def get_chats_agent_metadata(
     return result
 
 
+def _build_task_inference_entries(
+    conn: sqlite3.Connection,
+    *,
+    acc_id: str,
+    acc_label: str,
+    pool: str,
+    win: str,
+    since_ts: str,
+    until_ts: str | None,
+    start_pct: float,
+    target_end_pct: float,
+    eff_rate: float,
+    is_open_interval: bool,
+    auto_rolled: bool = False,
+) -> list[dict[str, object]]:
+    """Build chronological task-level inferred quota steps synchronized with live inference."""
+    pool_filter = (
+        "(LOWER(t.model_id) LIKE '%claude%' OR LOWER(t.model_id) LIKE '%gpt%')"
+        if pool == "claude_gpt"
+        else "(LOWER(t.model_id) NOT LIKE '%claude%' AND LOWER(t.model_id) NOT LIKE '%gpt%')"
+    )
+    until_clause = "AND COALESCE(t.ended_at, t.started_at) <= ?" if until_ts else ""
+    params: list[object] = [acc_id, since_ts]
+    if until_ts:
+        params.append(until_ts)
+
+    t_rows = conn.execute(
+        f"""
+        SELECT
+            t.id,
+            t.conversation_id,
+            t.model_id,
+            COALESCE(t.ended_at, t.started_at) AS task_ts,
+            (t.usd_equivalent + COALESCE(t.subagent_usd_equivalent, 0.0)) AS total_usd,
+            (t.input_tokens + t.cache_read_tokens + t.output_tokens) AS total_tokens
+        FROM tasks t
+        LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+        WHERE COALESCE(s.is_subagent, 0) = 0
+          AND t.account_id = ?
+          AND COALESCE(t.ended_at, t.started_at) > ?
+          {until_clause}
+          AND {pool_filter}
+        ORDER BY COALESCE(t.ended_at, t.started_at) ASC, t.id ASC
+        """,
+        params,
+    ).fetchall()
+
+    tasks_list = [dict(r) for r in t_rows if float(r["total_usd"] or 0.0) > 0.001]
+    if not tasks_list:
+        return []
+
+    raw_usd_total = sum(float(t["total_usd"] or 0.0) for t in tasks_list)
+    if raw_usd_total <= 0.001:
+        return []
+    total_drop = max(0.0, round(start_pct - target_end_pct, 4))
+
+    chat_ids = list({str(t["conversation_id"]) for t in tasks_list if t.get("conversation_id")})
+    chat_meta_map = get_chats_agent_metadata(conn, chat_ids)
+
+    # Group tiny micro-tasks (< 0.2 pp drop) into the next meaningful step so the table stays clean
+    chunks: list[list[dict[str, object]]] = []
+    cur_chunk: list[dict[str, object]] = []
+    cur_drop = 0.0
+    for idx, t in enumerate(tasks_list):
+        cur_chunk.append(t)
+        t_usd = float(t["total_usd"] or 0.0)
+        cur_drop += (total_drop * (t_usd / raw_usd_total)) if total_drop > 0 else 0.0
+        is_last = idx == len(tasks_list) - 1
+        if is_last or cur_drop >= 0.2:
+            chunks.append(cur_chunk)
+            cur_chunk = []
+            cur_drop = 0.0
+    if cur_chunk:
+        chunks.append(cur_chunk)
+
+    out: list[dict[str, object]] = []
+    running_pct = round(start_pct, 1)
+    cum_usd = 0.0
+    for c_idx, ch in enumerate(chunks):
+        is_last_chunk = c_idx == len(chunks) - 1
+        ch_usd = round(sum(float(t["total_usd"] or 0.0) for t in ch), 4)
+        ch_tokens = int(sum(int(t["total_tokens"] or 0) for t in ch))
+        cum_usd += ch_usd
+        if is_last_chunk:
+            next_pct = round(target_end_pct, 1)
+        else:
+            next_pct = round(
+                max(target_end_pct, min(start_pct, start_pct - total_drop * (cum_usd / raw_usd_total))),
+                1,
+            )
+        step_delta = round(max(0.0, running_pct - next_pct), 1)
+        if not is_last_chunk and step_delta <= 0.0:
+            continue
+
+        by_model: dict[str, dict[str, object]] = {}
+        by_chat: dict[str, dict[str, object]] = {}
+        for t in ch:
+            mid = str(t.get("model_id") or "")
+            u = float(t.get("total_usd") or 0.0)
+            if mid:
+                m_ent = by_model.setdefault(mid, {"model_id": mid, "tasks": 0, "usd": 0.0})
+                m_ent["tasks"] = int(m_ent["tasks"]) + 1
+                m_ent["usd"] = round(float(m_ent["usd"]) + u, 4)
+            cid = str(t.get("conversation_id") or "")
+            if cid:
+                c_ent = by_chat.setdefault(cid, {"cid": cid, "tasks": 0, "usd": 0.0})
+                c_ent["tasks"] = int(c_ent["tasks"]) + 1
+                c_ent["usd"] = round(float(c_ent["usd"]) + u, 4)
+
+        models_used = sorted(by_model.values(), key=lambda x: float(x["usd"]), reverse=True)[:4]
+        chats_sorted = sorted(
+            by_chat.values(), key=lambda x: (float(x["usd"]), int(x["tasks"])), reverse=True
+        )[:4]
+        chats_used: list[dict[str, object]] = []
+        for cs in chats_sorted:
+            cid = str(cs["cid"])
+            meta = chat_meta_map.get(cid) or {}
+            chats_used.append(
+                {
+                    "conversation_id": cid,
+                    "chat_short_id": meta.get("chat_short_id", cid[:8]),
+                    "chat_title": meta.get("chat_title", ""),
+                    "project_name": meta.get("project_name", ""),
+                    "repo_name": meta.get("repo_name", ""),
+                    "chat_label": meta.get("chat_label", f"Chat {cid[:8]}"),
+                    "tasks": int(cs["tasks"]),
+                    "usd": float(cs["usd"]),
+                    "has_subagents": bool(meta.get("has_subagents", False)),
+                    "subagent_count": int(meta.get("subagent_count") or 0),
+                    "agent_mode": str(meta.get("agent_mode") or "single"),
+                    "subagent_models": list(meta.get("subagent_models") or []),
+                }
+            )
+        primary_chat = chats_used[0] if chats_used else None
+        sub_models = sorted({m for item in chats_used for m in (item.get("subagent_models") or [])})
+        has_sub = any(bool(item.get("has_subagents")) for item in chats_used)
+        chunk_ts = str(ch[-1].get("task_ts") or _utc_now_iso())
+        is_latest_open = is_open_interval and is_last_chunk
+        out.append(
+            {
+                "id": None,
+                "is_live_inference": True,
+                "ts": chunk_ts,
+                "account_id": acc_id,
+                "account_label": acc_label,
+                "pool": pool,
+                "window_type": win,
+                "remaining_pct": next_pct,
+                "prev_remaining_pct": running_pct,
+                "delta_pct": step_delta,
+                "is_reset": auto_rolled and c_idx == 0,
+                "source": "live_inference" if is_latest_open else "task_inference",
+                "origin_kind": "inferred",
+                "origin_label": (
+                    "Inferida (algoritmo · ao vivo)"
+                    if is_latest_open
+                    else "Inferida (algoritmo · por tarefa)"
+                ),
+                "inferred_remaining_pct": next_pct,
+                "inferred_error_pct": None,
+                "rate_before_pct_per_usd": None,
+                "rate_after_pct_per_usd": round(float(eff_rate), 3),
+                "auto_adjusted": False,
+                "tasks_in_interval": len(ch),
+                "interval_usd": ch_usd,
+                "interval_tokens": ch_tokens,
+                "models_used": models_used,
+                "chats_used": chats_used,
+                "primary_chat": primary_chat,
+                "has_subagents": has_sub,
+                "subagent_models": sub_models,
+                "observed_pct_per_usd": None,
+                "ewma_after_pct_per_usd": round(float(eff_rate), 3),
+            }
+        )
+        running_pct = next_pct
+    return out
+
+
 def get_calibration_history(
     conn: sqlite3.Connection,
     account_id: str | None = None,
@@ -1490,6 +1671,7 @@ def get_calibration_history(
     prev_by_key: dict[tuple[str, str, str], dict[str, object]] = {}
     ewma_by_key: dict[tuple[str, str, str], float | None] = {}
     entries: list[dict[str, object]] = []
+    closed_interval_specs: list[dict[str, object]] = []
 
     for r in rows:
         acc_id = str(r["account_id"])
@@ -1707,6 +1889,28 @@ def get_calibration_history(
             if origin_kind == "manual"
             else None
         )
+        if (
+            include_live_inferences
+            and prev is not None
+            and not is_reset
+            and interval_usd > 0.001
+            and inferred_rem_pct is not None
+            and rate_before is not None
+            and rate_before > 0.0
+        ):
+            closed_interval_specs.append(
+                {
+                    "acc_id": acc_id,
+                    "acc_label": acc_labels.get(acc_id, acc_id),
+                    "pool": pool,
+                    "win": win,
+                    "since_ts": str(prev["ts"]),
+                    "until_ts": ts,
+                    "start_pct": float(prev["remaining_pct"]),
+                    "target_end_pct": float(inferred_rem_pct),
+                    "eff_rate": float(rate_before),
+                }
+            )
         prev_by_key[key] = {"ts": ts, "remaining_pct": rem_pct}
         entries.append(
             {
@@ -1743,9 +1947,26 @@ def get_calibration_history(
             }
         )
 
-    # Append active live inferences (since latest snapshot) so inferences stay visible in calibration history
+    # Append task-level inferences (for recent closed intervals + open live intervals)
+    # so the history table stays 100% synchronized with the live progression shown in "Agora"
     live_entries: list[dict[str, object]] = []
     if include_live_inferences:
+        for spec in closed_interval_specs[-10:]:
+            live_entries.extend(
+                _build_task_inference_entries(
+                    conn,
+                    acc_id=str(spec["acc_id"]),
+                    acc_label=str(spec["acc_label"]),
+                    pool=str(spec["pool"]),
+                    win=str(spec["win"]),
+                    since_ts=str(spec["since_ts"]),
+                    until_ts=str(spec["until_ts"]),
+                    start_pct=float(spec["start_pct"]),
+                    target_end_pct=float(spec["target_end_pct"]),
+                    eff_rate=float(spec["eff_rate"]),
+                    is_open_interval=False,
+                )
+            )
         now_dt = datetime.now(timezone.utc)
         for (acc_id, pool, win), last_snap in prev_by_key.items():
             last_ts = str(last_snap["ts"])
@@ -1764,73 +1985,24 @@ def get_calibration_history(
             if usd_since <= 0.001:
                 continue
             est_rem = round(max(0.0, min(100.0, eff_base_pct - float(cons["est_drop_pct"]))), 1)
-            est_delta = round(eff_base_pct - est_rem, 1)
-            pool_filter = (
-                "(LOWER(t.model_id) LIKE '%claude%' OR LOWER(t.model_id) LIKE '%gpt%')"
-                if pool == "claude_gpt"
-                else "(LOWER(t.model_id) NOT LIKE '%claude%' AND LOWER(t.model_id) NOT LIKE '%gpt%')"
+            open_steps = _build_task_inference_entries(
+                conn,
+                acc_id=acc_id,
+                acc_label=acc_labels.get(acc_id, acc_id),
+                pool=pool,
+                win=win,
+                since_ts=eff_since_ts,
+                until_ts=None,
+                start_pct=eff_base_pct,
+                target_end_pct=est_rem,
+                eff_rate=float(cons["effective_rate"]),
+                is_open_interval=True,
+                auto_rolled=auto_rolled,
             )
-            m_rows = conn.execute(
-                f"""
-                SELECT t.model_id, COUNT(*) AS c, ROUND(SUM(t.usd_equivalent + COALESCE(t.subagent_usd_equivalent, 0.0)), 4) AS usd
-                FROM tasks t
-                LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
-                WHERE COALESCE(s.is_subagent, 0) = 0
-                  AND t.account_id = ?
-                  AND COALESCE(t.ended_at, t.started_at) > ?
-                  AND {pool_filter}
-                GROUP BY t.model_id
-                ORDER BY usd DESC
-                LIMIT 4
-                """,
-                (acc_id, eff_since_ts),
-            ).fetchall()
-            live_models = [
-                {"model_id": str(mr["model_id"]), "tasks": int(mr["c"] or 0), "usd": float(mr["usd"] or 0.0)}
-                for mr in m_rows
-            ]
-            c_rows = conn.execute(
-                f"""
-                SELECT t.conversation_id, COUNT(*) AS c, ROUND(SUM(t.usd_equivalent + COALESCE(t.subagent_usd_equivalent, 0.0)), 4) AS usd
-                FROM tasks t
-                LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
-                WHERE COALESCE(s.is_subagent, 0) = 0
-                  AND t.account_id = ?
-                  AND COALESCE(t.ended_at, t.started_at) > ?
-                  AND {pool_filter}
-                GROUP BY t.conversation_id
-                ORDER BY usd DESC, c DESC
-                LIMIT 4
-                """,
-                (acc_id, eff_since_ts),
-            ).fetchall()
-            chat_ids = [str(cr["conversation_id"]) for cr in c_rows if cr["conversation_id"]]
-            chat_meta_map = get_chats_agent_metadata(conn, chat_ids)
-            live_chats: list[dict[str, object]] = []
-            for cr in c_rows:
-                cid = str(cr["conversation_id"] or "")
-                if not cid:
-                    continue
-                meta = chat_meta_map.get(cid) or {}
-                live_chats.append(
-                    {
-                        "conversation_id": cid,
-                        "chat_short_id": meta.get("chat_short_id", cid[:8]),
-                        "chat_title": meta.get("chat_title", ""),
-                        "project_name": meta.get("project_name", ""),
-                        "repo_name": meta.get("repo_name", ""),
-                        "chat_label": meta.get("chat_label", f"Chat {cid[:8]}"),
-                        "tasks": int(cr["c"] or 0),
-                        "usd": float(cr["usd"] or 0.0),
-                        "has_subagents": bool(meta.get("has_subagents", False)),
-                        "subagent_count": int(meta.get("subagent_count") or 0),
-                        "agent_mode": str(meta.get("agent_mode") or "single"),
-                        "subagent_models": list(meta.get("subagent_models") or []),
-                    }
-                )
-            live_primary = live_chats[0] if live_chats else None
-            live_sub_models = sorted({m for ch in live_chats for m in (ch.get("subagent_models") or [])})
-            live_has_sub = any(bool(ch.get("has_subagents")) for ch in live_chats)
+            if open_steps:
+                live_entries.extend(open_steps)
+                continue
+            est_delta = round(eff_base_pct - est_rem, 1)
             live_ts = str(cons.get("last_task_ts") or _utc_now_iso())
             live_entries.append(
                 {
@@ -1856,11 +2028,11 @@ def get_calibration_history(
                     "tasks_in_interval": int(cons["tasks"]),
                     "interval_usd": usd_since,
                     "interval_tokens": 0,
-                    "models_used": live_models,
-                    "chats_used": live_chats,
-                    "primary_chat": live_primary,
-                    "has_subagents": live_has_sub,
-                    "subagent_models": live_sub_models,
+                    "models_used": [],
+                    "chats_used": [],
+                    "primary_chat": None,
+                    "has_subagents": False,
+                    "subagent_models": [],
                     "observed_pct_per_usd": None,
                     "ewma_after_pct_per_usd": round(float(cons["effective_rate"]), 3),
                 }
@@ -1868,15 +2040,17 @@ def get_calibration_history(
         live_entries.sort(key=lambda item: str(item.get("ts") or ""), reverse=True)
 
     entries.reverse()
-    combined = live_entries + entries
+    max_entries = max(1, int(limit))
+    kept_closed = entries[:max_entries]
+    combined = live_entries + kept_closed
     combined.sort(
         key=lambda item: (
             str(item.get("ts") or ""),
-            1 if item.get("is_live_inference") else 0,
+            2 if item.get("source") == "live_inference" else (1 if not item.get("is_live_inference") else 0),
         ),
         reverse=True,
     )
-    return combined[: max(1, int(limit))]
+    return combined[: max(max_entries, len(kept_closed) + min(len(live_entries), 60))]
 
 
 _CONCURRENCY_CATEGORY_PRIORITY: dict[str, float] = {

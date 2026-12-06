@@ -490,10 +490,10 @@ def build_notifications(
         if isinstance(preds, dict):
             active_acc = str(global_state.get("active_account_id") or "acc-1")
             runway_warn_pct = float(thr.get("runwayBreachProbWarnPct", 65))
-            surplus_min_pct = float(thr.get("surplusMinPct", 25))
+            surplus_min_pct = float(thr.get("surplusMinPct", 20))
             surplus_max_h = float(thr.get("surplusMaxHoursToReset", 2.0))
             ctx_forecast_turns = int(thr.get("contextForecastTurns", 3))
-            rework_warn_score = float(thr.get("reworkRiskWarnScore", 65))
+            rework_warn_score = float(thr.get("reworkRiskWarnScore", 70))
 
             # 7a. quotaRunwayRisk
             if cats.get("quotaRunwayRisk", True):
@@ -511,7 +511,9 @@ def build_notifications(
                             bucket = int(breach_prob // 10) * 10
                             nid = f"pred-runway:{active_acc}:{pool_key}:{bucket}"
                             if nid not in dismissed:
-                                p50_m = pdata.get("runway_p50_min")
+                                p50_m = pdata.get("exhaust_minutes_p50")
+                                if p50_m is None:
+                                    p50_m = pdata.get("runway_p50_min")
                                 eta_str = f" (~{int(round(float(p50_m)))} min P50)" if p50_m is not None else ""
                                 items.append(
                                     {
@@ -537,14 +539,19 @@ def build_notifications(
                 pacing_obj = preds.get("pacing")
                 pacing_pools: dict[str, Any] = {}
                 if isinstance(pacing_obj, dict):
-                    if isinstance(pacing_obj.get("pools"), dict):
+                    if isinstance(pacing_obj.get("surplus_by_pool"), dict):
+                        pacing_pools = pacing_obj["surplus_by_pool"]
+                    elif isinstance(pacing_obj.get("pools"), dict):
                         pacing_pools = pacing_obj["pools"]
                     elif isinstance(pacing_obj.get("by_pool"), dict):
                         pacing_pools = pacing_obj["by_pool"]
                 for pool_key, pdata in pacing_pools.items():
                     if not isinstance(pdata, dict):
                         continue
-                    surplus_pct = float(pdata.get("projected_surplus_pct", pdata.get("surplus_pct")) or 0.0)
+                    raw_surplus = pdata.get("projected_remaining_at_reset_p50")
+                    if raw_surplus is None:
+                        raw_surplus = pdata.get("projected_surplus_pct", pdata.get("surplus_pct"))
+                    surplus_pct = float(raw_surplus or 0.0)
                     hours_left = pdata.get("hours_to_reset")
                     if hours_left is None:
                         continue
@@ -628,7 +635,13 @@ def build_notifications(
                             nid = f"pred-rework:{conv_short}:{bucket}"
                             if nid not in dismissed:
                                 reasons = rework.get("reasons") or []
-                                reason_txt = "; ".join(str(r) for r in reasons[:2]) if isinstance(reasons, list) and reasons else "Sinais de retrabalho detectados nas últimas interações."
+                                single_reason = str(rework.get("reason") or "").strip()
+                                if isinstance(reasons, list) and reasons:
+                                    reason_txt = "; ".join(str(r) for r in reasons[:2])
+                                elif single_reason:
+                                    reason_txt = single_reason
+                                else:
+                                    reason_txt = "Sinais de retrabalho detectados nas últimas interações."
                                 item_rw: dict[str, Any] = {
                                     "id": nid,
                                     "kind": "predictive",

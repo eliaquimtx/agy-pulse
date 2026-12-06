@@ -545,6 +545,8 @@ def app_reload_plugin() -> dict[str, Any]:
         "core.transcript",
         "core.bandit",
         "core.intent",
+        "core.llm_refiner",
+        "core.predictor",
         "core.notifications",
         "core.queries",
     ]
@@ -645,13 +647,20 @@ def app_get_prediction_overview(
 def app_simulate_prompt(
     prompt_text: str = "",
     project_name: str = "",
+    repo_name: str = "",
     context_tokens: int = 0,
     execution_mode: str = "auto",
+    current_model_id: str = "",
     use_llm_refiner: bool = False,
+    manual_override: dict[str, Any] | None = None,
     mode: str = "single",
-    items: list[dict[str, Any]] | None = None,
+    prompts: list[str] | None = None,
+    items: list[Any] | None = None,
+    hypothetical_chats: list[dict[str, Any]] | None = None,
     extra_chats: int | None = None,
     pool: str = "gemini",
+    tier: str = "",
+    category: str = "",
     model_id: str = "",
     account_id: str = "",
     db_path: Path | None = None,
@@ -661,16 +670,26 @@ def app_simulate_prompt(
     payload: dict[str, object] = {
         "prompt_text": prompt_text,
         "project_name": project_name,
+        "repo_name": repo_name,
         "context_tokens": context_tokens,
         "execution_mode": execution_mode,
+        "current_model_id": current_model_id,
         "use_llm_refiner": use_llm_refiner,
         "mode": mode,
         "pool": pool,
+        "tier": tier,
+        "category": category,
         "model_id": model_id,
         "account_id": account_id,
     }
+    if manual_override is not None:
+        payload["manual_override"] = manual_override
+    if prompts is not None:
+        payload["prompts"] = prompts
     if items is not None:
         payload["items"] = items
+    if hypothetical_chats is not None:
+        payload["hypothetical_chats"] = hypothetical_chats
     if extra_chats is not None:
         payload["extra_chats"] = extra_chats
     return queries.handle_simulate_prompt(
@@ -682,7 +701,9 @@ def app_simulate_prompt(
 
 def app_test_llm_refiner(
     provider: str = "",
+    endpoint: str = "",
     base_url: str = "",
+    mode: str = "",
     model: str = "",
     api_key_env_var: str = "",
     timeout_sec: float | None = None,
@@ -692,8 +713,12 @@ def app_test_llm_refiner(
     override: dict[str, object] = {}
     if provider:
         override["provider"] = provider
-    if base_url:
-        override["baseUrl"] = base_url
+    if endpoint:
+        override["endpoint"] = endpoint
+    elif base_url:
+        override["endpoint"] = base_url
+    if mode:
+        override["mode"] = mode
     if model:
         override["model"] = model
     if api_key_env_var:
@@ -1127,6 +1152,104 @@ def build_fastmcp_server() -> Any:
     @server.tool(name="app_reload_plugin", meta=APP_ONLY_META)
     def _tool_app_reload_plugin() -> dict[str, Any]:
         return app_reload_plugin()
+
+    @server.tool(name="simulate_prompt_cost", title="Simulate Prompt Cost")
+    def _tool_simulate_prompt_cost(
+        prompt_text: str,
+        project_name: str = "",
+        context_tokens: int = 0,
+        execution_mode: str = "auto",
+        use_llm_refiner: bool = False,
+    ) -> dict[str, Any]:
+        return simulate_prompt_cost(
+            prompt_text=prompt_text,
+            project_name=project_name,
+            context_tokens=context_tokens,
+            execution_mode=execution_mode,
+            use_llm_refiner=use_llm_refiner,
+        )
+
+    @server.tool(name="get_quota_forecast", title="Get Quota Forecast")
+    def _tool_get_quota_forecast(account_id: str = "") -> dict[str, Any]:
+        return get_quota_forecast(account_id=account_id)
+
+    @server.tool(name="app_get_prediction_overview", meta=APP_ONLY_META)
+    def _tool_app_get_prediction_overview(
+        account_id: str = "",
+        conversation_id: str = "",
+        days: int = 30,
+    ) -> dict[str, Any]:
+        return app_get_prediction_overview(
+            account_id=account_id,
+            conversation_id=conversation_id,
+            days=days,
+        )
+
+    @server.tool(name="app_simulate_prompt", meta=APP_ONLY_META)
+    def _tool_app_simulate_prompt(
+        prompt_text: str = "",
+        project_name: str = "",
+        repo_name: str = "",
+        context_tokens: int = 0,
+        execution_mode: str = "auto",
+        current_model_id: str = "",
+        use_llm_refiner: bool = False,
+        manual_override: dict[str, Any] | None = None,
+        mode: str = "single",
+        prompts: list[str] | None = None,
+        items: list[Any] | None = None,
+        hypothetical_chats: list[dict[str, Any]] | None = None,
+        extra_chats: int | None = None,
+        pool: str = "gemini",
+        tier: str = "",
+        category: str = "",
+        model_id: str = "",
+        account_id: str = "",
+    ) -> dict[str, Any]:
+        return app_simulate_prompt(
+            prompt_text=prompt_text,
+            project_name=project_name,
+            repo_name=repo_name,
+            context_tokens=context_tokens,
+            execution_mode=execution_mode,
+            current_model_id=current_model_id,
+            use_llm_refiner=use_llm_refiner,
+            manual_override=manual_override,
+            mode=mode,
+            prompts=prompts,
+            items=items,
+            hypothetical_chats=hypothetical_chats,
+            extra_chats=extra_chats,
+            pool=pool,
+            tier=tier,
+            category=category,
+            model_id=model_id,
+            account_id=account_id,
+        )
+
+    @server.tool(name="app_test_llm_refiner", meta=APP_ONLY_META)
+    def _tool_app_test_llm_refiner(
+        provider: str = "",
+        endpoint: str = "",
+        base_url: str = "",
+        mode: str = "",
+        model: str = "",
+        api_key_env_var: str = "",
+        timeout_sec: float | None = None,
+    ) -> dict[str, Any]:
+        return app_test_llm_refiner(
+            provider=provider,
+            endpoint=endpoint,
+            base_url=base_url,
+            mode=mode,
+            model=model,
+            api_key_env_var=api_key_env_var,
+            timeout_sec=timeout_sec,
+        )
+
+    @server.tool(name="app_refine_history", meta=APP_ONLY_META)
+    def _tool_app_refine_history(limit: int = 20) -> dict[str, Any]:
+        return app_refine_history(limit=limit)
 
     return server
 

@@ -467,6 +467,10 @@
           const hudPrefs = cfg.uiPrefs && cfg.uiPrefs.hud;
           if (hudPrefs && typeof hudPrefs === 'object') {
             if (hudPrefs.essTab) selectEssTab(hudPrefs.essTab, false);
+            if (hudPrefs.notifKindFilter) {
+              window.__hudNotifKind = String(hudPrefs.notifKindFilter);
+              document.querySelectorAll('[data-hud-kind]').forEach((b) => b.classList.toggle('active', b.getAttribute('data-hud-kind') === window.__hudNotifKind));
+            }
             if (typeof hudPrefs.alwaysOnTop === 'boolean' && hudPrefs.alwaysOnTop !== pinned) {
               pinned = hudPrefs.alwaysOnTop;
               if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_always_on_top === 'function') {
@@ -575,24 +579,47 @@
         renderEssentialRec(g.recommendation || {});
 
         const predCard = document.getElementById('hud-pred-card');
-        if (predCard && g.predictions) {
+        if (predCard && g.predictions && Object.keys(g.predictions).length) {
           predCard.style.display = 'flex';
-          const pools = Object.values((g.predictions.runway && g.predictions.runway.pools) || g.predictions.runway || {});
-          const p0 = pools[0] || {};
-          const p50 = p0.p50_hours != null ? `${Number(p0.p50_hours).toFixed(1)}h` : '—';
-          const p85 = p0.p85_hours != null ? `${Number(p0.p85_hours).toFixed(1)}h` : '—';
-          const pace = g.predictions.pacing || {};
-          document.getElementById('hud-pred-badge').textContent = pace.surplus_pct != null ? `Sobra +${Number(pace.surplus_pct).toFixed(0)}%` : (p0.risk_level || 'ok');
-          document.getElementById('hud-pred-summary').textContent = `Runway P50–P85: ${p50} – ${p85}`;
-          const bf = (c && c.behavior_forecast) || {};
-          document.getElementById('hud-pred-chat').textContent = bf.turns_until_compact != null ? `~${bf.turns_until_compact} turnos p/ /compact` : 'Contexto livre';
+          const fmtHm = (mins) => {
+            if (mins == null || !Number.isFinite(Number(mins))) return '—';
+            const m = Math.max(0, Math.round(Number(mins)));
+            return m >= 60 ? `${(m / 60).toFixed(1)}h` : `${m}m`;
+          };
+          const poolsObj = g.predictions.runway_by_pool || (g.predictions.forecast && g.predictions.forecast.pools) || {};
+          const entries = Object.entries(poolsObj).sort((a, b) => {
+            const cd = Number(Boolean(b[1]?.calibrated_5h)) - Number(Boolean(a[1]?.calibrated_5h));
+            return cd !== 0 ? cd : (Number(b[1]?.breach_prob_pct || 0) - Number(a[1]?.breach_prob_pct || 0));
+          });
+          const [pk, p0] = entries[0] || ['gemini', {}];
+          const p50 = fmtHm(p0.exhaust_minutes_p50);
+          const p85 = fmtHm(p0.exhaust_minutes_p85);
+          const breach = Number(p0.breach_prob_pct || 0);
+          const sMap = (g.predictions.pacing && g.predictions.pacing.surplus_by_pool) || {};
+          const sPool = sMap[pk] || Object.values(sMap).find((x) => x && x.surplus_alert) || {};
+          document.getElementById('hud-pred-badge').textContent = sPool.surplus_alert
+            ? `Sobra +${Number(sPool.projected_remaining_at_reset_p50 || 0).toFixed(0)}%`
+            : `${breach.toFixed(0)}% risco`;
+          document.getElementById('hud-pred-summary').textContent = p0.exhaust_minutes_p50 != null
+            ? `Runway P50–P85: ${p50} – ${p85}`
+            : (p0.calibrated_5h ? `Cota 5h: ${Number(p0.remaining_5h_pct || 0).toFixed(0)}% livre` : 'Runway: sem calibração');
+          const bf = (c && c.behavior_forecast) || g.predictions.latest_chat_behavior || {};
+          const rw = bf.rework_loop || {};
+          const turnsTxt = bf.turns_to_150k != null
+            ? (bf.turns_to_150k === 0 ? 'Zona /compact agora' : `~${bf.turns_to_150k} turno(s) p/ /compact`)
+            : 'Contexto livre';
+          const rwTxt = rw.risk_score >= 45 ? ` · Loop ${rw.risk_score}/100` : '';
+          document.getElementById('hud-pred-chat').textContent = `${turnsTxt}${rwTxt}`;
         }
 
         const notif = g.notifications || {};
         const unread = Number(notif.unread_count || 0);
+        const rUnread = Number(notif.reactive_unread_count ?? unread);
+        const pUnread = Number(notif.predictive_unread_count ?? 0);
         const pBadge = document.getElementById('pill-bell-badge');
-        pBadge.textContent = String(unread);
+        pBadge.textContent = pUnread > 0 && rUnread > 0 ? `${rUnread}+${pUnread}` : String(unread);
         pBadge.classList.toggle('zero', unread <= 0);
+        pBadge.style.background = (rUnread === 0 && pUnread > 0) ? 'var(--pred-accent)' : '';
         document.getElementById('ess-alert-count').textContent = unread > 0 ? `(${unread})` : '';
 
         const nList = document.getElementById('ess-notif-list');
@@ -636,7 +663,8 @@
         btn.addEventListener('click', () => {
           window.__hudNotifKind = btn.getAttribute('data-hud-kind') || 'all';
           document.querySelectorAll('[data-hud-kind]').forEach((b) => b.classList.toggle('active', b.getAttribute('data-hud-kind') === window.__hudNotifKind));
-          if (typeof refresh === 'function') refresh();
+          apiPost('/api/settings', { uiPrefs: { hud: { notifKindFilter: window.__hudNotifKind } } }).catch(() => {});
+          if (lastState.global) syncCompactAndEssential(lastState.global, lastState.chat);
         });
       });
     })();

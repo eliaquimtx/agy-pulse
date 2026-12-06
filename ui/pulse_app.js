@@ -408,26 +408,50 @@
             <label style="font-size:11px;color:var(--muted-fg);">Categoria
               <select id="sim-category" class="select" style="width:100%;margin-top:3px;">
                 <option value="">Auto</option>
-                <option value="code_edit">code_edit</option>
-                <option value="debug">debug</option>
-                <option value="research">research</option>
-                <option value="plan">plan</option>
-                <option value="qa">qa</option>
+                <option value="plan_design">Planejamento / Arquitetura</option>
+                <option value="ui_frontend">Frontend / UI</option>
+                <option value="backend_logic">Backend / Lógica</option>
+                <option value="db_schema">Banco / Schema</option>
+                <option value="deploy_infra">Deploy / Infra</option>
+                <option value="test_verify">Testes / Verificação</option>
+                <option value="git_release">Git / Release</option>
+                <option value="debug_fix">Debug / Correção</option>
               </select>
             </label>
             <label style="font-size:11px;color:var(--muted-fg);">Escala
               <select id="sim-scale" class="select" style="width:100%;margin-top:3px;">
                 <option value="">Auto</option>
-                <option value="S">S</option>
-                <option value="M">M</option>
-                <option value="L">L</option>
-                <option value="XL">XL</option>
+                <option value="S">S (Pequena)</option>
+                <option value="M">M (Média)</option>
+                <option value="L">L (Grande)</option>
+                <option value="XL">XL (Muito grande)</option>
               </select>
             </label>
-            <label style="font-size:11px;color:var(--muted-fg);">Modo
+            <label style="font-size:11px;color:var(--muted-fg);">Execução
               <select id="sim-mode" class="select" style="width:100%;margin-top:3px;">
-                <option value="Fast">Fast</option>
-                <option value="Planning">Planning</option>
+                <option value="auto">Auto</option>
+                <option value="single">Single</option>
+                <option value="subagent">Subagent</option>
+                <option value="orchestrator">Orchestrator</option>
+                <option value="swarm">Swarm</option>
+              </select>
+            </label>
+          </div>
+          <div id="sim-conc-row" class="filter-grid" style="display:none;">
+            <label style="font-size:11px;color:var(--muted-fg);">Chats adicionais (+N)
+              <input id="sim-extra-chats" class="input tabular-nums" type="number" min="1" max="12" value="2" style="width:100%;margin-top:3px;" />
+            </label>
+            <label style="font-size:11px;color:var(--muted-fg);">Pool alvo
+              <select id="sim-conc-pool" class="select" style="width:100%;margin-top:3px;">
+                <option value="gemini">Gemini</option>
+                <option value="claude_gpt">Claude / GPT</option>
+              </select>
+            </label>
+            <label style="font-size:11px;color:var(--muted-fg);">Tier dos chats
+              <select id="sim-conc-tier" class="select" style="width:100%;margin-top:3px;">
+                <option value="T1">T1 (Heavy)</option>
+                <option value="T2" selected>T2 (Balanced)</option>
+                <option value="T3">T3 (Fast)</option>
               </select>
             </label>
           </div>
@@ -794,20 +818,20 @@
             <label style="font-size:11px;color:var(--muted-fg);">Modo
               <select id="predcfg-mode" class="select" style="width:100%;margin-top:3px;">
                 <option value="on_demand">Sob demanda</option>
-                <option value="hybrid">Híbrido</option>
+                <option value="auto_simulator">Auto no Simulador</option>
               </select>
             </label>
             <label style="font-size:11px;color:var(--muted-fg);">Provider
               <select id="predcfg-provider" class="select" style="width:100%;margin-top:3px;">
                 <option value="ollama">Ollama (Local)</option>
-                <option value="openai_compat">OpenAI-compatible</option>
-                <option value="gemini">Gemini API</option>
+                <option value="openai_compatible">OpenAI-compatible</option>
+                <option value="gemini_api">Gemini API</option>
               </select>
             </label>
             <label style="font-size:11px;color:var(--muted-fg);">Endpoint<input id="predcfg-endpoint" class="input" type="text" placeholder="http://127.0.0.1:11434" style="width:100%;margin-top:3px;" /></label>
             <label style="font-size:11px;color:var(--muted-fg);">Modelo<input id="predcfg-model" class="input" type="text" placeholder="qwen2.5:3b" style="width:100%;margin-top:3px;" /></label>
             <label style="font-size:11px;color:var(--muted-fg);">Env Var Chave<input id="predcfg-apiKeyEnvVar" class="input" type="text" placeholder="GEMINI_API_KEY" style="width:100%;margin-top:3px;" /></label>
-            <label style="font-size:11px;color:var(--muted-fg);">Timeout (s)<input id="predcfg-timeoutSec" class="input tabular-nums" type="number" min="1" max="30" value="4" style="width:100%;margin-top:3px;" /></label>
+            <label style="font-size:11px;color:var(--muted-fg);">Timeout (s)<input id="predcfg-timeoutSec" class="input tabular-nums" type="number" min="1" max="30" value="6" style="width:100%;margin-top:3px;" /></label>
           </div>
           <span id="predcfg-status" class="status-line"></span>
         </section>
@@ -1332,11 +1356,17 @@
       const unread = items.filter((x) => !x.read && !optimisticRead.has(x.id)).length;
       const badge = q('#notif-bell-badge');
       if (badge) {
-        badge.textContent = String(unread);
+        const reactiveUnread = items.filter((x) => !x.read && !optimisticRead.has(x.id) && (x.kind || 'reactive') !== 'predictive').length;
+        const predUnread = items.filter((x) => !x.read && !optimisticRead.has(x.id) && (x.kind || 'reactive') === 'predictive').length;
+        badge.textContent = predUnread > 0 && reactiveUnread > 0 ? `${reactiveUnread}+${predUnread}` : String(unread);
         badge.classList.toggle('zero', unread <= 0);
+        badge.style.background = (reactiveUnread === 0 && predUnread > 0) ? 'var(--pred-accent)' : '';
+        badge.title = `${reactiveUnread} reativa(s) · ${predUnread} previsão(ões)`;
       }
       const sub = q('#notif-drawer-sub');
-      if (sub) sub.textContent = `${items.length} alertas ativos · ${unread} não lidos${notif.quiet_active ? ' · Não Perturbe ativo' : ''}`;
+      const rUnr = items.filter((x) => !x.read && !optimisticRead.has(x.id) && (x.kind || 'reactive') !== 'predictive').length;
+      const pUnr = items.filter((x) => !x.read && !optimisticRead.has(x.id) && (x.kind || 'reactive') === 'predictive').length;
+      if (sub) sub.textContent = `${items.length} alertas ativos · ${rUnr} reativas · ${pUnr} previsões${notif.quiet_active ? ' · Não Perturbe ativo' : ''}`;
       const tAct = q('#btn-notif-tab-active');
       const tHist = q('#btn-notif-tab-history');
       if (tAct) tAct.textContent = `Ativas (${items.length})`;
@@ -1387,7 +1417,7 @@
         if (!item.read && !optimisticRead.has(item.id) && !seenToastIds.has(item.id)) {
           seenToastIds.add(item.id);
           const isPred = (item.kind || 'reactive') === 'predictive';
-          const predAllowed = !isPred || (predPolicy === 'all') || (predPolicy === 'high_only' && (item.severity === 'critical' || item.severity === 'warn'));
+          const predAllowed = !isPred || (predPolicy === 'all') || (predPolicy === 'high_only' && (item.severity === 'critical' || item.severity === 'warning' || item.severity === 'warn'));
           if (canToast && predAllowed && (notifInitialized || String(item.id).startsWith('test:') || item.severity === 'critical')) {
             showToastCard(item, Number(ncfg.toastDurationSec ?? 8));
             if (isPred) newPredCount += 1;
@@ -1754,6 +1784,24 @@
         notifDrawerTab = String(prefs.notifDrawerTab);
         if (q('#btn-notif-tab-active')) q('#btn-notif-tab-active').classList.toggle('active', notifDrawerTab !== 'history');
         if (q('#btn-notif-tab-history')) q('#btn-notif-tab-history').classList.toggle('active', notifDrawerTab === 'history');
+      }
+      if (prefs.notifKindFilter) {
+        notifKindFilter = String(prefs.notifKindFilter);
+        qa('.notif-filter-btn').forEach((b) => b.classList.toggle('active', b.dataset.kind === notifKindFilter));
+      }
+      if (prefs.predictSubMode) {
+        predictSubMode = String(prefs.predictSubMode);
+        qa('[data-sim-mode]').forEach((b) => b.classList.toggle('active', b.dataset.simMode === predictSubMode));
+        if (typeof syncSimModeUi === 'function') syncSimModeUi();
+      }
+      if (prefs.predictContextPreset && q('#sim-context-preset')) {
+        q('#sim-context-preset').value = String(prefs.predictContextPreset);
+      }
+      if (prefs.predictProject !== undefined && q('#sim-project')) {
+        q('#sim-project').dataset.prefVal = String(prefs.predictProject || '');
+        if (Array.from(q('#sim-project').options).some((o) => o.value === String(prefs.predictProject || ''))) {
+          q('#sim-project').value = String(prefs.predictProject || '');
+        }
       }
       if (surface !== 'aux' && prefs.pinnedConvId && !pinnedConvId) {
         pinnedConvId = String(prefs.pinnedConvId || '').trim();
@@ -2232,6 +2280,17 @@
       const tMode = cfg.themeMode || 'system';
       q('#set-themeMode').value = tMode;
       applyThemeMode(tMode);
+
+      const refCfg = cfg.predictor && cfg.predictor.llmRefiner;
+      if (refCfg && (!document.activeElement || !String(document.activeElement.id || '').startsWith('predcfg-'))) {
+        if (q('#predcfg-enabled')) q('#predcfg-enabled').checked = Boolean(refCfg.enabled);
+        if (q('#predcfg-mode')) q('#predcfg-mode').value = refCfg.mode || 'on_demand';
+        if (q('#predcfg-provider')) q('#predcfg-provider').value = refCfg.provider || 'ollama';
+        if (q('#predcfg-endpoint')) q('#predcfg-endpoint').value = refCfg.endpoint || 'http://127.0.0.1:11434';
+        if (q('#predcfg-model')) q('#predcfg-model').value = refCfg.model || 'qwen2.5:3b';
+        if (q('#predcfg-apiKeyEnvVar')) q('#predcfg-apiKeyEnvVar').value = refCfg.apiKeyEnvVar || 'GEMINI_API_KEY';
+        if (q('#predcfg-timeoutSec')) q('#predcfg-timeoutSec').value = String(refCfg.timeoutSec ?? 6);
+      }
 
       renderNotifications(state.notifications || {});
       if (lastChat) renderChatSection(lastChat, cfg);
@@ -3162,36 +3221,110 @@
     const btnOpenSim = q('#btn-agora-open-sim');
     if (btnOpenSim) btnOpenSim.addEventListener('click', () => switchTab('predict', true));
 
+    function syncSimModeUi() {
+      const concRow = q('#sim-conc-row');
+      const promptEl = q('#sim-prompt-input');
+      if (concRow) concRow.style.display = predictSubMode === 'concurrency' ? 'grid' : 'none';
+      if (promptEl) {
+        promptEl.placeholder = predictSubMode === 'batch'
+          ? 'Cole uma tarefa por linha (ex.: Bloco A: schema SQL\nBloco B: endpoints API\nBloco C: testes E2E)...'
+          : predictSubMode === 'concurrency'
+            ? 'Opcional: descreva o cenário paralelo (ou ajuste +N Chats, Pool e Tier abaixo)...'
+            : 'Cole seu prompt para estimar custo P50/P85, impacto na cota 5h e melhor modelo (0 tokens)...';
+      }
+    }
+    syncSimModeUi();
+
     qa('[data-sim-mode]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.simMode === predictSubMode);
       btn.addEventListener('click', () => {
         predictSubMode = btn.dataset.simMode || 'single';
         qa('[data-sim-mode]').forEach((b) => b.classList.toggle('active', b.dataset.simMode === predictSubMode));
+        syncSimModeUi();
         saveUiPrefs({ predictSubMode });
       });
     });
+
+    if (q('#sim-project')) {
+      q('#sim-project').addEventListener('change', () => saveUiPrefs({ predictProject: q('#sim-project').value || '' }));
+    }
+    if (q('#sim-context-preset')) {
+      q('#sim-context-preset').addEventListener('change', () => saveUiPrefs({ predictContextPreset: q('#sim-context-preset').value || 'fresh' }));
+    }
+
+    function fmtMinToHm(mins) {
+      if (mins == null || !Number.isFinite(Number(mins))) return '—';
+      const m = Math.max(0, Math.round(Number(mins)));
+      if (m >= 60) return `${(m / 60).toFixed(1)}h`;
+      return `${m}m`;
+    }
+
+    function contextPresetToTokens(preset) {
+      if (preset === 'mid') return 115000;
+      if (preset === 'heavy') return 205000;
+      return 0;
+    }
+
+    function populateSimProjects(projects) {
+      const sel = q('#sim-project');
+      if (!sel) return;
+      const cur = sel.value || sel.dataset.prefVal || '';
+      const uniq = Array.from(new Set((Array.isArray(projects) ? projects : []).map((x) => String(x || '').trim()).filter(Boolean)));
+      sel.innerHTML = '<option value="">Auto / Global</option>' + uniq.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
+      if (cur && uniq.includes(cur)) sel.value = cur;
+    }
 
     function renderPredictionStrip(gState) {
       const strip = q('#agora-pred-strip');
       if (!strip) return;
       const pred = (gState && gState.predictions) || null;
-      if (!pred) { strip.style.display = 'none'; return; }
+      if (!pred || !Object.keys(pred).length) { strip.style.display = 'none'; return; }
       strip.style.display = 'grid';
-      const rw = pred.runway || {};
-      const pools = Object.values(rw.pools || rw || {});
-      const firstPool = pools[0] || {};
-      const p50 = firstPool.p50_hours != null ? `${Number(firstPool.p50_hours).toFixed(1)}h` : '—';
-      const p85 = firstPool.p85_hours != null ? `${Number(firstPool.p85_hours).toFixed(1)}h` : '—';
-      q('#agora-pred-runway').textContent = `${p50} – ${p85}`;
-      q('#agora-pred-runway-sub').textContent = firstPool.risk_level ? `Risco: ${firstPool.risk_level}` : 'Estável';
+
+      const poolsObj = pred.runway_by_pool || (pred.forecast && pred.forecast.pools) || {};
+      const poolEntries = Object.entries(poolsObj);
+      // Prioritize calibrated pool with highest breach risk or gemini
+      const primaryEntry = poolEntries.sort((a, b) => {
+        const calDiff = Number(Boolean(b[1]?.calibrated_5h)) - Number(Boolean(a[1]?.calibrated_5h));
+        if (calDiff !== 0) return calDiff;
+        return Number(b[1]?.breach_prob_pct || 0) - Number(a[1]?.breach_prob_pct || 0);
+      })[0] || ['gemini', {}];
+      const [pKey, p0] = primaryEntry;
+      const pName = pKey === 'claude_gpt' ? 'Claude' : 'Gemini';
+      const p50 = fmtMinToHm(p0.exhaust_minutes_p50);
+      const p85 = fmtMinToHm(p0.exhaust_minutes_p85);
+      const breach = Number(p0.breach_prob_pct || 0);
       const pace = pred.pacing || {};
-      const surplus = pace.surplus_pct != null ? `+${Number(pace.surplus_pct).toFixed(0)}% sobra` : 'Em dia';
-      q('#agora-pred-envelope').textContent = surplus;
-      q('#agora-pred-envelope-sub').textContent = pace.recommendation || 'Ritmo equilibrado';
-      const chatBeh = (lastChat && lastChat.behavior_forecast) || {};
-      const turns = chatBeh.turns_until_compact != null ? `~${chatBeh.turns_until_compact} turnos p/ /compact` : 'Contexto livre';
+      const sMap = pace.surplus_by_pool || {};
+      const sPool = sMap[pKey] || Object.values(sMap).find((x) => x && x.surplus_alert) || {};
+      q('#agora-pred-runway').textContent = p0.exhaust_minutes_p50 != null ? `${p50} – ${p85}` : (p0.calibrated_5h ? `${Number(p0.remaining_5h_pct || 0).toFixed(0)}% livre` : 'Sem calibração');
+      q('#agora-pred-runway-sub').textContent = sPool.surplus_alert
+        ? `${pName}: Sobra +${Number(sPool.projected_remaining_at_reset_p50 || 0).toFixed(0)}%`
+        : `${pName} · ${breach.toFixed(0)}% risco estouro`;
+
+      const bind = String(p0.binding_constraint || 'none');
+      const bindLabel = bind === '5h' ? 'Limitante: 5h' : bind === 'weekly' ? 'Limitante: Semanal' : 'Folga 5h & Semanal';
+      const activePlans = Array.isArray(pred.active_plans_burndown)
+        ? pred.active_plans_burndown
+        : ((pred.forecast && pred.forecast.plan_burndown && pred.forecast.plan_burndown.active_plans) || []);
+      const planSum = activePlans.reduce((acc, pl) => acc + Number(pl.total_remaining_plan_pct_p50 || 0), 0);
+      q('#agora-pred-envelope').textContent = bindLabel;
+      q('#agora-pred-envelope-sub').textContent = activePlans.length
+        ? `${activePlans.length} plano(s): ~${planSum.toFixed(1)}% cota P50`
+        : (pace.spillover && pace.spillover.needed ? `Spillover → ${pace.spillover.recommended_target_label || pace.spillover.recommended_target_pool || 'outra conta'}` : 'Sem planos pendentes');
+
+      const chatBeh = (lastChat && lastChat.behavior_forecast) || pred.latest_chat_behavior || {};
+      const turns = chatBeh.turns_to_150k != null
+        ? (chatBeh.turns_to_150k === 0 ? 'Zona /compact agora' : `~${chatBeh.turns_to_150k} turno(s) p/ /compact`)
+        : 'Contexto livre';
+      const rw = chatBeh.rework_loop || {};
       q('#agora-pred-chat').textContent = turns;
-      q('#agora-pred-chat-sub').textContent = chatBeh.rework_risk ? `Retrabalho: ${chatBeh.rework_risk}` : 'Sem loop detectado';
+      q('#agora-pred-chat-sub').textContent = rw.risk_score >= 45
+        ? `Retrabalho ${rw.risk_score}/100 (${rw.status})`
+        : 'Sem loop detectado';
+
+      const sessProjs = (gState.recent_sessions || []).map((s) => s.repo_name || s.project_name).filter(Boolean);
+      if (sessProjs.length) populateSimProjects(sessProjs);
     }
 
     async function loadPredictOverview() {
@@ -3200,76 +3333,212 @@
         if (!res.ok) return;
         const data = await res.json();
         predictLoaded = true;
-        const rwGrid = q('#pred-runway-grid');
-        const pools = data.runway || {};
+        if (Array.isArray(data.projects)) populateSimProjects(data.projects);
+
+        const fc = data.forecast || {};
+        const pools = fc.pools || {};
         const poolEntries = Object.entries(pools);
-        q('#pred-runway-badge').textContent = `${poolEntries.length} pools`;
+        q('#pred-runway-badge').textContent = `${poolEntries.length} pools · conf. ${Math.round(Number(fc.confidence || 0) * 100)}%`;
+        const rwGrid = q('#pred-runway-grid');
         rwGrid.innerHTML = poolEntries.length ? poolEntries.map(([name, p]) => {
-          const p50 = Number(p.p50_hours || 0);
-          const p85 = Number(p.p85_hours || 0);
-          const resetH = Number(p.hours_until_reset || 5);
-          const pct = Math.min(100, Math.max(5, (p50 / Math.max(1, resetH)) * 100));
-          return `<div class="kpi-mini"><div class="row"><strong>${esc(name)}</strong><span class="badge ${p.risk_level === 'high' ? 'badge-danger' : 'badge-subtle'}">${esc(p.risk_level || 'low')}</span></div>` +
-            `<div class="tabular-nums" style="font-size:11px;margin:3px 0;">P50: ${p50.toFixed(1)}h · P85: ${p85.toFixed(1)}h · Reset: ${resetH.toFixed(1)}h</div>` +
-            `<div class="runway-range-bar"><div class="runway-range-fill" style="width:${pct.toFixed(0)}%;"></div><div class="runway-reset-marker" style="left:85%;"></div></div></div>`;
+          const pLbl = name === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
+          const p50m = p.exhaust_minutes_p50;
+          const p85m = p.exhaust_minutes_p85;
+          const resetH = p.hours_to_reset != null ? Number(p.hours_to_reset) : null;
+          const breach = Number(p.breach_prob_pct || 0);
+          const badgeCls = breach >= 85 ? 'badge-danger' : breach >= 65 ? 'badge-warn' : 'badge-subtle';
+          const resetMin = resetH != null ? Math.max(30, resetH * 60) : 300;
+          const maxSpan = Math.max(resetMin * 1.25, Number(p50m || 0) * 1.1, 60);
+          const p50Pct = p50m != null ? Math.min(100, Math.max(4, (Number(p50m) / maxSpan) * 100)) : 100;
+          const resetLeft = Math.min(96, Math.max(8, (resetMin / maxSpan) * 100));
+          const bindTxt = p.binding_constraint === 'weekly' ? ' · Semanal limitante' : p.binding_constraint === '5h' ? ' · 5h limitante' : '';
+          return `<div class="kpi-mini"><div class="row"><strong>${esc(pLbl)}</strong><span class="badge ${badgeCls}">${breach.toFixed(0)}% risco</span></div>` +
+            `<div class="tabular-nums" style="font-size:11px;margin:3px 0;">P50: ${fmtMinToHm(p50m)} · P85: ${fmtMinToHm(p85m)} · Reset: ${resetH != null ? `${resetH.toFixed(1)}h` : '—'}${bindTxt}</div>` +
+            `<div class="runway-range-bar" title="Barra P50 vs marcação de reset"><div class="runway-range-fill" style="width:${p50Pct.toFixed(0)}%;"></div><div class="runway-reset-marker" style="left:${resetLeft.toFixed(0)}%;" title="Reset"></div></div></div>`;
         }).join('') : '<div class="meta-label">Sem dados de runway ainda.</div>';
 
         const bdList = q('#pred-burndown-list');
-        const plans = Array.isArray(data.burndown) ? data.burndown : [];
-        bdList.innerHTML = plans.length ? plans.map((b) =>
-          `<div class="kpi-mini"><div class="row"><strong>${esc(b.project_name || b.conversation_id || 'Plano')}</strong><span class="tabular-nums">${Number(b.remaining_pct || 0).toFixed(1)}% cota</span></div>` +
-          `<div style="font-size:10.5px;color:var(--muted-fg);">${b.remaining_steps || 0} passos restantes</div></div>`
-        ).join('') : '<div class="meta-label">Nenhum plano ativo em andamento.</div>';
+        const bdObj = fc.plan_burndown || {};
+        const plans = Array.isArray(bdObj.active_plans) ? bdObj.active_plans : [];
+        bdList.innerHTML = plans.length ? plans.map((b) => {
+          const exh = b.exhausts_at_step ? `<span class="badge badge-danger">Esgota passo #${esc(b.exhausts_at_step.step_order)}</span>` : '<span class="badge badge-ok">Cabe na cota</span>';
+          const stepsHtml = (Array.isArray(b.steps) ? b.steps : []).slice(0, 5).map((st) =>
+            `<div class="row" style="font-size:10.5px;color:var(--muted-fg);margin-top:2px;"><span>#${esc(st.step_order)} ${esc(st.title).slice(0, 42)}</span><span class="tabular-nums">${Number(st.est_quota_5h_p50 || 0).toFixed(1)}% (acum ${Number(st.cumulative_pct_p50 || 0).toFixed(1)}%)</span></div>`
+          ).join('');
+          return `<div class="kpi-mini"><div class="row"><strong>${esc(b.chat_label || b.project_scope || b.conversation_id)}</strong>${exh}</div>` +
+            `<div class="tabular-nums" style="font-size:11px;color:var(--muted-fg);">${b.remaining_steps_count || 0} passos · P50: ${Number(b.total_remaining_plan_pct_p50 || 0).toFixed(1)}% · P85: ${Number(b.total_remaining_plan_pct_p85 || 0).toFixed(1)}% (${esc(b.pool)})</div>${stepsHtml}</div>`;
+        }).join('') : '<div class="meta-label">Nenhum plano ativo em andamento.</div>';
 
         const paceBox = q('#pred-pacing-box');
         const pace = data.pacing || {};
-        q('#pred-pacing-badge').textContent = pace.status || 'ok';
-        paceBox.innerHTML = `<div class="kpi-mini"><div><strong>Recomendação:</strong> ${esc(pace.recommendation || 'Manter ritmo atual')}</div>` +
-          `<div style="font-size:11px;color:var(--muted-fg);margin-top:3px;">Sobra estimada: ${Number(pace.surplus_pct || 0).toFixed(1)}% · Spillover: ${esc(pace.spillover_target || 'nenhum')}</div></div>`;
+        const sMap = pace.surplus_by_pool || {};
+        const spill = pace.spillover || {};
+        const hasSurplus = Object.values(sMap).some((s) => s && s.surplus_alert);
+        q('#pred-pacing-badge').textContent = spill.needed ? 'Spillover' : hasSurplus ? 'Sobra' : 'Equilibrado';
+        const surplusHtml = Object.entries(sMap).map(([pk, s]) => {
+          const pLbl = pk === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
+          const remR = s.projected_remaining_at_reset_p50 != null ? `${Number(s.projected_remaining_at_reset_p50).toFixed(0)}% no reset` : 'sem reset calibrado';
+          return `<div class="kpi-mini"><div class="row"><strong>${esc(pLbl)}</strong><span class="badge ${s.surplus_alert ? 'badge-ok' : 'badge-subtle'}">${esc(remR)}</span></div>` +
+            `<div style="font-size:11px;color:var(--muted-fg);margin-top:2px;">${esc(s.message || 'Ritmo estável')}</div></div>`;
+        }).join('');
+        const spillHtml = `<div class="kpi-mini"><div class="row"><strong>Spillover Multi-Conta</strong><span class="badge ${spill.needed ? 'badge-warn' : 'badge-subtle'}">${spill.needed ? 'Recomendado' : 'Não necessário'}</span></div>` +
+          `<div style="font-size:11px;color:var(--muted-fg);margin-top:2px;">${esc(spill.reason || 'Sem pressão para troca de conta ou pool.')}${spill.recommended_target_label ? ` → <strong>${esc(spill.recommended_target_label)} (${esc(spill.recommended_target_pool || '')})</strong>` : ''}</div></div>`;
+        paceBox.innerHTML = surplusHtml + spillHtml;
 
         const profs = Array.isArray(data.project_profiles) ? data.project_profiles : [];
-        q('#pred-profiles-table').innerHTML = profs.length ? `<table class="sim-result-table"><thead><tr><th>Projeto</th><th>Categoria</th><th>Amostras</th><th>Custo Médio</th></tr></thead><tbody>` +
-          profs.slice(0, 10).map((r) => `<tr><td>${esc(r.project_name)}</td><td>${esc(r.category)}</td><td class="tabular-nums">${r.count}</td><td class="tabular-nums">${Number(r.avg_quota_pct || 0).toFixed(2)}%</td></tr>`).join('') +
+        q('#pred-profiles-table').innerHTML = profs.length ? `<table class="sim-result-table"><thead><tr><th>Projeto</th><th>Categoria</th><th>N</th><th>P50 Cota</th><th>P85 Cota</th><th>P50 $</th><th>T3 vs T2</th></tr></thead><tbody>` +
+          profs.slice(0, 12).map((r) => {
+            const sav = r.t2_vs_t3 && r.t2_vs_t3.t3_savings_pct != null ? `${Number(r.t2_vs_t3.t3_savings_pct).toFixed(0)}%` : '—';
+            return `<tr><td>${esc(r.repo_name)}</td><td>${esc(r.category_label || r.category)}</td><td class="tabular-nums">${r.n_tasks}</td><td class="tabular-nums">${Number(r.p50_quota_5h_pct || 0).toFixed(2)}%</td><td class="tabular-nums">${Number(r.p85_quota_5h_pct || 0).toFixed(2)}%</td><td class="tabular-nums">$${Number(r.p50_usd || 0).toFixed(2)}</td><td class="tabular-nums">${sav}</td></tr>`;
+          }).join('') +
           `</tbody></table>` : '<div class="meta-label">Sem perfis por projeto ainda.</div>';
 
         const acc = data.accuracy || {};
-        q('#pred-accuracy-summary').textContent = `MAE: ${Number(acc.mae_quota_pct || 0).toFixed(2)}% · Cobertura P85: ${Number(acc.p85_coverage_pct || 0).toFixed(0)}% (${acc.total_reconciled || 0} tarefas)`;
+        const maeTxt = acc.mae_quota_5h_pp != null ? `${Number(acc.mae_quota_5h_pp).toFixed(2)} pp` : '—';
+        const p85Txt = acc.p85_coverage_pct != null ? `${Number(acc.p85_coverage_pct).toFixed(0)}%` : '—';
+        q('#pred-accuracy-summary').textContent = `MAE Cota 5h: ${maeTxt} · Cobertura P85: ${p85Txt} · ${acc.resolved_count || 0} conciliadas (${acc.pending_count || 0} abertas)`;
 
-        const refCfg = (data.llm_refiner || {});
+        const accBox = q('#pred-accuracy-box');
+        if (accBox) {
+          const byMode = acc.by_classifier_mode || {};
+          const modeEntries = Object.entries(byMode);
+          const modeHtml = modeEntries.length
+            ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">` + modeEntries.map(([m, s]) =>
+                `<span class="pred-pill">${esc(m)}: N=${s.count} · MAE ${Number(s.mae_quota_5h_pp || 0).toFixed(2)}pp · P85 ${Number(s.p85_coverage_pct || 0).toFixed(0)}%</span>`
+              ).join('') + `</div>`
+            : '';
+          const runs = Array.isArray(acc.recent_runs) ? acc.recent_runs : [];
+          const runsHtml = runs.length
+            ? `<table class="sim-result-table"><thead><tr><th>Modo</th><th>Categoria</th><th>Escala</th><th>Prev P50/P85</th><th>Real</th><th>Erro</th><th>P85</th></tr></thead><tbody>` +
+              runs.slice(0, 15).map((r) =>
+                `<tr><td>${esc(r.classifier_mode)}</td><td>${esc(r.inferred_category)}</td><td>${esc(r.complexity_scale)}</td><td class="tabular-nums">${Number(r.pred_quota_5h_p50 || 0).toFixed(2)}% / ${Number(r.pred_quota_5h_p85 || 0).toFixed(2)}%</td><td class="tabular-nums">${Number(r.actual_quota_5h_pct || 0).toFixed(2)}%</td><td class="tabular-nums">${Number(r.abs_error_quota_5h || 0).toFixed(2)}pp</td><td>${r.within_p85 ? '✓' : '✕'}</td></tr>`
+              ).join('') + `</tbody></table>`
+            : '<div class="meta-label">Aguardando conciliação automática dos hooks PreInvocation/Stop.</div>';
+          accBox.innerHTML = modeHtml + runsHtml;
+        }
+
+        const refCfg = data.llm_refiner_config || {};
         setChk('predcfg-enabled', Boolean(refCfg.enabled));
         setVal('predcfg-mode', refCfg.mode || 'on_demand');
         setVal('predcfg-provider', refCfg.provider || 'ollama');
-        setVal('predcfg-endpoint', refCfg.endpoint || '');
-        setVal('predcfg-model', refCfg.model || '');
+        setVal('predcfg-endpoint', refCfg.endpoint || 'http://127.0.0.1:11434');
+        setVal('predcfg-model', refCfg.model || 'qwen2.5:3b');
         setVal('predcfg-apiKeyEnvVar', refCfg.apiKeyEnvVar || 'GEMINI_API_KEY');
-        setVal('predcfg-timeoutSec', refCfg.timeoutSec ?? 4);
+        setVal('predcfg-timeoutSec', refCfg.timeoutSec ?? 6);
+        const btnLlm = q('#btn-sim-llm');
+        if (btnLlm) {
+          btnLlm.title = refCfg.enabled
+            ? `Camada C ativa (${refCfg.provider || 'ollama'}: ${refCfg.model || ''})`
+            : 'Refinador LLM opt-in desligado em Configurações (cairá em fallback local)';
+        }
       } catch (_) {}
     }
 
+    function renderSimulationResult(box, res, mode) {
+      box.style.display = 'flex';
+      if (mode === 'batch') {
+        const tot = res.totals || {};
+        const items = Array.isArray(res.items) ? res.items : [];
+        const split = Array.isArray(res.pool_split_suggestion) ? res.pool_split_suggestion : [];
+        box.innerHTML =
+          `<div class="kpi-mini"><div class="row"><strong>Bloco (${res.count || items.length} tarefas) · Soma por Variância</strong>` +
+          `<span class="pred-pill">P50: ${Number(tot.quota_5h_p50 || 0).toFixed(2)}% · P85: ${Number(tot.quota_5h_p85 || 0).toFixed(2)}%</span></div>` +
+          `<div style="font-size:11px;color:var(--muted-fg);margin-top:3px;">USD P50/P85: $${Number(tot.usd_p50 || 0).toFixed(2)} / $${Number(tot.usd_p85 || 0).toFixed(2)} (soma ingênua P85 seria ${Number(tot.naive_quota_5h_p85_sum || 0).toFixed(2)}%)</div>` +
+          (split.length ? `<div style="font-size:11px;margin-top:3px;color:var(--pred-accent);">${esc(split.join(' · '))}</div>` : '') +
+          `</div>` +
+          (items.length ? `<table class="sim-result-table"><thead><tr><th>#</th><th>Categoria</th><th>Escala</th><th>Modelo</th><th>P50</th><th>P85</th><th>Status</th></tr></thead><tbody>` +
+            items.map((it) => `<tr><td class="tabular-nums">${it.index}</td><td>${esc(it.category)}</td><td>${esc(it.complexity_scale)}</td><td>${esc(it.recommended_model_id)}</td><td class="tabular-nums">${Number(it.quota_5h_p50 || 0).toFixed(2)}%</td><td class="tabular-nums">${Number(it.quota_5h_p85 || 0).toFixed(2)}%</td><td>${esc(it.viability)}</td></tr>`).join('') +
+            `</tbody></table>` : '');
+        return;
+      }
+      if (mode === 'concurrency') {
+        const pools = Object.values(res.pools || {});
+        box.innerHTML =
+          `<div class="kpi-mini"><div class="row"><strong>Cenário +${res.hypothetical_chat_count || 0} Chat(s) Paralelo(s)</strong><span class="pred-pill">What-If</span></div></div>` +
+          (pools.length ? `<table class="sim-result-table"><thead><tr><th>Pool</th><th>+Chats</th><th>Ritmo Base → Proj</th><th>Runway P50 Base → Proj</th><th>Risco Estouro</th></tr></thead><tbody>` +
+            pools.map((p) => `<tr><td>${esc(p.pool === 'claude_gpt' ? 'Claude / GPT' : 'Gemini')}</td><td class="tabular-nums">+${p.added_chats || 0}</td><td class="tabular-nums">${Number(p.baseline_velocity_p50 || 0).toFixed(1)} → ${Number(p.projected_velocity_p50 || 0).toFixed(1)}%/h</td><td class="tabular-nums">${fmtMinToHm(p.baseline_exhaust_minutes_p50)} → ${fmtMinToHm(p.projected_exhaust_minutes_p50)}</td><td class="tabular-nums">${Number(p.baseline_breach_prob_pct || 0).toFixed(0)}% → <strong>${Number(p.projected_breach_prob_pct || 0).toFixed(0)}%</strong></td></tr>`).join('') +
+            `</tbody></table>` : '');
+        return;
+      }
+      const cls = res.classification || {};
+      const models = Array.isArray(res.models) ? res.models : [];
+      const modes = Array.isArray(res.modes) ? res.modes : [];
+      const sims = Array.isArray(res.similar_tasks) ? res.similar_tasks : [];
+      const topM = models.find((m) => m.model_id === res.recommended_model_id) || models[0] || {};
+      const kv = res.kv_breakeven;
+      const simsHtml = sims.length
+        ? `<div class="kpi-mini"><span class="meta-label">Vizinhos k-NN Similares (${sims.length})</span>` +
+          sims.slice(0, 4).map((t) => `<div class="row" style="font-size:10.5px;margin-top:2px;"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:65%;" title="${esc(t.prompt_preview || '')}">${esc(t.repo_name ? `[${t.repo_name}] ` : '')}${esc((t.prompt_preview || t.category || 'tarefa').slice(0, 52))}</span><span class="tabular-nums">sim ${Math.round(Number(t.similarity || 0) * 100)}% · ${Number(t.quota_pct_delta || 0).toFixed(2)}%</span></div>`).join('') +
+          `</div>`
+        : '';
+      const modelsHtml = models.length
+        ? `<table class="sim-result-table"><thead><tr><th>Modelo</th><th>Tier</th><th>P50 Cota</th><th>P85 Cota</th><th>USD P50</th><th>Acerto</th><th>Rest. P50</th><th>Viab.</th></tr></thead><tbody>` +
+          models.slice(0, 8).map((m) => {
+            const isRec = m.model_id === res.recommended_model_id;
+            const remTxt = m.remaining_5h_after_p50 != null ? `${Number(m.remaining_5h_after_p50).toFixed(0)}%` : '—';
+            return `<tr${isRec ? ' style="font-weight:700;background:var(--pred-bg);"' : ''}><td>${isRec ? '★ ' : ''}${esc(m.display_name || m.model_id)}</td><td>${esc(m.tier)}</td><td class="tabular-nums">${Number(m.quota_5h_p50 || 0).toFixed(2)}%</td><td class="tabular-nums">${Number(m.quota_5h_p85 || 0).toFixed(2)}%</td><td class="tabular-nums">$${Number(m.usd_p50 || 0).toFixed(2)}</td><td class="tabular-nums">${Number(m.predicted_success_pct || 0).toFixed(0)}%</td><td class="tabular-nums">${remTxt}</td><td>${esc(m.viability)}</td></tr>`;
+          }).join('') + `</tbody></table>`
+        : '';
+      const modesHtml = modes.length
+        ? `<div style="display:flex;gap:5px;flex-wrap:wrap;">` + modes.map((md) =>
+            `<span class="badge ${md.recommended ? 'badge-ok' : 'badge-subtle'}">${esc(md.mode)}: P50 ${Number(md.quota_5h_p50 || 0).toFixed(2)}% ($${Number(md.usd_p50 || 0).toFixed(2)})</span>`
+          ).join('') + `</div>`
+        : '';
+      box.innerHTML =
+        `<div class="kpi-mini"><div class="row"><strong>${esc(cls.category_label || cls.inferred_category || '—')} · Escala ${esc(cls.complexity_scale || '—')} · ${esc(cls.classifier_mode || 'local_hybrid')}</strong>` +
+        `<span class="pred-pill">P50: ${Number(topM.quota_5h_p50 || 0).toFixed(2)}% · P85: ${Number(topM.quota_5h_p85 || 0).toFixed(2)}%</span></div>` +
+        `<div style="font-size:11px;color:var(--muted-fg);margin-top:3px;">Recomendado: <strong>${esc(res.recommended_model_name || res.recommended_model_id || '—')}</strong> (${esc(res.recommended_mode || 'single')}) · ~${Number(cls.estimated_steps || 1).toFixed(0)} passos · Confiança ${Math.round(Number(res.confidence || 0) * 100)}% · Vizinhos k-NN: ${sims.length}</div>` +
+        (cls.rationale ? `<div style="font-size:10.5px;color:var(--muted-fg);margin-top:2px;">${esc(cls.rationale)}</div>` : '') +
+        (kv ? `<div style="font-size:10.5px;color:var(--pred-accent);margin-top:2px;">KV-Cache break-even: ${esc(kv.verdict || JSON.stringify(kv))}</div>` : '') +
+        `</div>` + modesHtml + modelsHtml + simsHtml;
+    }
+
     async function runSimulation(useLlm) {
-      const prompt = (q('#sim-prompt-input').value || '').trim();
-      if (!prompt) { q('#sim-status').textContent = 'Digite um prompt para simular.'; return; }
+      const rawText = (q('#sim-prompt-input').value || '').trim();
+      if (predictSubMode !== 'concurrency' && !rawText) {
+        q('#sim-status').textContent = 'Digite um prompt para simular.';
+        return;
+      }
       q('#sim-status').textContent = useLlm ? 'Refinando com LLM...' : 'Simulando...';
       try {
-        const res = await apiPost('/api/predict/simulate', {
-          prompt,
-          sub_mode: predictSubMode,
-          project_name: q('#sim-project').value || undefined,
-          context_preset: q('#sim-context-preset').value || 'fresh',
-          category: q('#sim-category').value || undefined,
-          scale: q('#sim-scale').value || undefined,
-          mode: q('#sim-mode').value || 'Fast',
-          use_llm: Boolean(useLlm),
-        });
-        q('#sim-status').textContent = res.refiner_status === 'fallback' ? `Fallback local (${res.refiner_error || 'offline'})` : 'Concluído.';
-        const box = q('#sim-result-box');
-        box.style.display = 'flex';
-        const rows = Array.isArray(res.model_comparison) ? res.model_comparison : [];
-        box.innerHTML = `<div class="kpi-mini"><div class="row"><strong>${esc(res.category || '—')} · Escala ${esc(res.scale || '—')}</strong><span class="pred-pill">P50: ${Number(res.p50_quota_pct || 0).toFixed(2)}% · P85: ${Number(res.p85_quota_pct || 0).toFixed(2)}%</span></div>` +
-          `<div style="font-size:11px;color:var(--muted-fg);margin-top:3px;">Tokens est.: ${res.estimated_tokens || 0} · Vizinhos k-NN: ${(res.neighbors || []).length}</div></div>` +
-          (rows.length ? `<table class="sim-result-table"><thead><tr><th>Modelo</th><th>Modo</th><th>P50 Cota</th><th>P85 Cota</th></tr></thead><tbody>` +
-            rows.slice(0, 6).map((m) => `<tr><td>${esc(m.model)}</td><td>${esc(m.mode)}</td><td class="tabular-nums">${Number(m.p50_quota_pct || 0).toFixed(2)}%</td><td class="tabular-nums">${Number(m.p85_quota_pct || 0).toFixed(2)}%</td></tr>`).join('') +
-            `</tbody></table>` : '');
+        const ctxTokens = contextPresetToTokens(q('#sim-context-preset').value || 'fresh');
+        const projectName = q('#sim-project').value || '';
+        const catOverride = q('#sim-category').value || '';
+        const scaleOverride = q('#sim-scale').value || '';
+        const execMode = q('#sim-mode').value || 'auto';
+        const payload = {
+          mode: predictSubMode,
+          project_name: projectName,
+          repo_name: projectName,
+          context_tokens: ctxTokens,
+          execution_mode: execMode,
+          use_llm_refiner: Boolean(useLlm),
+        };
+        if (predictSubMode === 'batch') {
+          payload.prompts = rawText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        } else if (predictSubMode === 'concurrency') {
+          const nExtra = Math.max(1, Math.min(12, Number(q('#sim-extra-chats')?.value) || 2));
+          const pool = q('#sim-conc-pool')?.value || 'gemini';
+          const tier = q('#sim-conc-tier')?.value || 'T2';
+          const cat = catOverride || 'backend_logic';
+          payload.hypothetical_chats = Array.from({ length: nExtra }, () => ({ pool, tier, category: cat }));
+        } else {
+          payload.prompt_text = rawText;
+          if (catOverride || scaleOverride || (execMode && execMode !== 'auto')) {
+            const ov = {};
+            if (catOverride) ov.category = catOverride;
+            if (scaleOverride) ov.complexity_scale = scaleOverride;
+            if (execMode && execMode !== 'auto') ov.execution_mode = execMode;
+            payload.manual_override = ov;
+          }
+        }
+        const res = await apiPost('/api/predict/simulate', payload);
+        q('#sim-status').textContent = res.refiner_status === 'fallback'
+          ? `Fallback local (${res.refiner_error || 'offline'})`
+          : res.refiner_status === 'ok'
+            ? 'Refinado via LLM.'
+            : 'Concluído (0 tokens).';
+        renderSimulationResult(q('#sim-result-box'), res, predictSubMode);
       } catch (err) {
         q('#sim-status').textContent = `Erro: ${err.message || err}`;
       }
@@ -3283,8 +3552,9 @@
     const btnRefineHist = q('#btn-pred-refine-history');
     if (btnRefineHist) btnRefineHist.addEventListener('click', async () => {
       btnRefineHist.disabled = true;
+      q('#pred-accuracy-summary').textContent = 'Refinando priors históricos...';
       try {
-        await apiPost('/api/predict/refine-history', {});
+        await apiPost('/api/predict/refine-history', { limit: 15 });
         await loadPredictOverview();
       } finally { btnRefineHist.disabled = false; }
     });
@@ -3293,8 +3563,17 @@
     if (btnPredTest) btnPredTest.addEventListener('click', async () => {
       q('#predcfg-status').textContent = 'Testando...';
       try {
-        const res = await apiPost('/api/predict/test-refiner', {});
-        q('#predcfg-status').textContent = res.ok ? `Conectado (${res.provider || 'ok'})` : `Falha: ${res.error || 'erro'}`;
+        const res = await apiPost('/api/predict/test-refiner', {
+          provider: q('#predcfg-provider').value || 'ollama',
+          endpoint: q('#predcfg-endpoint').value || '',
+          mode: q('#predcfg-mode').value || 'on_demand',
+          model: q('#predcfg-model').value || '',
+          apiKeyEnvVar: q('#predcfg-apiKeyEnvVar').value || 'GEMINI_API_KEY',
+          timeoutSec: Math.max(1, Math.min(30, Number(q('#predcfg-timeoutSec').value) || 6)),
+        });
+        q('#predcfg-status').textContent = res.ok
+          ? `Conectado (${res.provider || 'ok'} · ${Math.round(Number(res.latency_ms || 0))}ms)`
+          : `Fallback/Offline: ${res.error || 'indisponível'}`;
       } catch (e) { q('#predcfg-status').textContent = `Erro: ${e.message || e}`; }
     });
 
@@ -3309,7 +3588,7 @@
             endpoint: q('#predcfg-endpoint').value || '',
             model: q('#predcfg-model').value || '',
             apiKeyEnvVar: q('#predcfg-apiKeyEnvVar').value || 'GEMINI_API_KEY',
-            timeoutSec: Math.max(1, Math.min(30, Number(q('#predcfg-timeoutSec').value) || 4)),
+            timeoutSec: Math.max(1, Math.min(30, Number(q('#predcfg-timeoutSec').value) || 6)),
           },
         },
       });

@@ -383,8 +383,11 @@
             <button class="preset-btn" type="button" data-sim-mode="concurrency">+N Chats</button>
           </div>
         </div>
-        <textarea id="sim-prompt-input" class="input" rows="3" placeholder="Cole seu prompt, lista de blocos (1 por linha) ou cenário de concorrência..." style="width:100%;resize:vertical;font-family:inherit;font-size:12px;"></textarea>
+        <textarea id="sim-prompt-input" class="input" rows="3" placeholder="Cole seu prompt para estimar custo P50/P85, impacto na cota 5h e melhor modelo (0 tokens)..." style="width:100%;resize:vertical;font-family:inherit;font-size:12px;"></textarea>
         <div class="filter-grid">
+          <label style="font-size:11px;color:var(--muted-fg);">Projeto
+            <select id="sim-project" class="select" style="width:100%;margin-top:3px;"><option value="">Auto / Global</option></select>
+          </label>
           <label style="font-size:11px;color:var(--muted-fg);">Contexto
             <select id="sim-context-preset" class="select" style="width:100%;margin-top:3px;">
               <option value="fresh">Novo (0%)</option>
@@ -392,10 +395,53 @@
               <option value="heavy">Pesado (80%)</option>
             </select>
           </label>
-          <label style="font-size:11px;color:var(--muted-fg);">Modo
+          <label style="font-size:11px;color:var(--muted-fg);">Categoria
+            <select id="sim-category" class="select" style="width:100%;margin-top:3px;">
+              <option value="">Auto</option>
+              <option value="plan_design">Planejamento / Arquitetura</option>
+              <option value="ui_frontend">Frontend / UI</option>
+              <option value="backend_logic">Backend / Lógica</option>
+              <option value="db_schema">Banco / Schema</option>
+              <option value="deploy_infra">Deploy / Infra</option>
+              <option value="test_verify">Testes / Verificação</option>
+              <option value="git_release">Git / Release</option>
+              <option value="debug_fix">Debug / Correção</option>
+            </select>
+          </label>
+          <label style="font-size:11px;color:var(--muted-fg);">Escala
+            <select id="sim-scale" class="select" style="width:100%;margin-top:3px;">
+              <option value="">Auto</option>
+              <option value="S">S (Pequena)</option>
+              <option value="M">M (Média)</option>
+              <option value="L">L (Grande)</option>
+              <option value="XL">XL (Muito grande)</option>
+            </select>
+          </label>
+          <label style="font-size:11px;color:var(--muted-fg);">Execução
             <select id="sim-mode" class="select" style="width:100%;margin-top:3px;">
-              <option value="Fast">Fast</option>
-              <option value="Planning">Planning</option>
+              <option value="auto">Auto</option>
+              <option value="single">Single</option>
+              <option value="subagent">Subagent</option>
+              <option value="orchestrator">Orchestrator</option>
+              <option value="swarm">Swarm</option>
+            </select>
+          </label>
+        </div>
+        <div id="sim-conc-row" class="filter-grid" style="display:none;">
+          <label style="font-size:11px;color:var(--muted-fg);">Chats adicionais (+N)
+            <input id="sim-extra-chats" class="input tabular-nums" type="number" min="1" max="12" value="2" style="width:100%;margin-top:3px;" />
+          </label>
+          <label style="font-size:11px;color:var(--muted-fg);">Pool alvo
+            <select id="sim-conc-pool" class="select" style="width:100%;margin-top:3px;">
+              <option value="gemini">Gemini</option>
+              <option value="claude_gpt">Claude / GPT</option>
+            </select>
+          </label>
+          <label style="font-size:11px;color:var(--muted-fg);">Tier dos chats
+            <select id="sim-conc-tier" class="select" style="width:100%;margin-top:3px;">
+              <option value="T1">T1 (Heavy)</option>
+              <option value="T2" selected>T2 (Balanced)</option>
+              <option value="T3">T3 (Fast)</option>
             </select>
           </label>
         </div>
@@ -415,16 +461,28 @@
             <span id="pred-runway-badge" class="pred-pill">—</span>
           </div>
           <div id="pred-runway-grid" style="display:flex;flex-direction:column;gap:8px;"></div>
+          <span class="meta-label" style="margin-top:6px;">Burn-down dos Planos Ativos</span>
+          <div id="pred-burndown-list" style="display:flex;flex-direction:column;gap:5px;font-size:11.5px;"></div>
         </section>
-        <section class="glass-card card" aria-label="Pacing e Auto-Validação">
+        <section class="glass-card card" aria-label="Pacing e Sobra Multi-Conta">
           <div class="row">
-            <span class="meta-label">Pacing &amp; Auto-Validação</span>
-            <button id="btn-pred-refine-history" class="btn btn-xs" type="button" style="border-color:var(--pred-border);color:var(--pred-accent);">✨ Refinar priors</button>
+            <span class="meta-label">Pacing, Sobra ("Use ou Perca") &amp; Spillover</span>
+            <span id="pred-pacing-badge" class="badge badge-subtle">—</span>
           </div>
-          <div id="pred-pacing-box" style="font-size:11.5px;"></div>
-          <div id="pred-accuracy-summary" style="font-size:11.5px;color:var(--muted-fg);">—</div>
+          <div id="pred-pacing-box" style="display:flex;flex-direction:column;gap:6px;font-size:11.5px;"></div>
         </section>
       </div>
+      <section class="glass-card card" aria-label="Perfis por Projeto e Auto-Validação">
+        <div class="row">
+          <div>
+            <span class="meta-label">Perfis por Projeto × Categoria &amp; Auto-Validação</span>
+            <div id="pred-accuracy-summary" style="font-size:11.5px;color:var(--muted-fg);">—</div>
+          </div>
+          <button id="btn-pred-refine-history" class="btn btn-xs" type="button" style="border-color:var(--pred-border);color:var(--pred-accent);">✨ Refinar priors históricos</button>
+        </div>
+        <div id="pred-profiles-table" class="table-wrap"></div>
+        <div id="pred-accuracy-box" class="table-wrap" style="margin-top:6px;"></div>
+      </section>
     </section>
 
     <section id="pane-rec" class="tab-pane" role="tabpanel">
@@ -787,7 +845,58 @@
           <label class="notif-toggle-row"><span><strong>Calibração desatualizada</strong><small>Lembra de registrar % restante da cota</small></span><input id="ncat-calibrationStale" type="checkbox" /></label>
           <label class="notif-toggle-row"><span><strong>Matriz de modelos vencida</strong><small>Avisa quando TTL de preços expira</small></span><input id="ncat-matrixExpired" type="checkbox" /></label>
         </div>
+        <span class="meta-label" style="margin-top:6px;color:var(--pred-accent);">Notificações Preditivas</span>
+        <div class="notif-cfg-grid">
+          <label class="notif-toggle-row"><span><strong>Risco de Runway (5h/Semanal)</strong><small>Avisa quando P85 cruza o reset</small></span><input id="ncat-quotaRunwayRisk" type="checkbox" /></label>
+          <label class="notif-toggle-row"><span><strong>Sobra de Cota (Use ou Perca)</strong><small>Indica margem ociosa antes do reset</small></span><input id="ncat-quotaSurplus" type="checkbox" /></label>
+          <label class="notif-toggle-row"><span><strong>Previsão de /compact</strong><small>Estima turnos restantes até o teto</small></span><input id="ncat-contextForecast" type="checkbox" /></label>
+          <label class="notif-toggle-row"><span><strong>Loop de Retrabalho</strong><small>Detecta edições repetidas sem avanço</small></span><input id="ncat-reworkLoopRisk" type="checkbox" /></label>
+          <label class="notif-toggle-row"><span><strong>Som preditivo</strong><small>Toca chime para alertas preditivos</small></span><input id="ncfg-predictiveSoundEnabled" type="checkbox" /></label>
+          <label style="font-size:11px;color:var(--muted-fg);">Toast Preditivo
+            <select id="ncfg-predictiveToastPolicy" class="select" style="width:100%;margin-top:3px;">
+              <option value="high_only">Apenas alta severidade</option>
+              <option value="all">Todos preditivos</option>
+              <option value="off">Desligado</option>
+            </select>
+          </label>
+        </div>
         <span id="notif-settings-status" class="status-line"></span>
+      </section>
+
+      <section class="glass-card card" aria-label="Motor Preditivo e Refinador LLM">
+        <div class="row">
+          <div>
+            <span class="meta-label" style="color:var(--pred-accent);">Motor Preditivo &amp; Refinador LLM (Camada C Opt-In)</span>
+            <div style="font-size:11px;color:var(--muted-fg);">Zero texto bruto salvo em banco; fallback automático para Camada A.</div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button id="btn-predcfg-test" class="btn btn-xs" type="button">Testar Conexão</button>
+            <button id="btn-predcfg-save" class="btn btn-primary btn-xs" type="button">Salvar Refinador</button>
+          </div>
+        </div>
+        <div class="notif-cfg-grid">
+          <label class="notif-toggle-row"><span><strong>Ativar Refinador LLM</strong><small>Habilita Camada C no Simulador</small></span><input id="predcfg-enabled" type="checkbox" /></label>
+        </div>
+        <div class="filter-grid">
+          <label style="font-size:11px;color:var(--muted-fg);">Modo
+            <select id="predcfg-mode" class="select" style="width:100%;margin-top:3px;">
+              <option value="on_demand">Sob demanda</option>
+              <option value="auto_simulator">Auto no Simulador</option>
+            </select>
+          </label>
+          <label style="font-size:11px;color:var(--muted-fg);">Provider
+            <select id="predcfg-provider" class="select" style="width:100%;margin-top:3px;">
+              <option value="ollama">Ollama (Local)</option>
+              <option value="openai_compatible">OpenAI-compatible</option>
+              <option value="gemini_api">Gemini API</option>
+            </select>
+          </label>
+          <label style="font-size:11px;color:var(--muted-fg);">Endpoint<input id="predcfg-endpoint" class="input" type="text" placeholder="http://127.0.0.1:11434" style="width:100%;margin-top:3px;" /></label>
+          <label style="font-size:11px;color:var(--muted-fg);">Modelo<input id="predcfg-model" class="input" type="text" placeholder="qwen2.5:3b" style="width:100%;margin-top:3px;" /></label>
+          <label style="font-size:11px;color:var(--muted-fg);">Env Var Chave<input id="predcfg-apiKeyEnvVar" class="input" type="text" placeholder="GEMINI_API_KEY" style="width:100%;margin-top:3px;" /></label>
+          <label style="font-size:11px;color:var(--muted-fg);">Timeout (s)<input id="predcfg-timeoutSec" class="input tabular-nums" type="number" min="1" max="30" value="6" style="width:100%;margin-top:3px;" /></label>
+        </div>
+        <span id="predcfg-status" class="status-line"></span>
       </section>
 
       <!-- Archetype Matrix Summary -->
@@ -1066,6 +1175,25 @@
           if (tAct) tAct.classList.toggle('active', notifDrawerTab !== 'history');
           if (tHist) tHist.classList.toggle('active', notifDrawerTab === 'history');
         }
+        if (prefs.notifKindFilter) {
+          dashNotifKindFilter = String(prefs.notifKindFilter);
+          document.querySelectorAll('[data-dash-kind]').forEach((b) => b.classList.toggle('active', b.getAttribute('data-dash-kind') === dashNotifKindFilter));
+        }
+        if (prefs.predictSubMode) {
+          dashPredictSubMode = String(prefs.predictSubMode);
+          document.querySelectorAll('[data-sim-mode]').forEach((b) => b.classList.toggle('active', b.getAttribute('data-sim-mode') === dashPredictSubMode));
+          if (typeof syncDashSimModeUi === 'function') syncDashSimModeUi();
+        }
+        if (prefs.predictContextPreset && document.getElementById('sim-context-preset')) {
+          document.getElementById('sim-context-preset').value = String(prefs.predictContextPreset);
+        }
+        if (prefs.predictProject !== undefined && document.getElementById('sim-project')) {
+          const sp = document.getElementById('sim-project');
+          sp.dataset.prefVal = String(prefs.predictProject || '');
+          if (Array.from(sp.options).some((o) => o.value === String(prefs.predictProject || ''))) {
+            sp.value = String(prefs.predictProject || '');
+          }
+        }
         if (prefs.pinnedDashConvId && !pinnedDashConvId) {
           pinnedDashConvId = String(prefs.pinnedDashConvId || '').trim();
         }
@@ -1075,6 +1203,8 @@
       }
 
       let predictLoaded = false;
+      let dashPredictSubMode = 'single';
+      let dashNotifKindFilter = 'all';
       function switchTab(tabName, persist = true) {
         const target = tabName === 'config' ? 'settings' : (tabName || 'now');
         document.querySelectorAll('.nav-tab').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === target)));
@@ -1084,56 +1214,349 @@
         if (target === 'longterm' && !longTermLoaded) loadLongTerm();
         if (target === 'predict' && !predictLoaded) loadDashPredictOverview();
       }
+      function fmtDashMinToHm(mins) {
+        if (mins == null || !Number.isFinite(Number(mins))) return '—';
+        const m = Math.max(0, Math.round(Number(mins)));
+        return m >= 60 ? `${(m / 60).toFixed(1)}h` : `${m}m`;
+      }
+      function dashCtxPresetToTokens(preset) {
+        if (preset === 'mid') return 115000;
+        if (preset === 'heavy') return 205000;
+        return 0;
+      }
+      function populateDashSimProjects(projects) {
+        const sel = document.getElementById('sim-project');
+        if (!sel) return;
+        const cur = sel.value || sel.dataset.prefVal || '';
+        const uniq = Array.from(new Set((Array.isArray(projects) ? projects : []).map((x) => String(x || '').trim()).filter(Boolean)));
+        sel.innerHTML = '<option value="">Auto / Global</option>' + uniq.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
+        if (cur && uniq.includes(cur)) sel.value = cur;
+      }
+      function syncDashSimModeUi() {
+        const concRow = document.getElementById('sim-conc-row');
+        const promptEl = document.getElementById('sim-prompt-input');
+        if (concRow) concRow.style.display = dashPredictSubMode === 'concurrency' ? 'grid' : 'none';
+        if (promptEl) {
+          promptEl.placeholder = dashPredictSubMode === 'batch'
+            ? 'Cole uma tarefa por linha (ex.: Bloco A: schema SQL\nBloco B: endpoints API)...'
+            : dashPredictSubMode === 'concurrency'
+              ? 'Opcional: descreva o cenário paralelo (ou ajuste +N Chats, Pool e Tier abaixo)...'
+              : 'Cole seu prompt para estimar custo P50/P85, impacto na cota 5h e melhor modelo (0 tokens)...';
+        }
+      }
+      function renderDashPredictionStrip(state) {
+        const strip = document.getElementById('agora-pred-strip');
+        if (!strip) return;
+        const pred = (state && state.predictions) || null;
+        if (!pred || !Object.keys(pred).length) { strip.style.display = 'none'; return; }
+        strip.style.display = 'grid';
+        const poolsObj = pred.runway_by_pool || (pred.forecast && pred.forecast.pools) || {};
+        const primaryEntry = Object.entries(poolsObj).sort((a, b) => {
+          const cd = Number(Boolean(b[1]?.calibrated_5h)) - Number(Boolean(a[1]?.calibrated_5h));
+          return cd !== 0 ? cd : (Number(b[1]?.breach_prob_pct || 0) - Number(a[1]?.breach_prob_pct || 0));
+        })[0] || ['gemini', {}];
+        const [pKey, p0] = primaryEntry;
+        const pName = pKey === 'claude_gpt' ? 'Claude' : 'Gemini';
+        const breach = Number(p0.breach_prob_pct || 0);
+        const pace = pred.pacing || {};
+        const sMap = pace.surplus_by_pool || {};
+        const sPool = sMap[pKey] || Object.values(sMap).find((x) => x && x.surplus_alert) || {};
+        document.getElementById('agora-pred-runway').textContent = p0.exhaust_minutes_p50 != null
+          ? `${fmtDashMinToHm(p0.exhaust_minutes_p50)} – ${fmtDashMinToHm(p0.exhaust_minutes_p85)}`
+          : (p0.calibrated_5h ? `${Number(p0.remaining_5h_pct || 0).toFixed(0)}% livre` : 'Sem calibração');
+        document.getElementById('agora-pred-runway-sub').textContent = sPool.surplus_alert
+          ? `${pName}: Sobra +${Number(sPool.projected_remaining_at_reset_p50 || 0).toFixed(0)}%`
+          : `${pName} · ${breach.toFixed(0)}% risco estouro`;
+
+        const bind = String(p0.binding_constraint || 'none');
+        const bindLabel = bind === '5h' ? 'Limitante: 5h' : bind === 'weekly' ? 'Limitante: Semanal' : 'Folga 5h & Semanal';
+        const activePlans = Array.isArray(pred.active_plans_burndown)
+          ? pred.active_plans_burndown
+          : ((pred.forecast && pred.forecast.plan_burndown && pred.forecast.plan_burndown.active_plans) || []);
+        const planSum = activePlans.reduce((acc, pl) => acc + Number(pl.total_remaining_plan_pct_p50 || 0), 0);
+        document.getElementById('agora-pred-envelope').textContent = bindLabel;
+        document.getElementById('agora-pred-envelope-sub').textContent = activePlans.length
+          ? `${activePlans.length} plano(s): ~${planSum.toFixed(1)}% cota P50`
+          : (pace.spillover && pace.spillover.needed ? `Spillover → ${pace.spillover.recommended_target_label || pace.spillover.recommended_target_pool || 'outra conta'}` : 'Sem planos pendentes');
+
+        const chatBeh = (state.latest_chat && state.latest_chat.behavior_forecast) || pred.latest_chat_behavior || {};
+        const turns = chatBeh.turns_to_150k != null
+          ? (chatBeh.turns_to_150k === 0 ? 'Zona /compact agora' : `~${chatBeh.turns_to_150k} turno(s) p/ /compact`)
+          : 'Contexto livre';
+        const rw = chatBeh.rework_loop || {};
+        document.getElementById('agora-pred-chat').textContent = turns;
+        document.getElementById('agora-pred-chat-sub').textContent = rw.risk_score >= 45
+          ? `Retrabalho ${rw.risk_score}/100 (${rw.status})`
+          : 'Sem loop detectado';
+
+        const sessProjs = (state.recent_sessions || []).map((s) => s.repo_name || s.project_name).filter(Boolean);
+        if (sessProjs.length) populateDashSimProjects(sessProjs);
+      }
+      function renderDashSimulationResult(box, res, mode) {
+        box.style.display = 'flex';
+        if (mode === 'batch') {
+          const tot = res.totals || {};
+          const items = Array.isArray(res.items) ? res.items : [];
+          const split = Array.isArray(res.pool_split_suggestion) ? res.pool_split_suggestion : [];
+          box.innerHTML =
+            `<div class="kpi-mini"><div class="row"><strong>Bloco (${res.count || items.length} tarefas) · Soma por Variância</strong>` +
+            `<span class="pred-pill">P50: ${Number(tot.quota_5h_p50 || 0).toFixed(2)}% · P85: ${Number(tot.quota_5h_p85 || 0).toFixed(2)}%</span></div>` +
+            `<div style="font-size:11px;color:var(--muted-fg);margin-top:3px;">USD P50/P85: $${Number(tot.usd_p50 || 0).toFixed(2)} / $${Number(tot.usd_p85 || 0).toFixed(2)} (soma ingênua P85 seria ${Number(tot.naive_quota_5h_p85_sum || 0).toFixed(2)}%)</div>` +
+            (split.length ? `<div style="font-size:11px;margin-top:3px;color:var(--pred-accent);">${esc(split.join(' · '))}</div>` : '') +
+            `</div>` +
+            (items.length ? `<table class="sim-result-table"><thead><tr><th>#</th><th>Categoria</th><th>Escala</th><th>Modelo</th><th>P50</th><th>P85</th><th>Status</th></tr></thead><tbody>` +
+              items.map((it) => `<tr><td class="tabular-nums">${it.index}</td><td>${esc(it.category)}</td><td>${esc(it.complexity_scale)}</td><td>${esc(it.recommended_model_id)}</td><td class="tabular-nums">${Number(it.quota_5h_p50 || 0).toFixed(2)}%</td><td class="tabular-nums">${Number(it.quota_5h_p85 || 0).toFixed(2)}%</td><td>${esc(it.viability)}</td></tr>`).join('') +
+              `</tbody></table>` : '');
+          return;
+        }
+        if (mode === 'concurrency') {
+          const pools = Object.values(res.pools || {});
+          box.innerHTML =
+            `<div class="kpi-mini"><div class="row"><strong>Cenário +${res.hypothetical_chat_count || 0} Chat(s) Paralelo(s)</strong><span class="pred-pill">What-If</span></div></div>` +
+            (pools.length ? `<table class="sim-result-table"><thead><tr><th>Pool</th><th>+Chats</th><th>Ritmo Base → Proj</th><th>Runway P50 Base → Proj</th><th>Risco Estouro</th></tr></thead><tbody>` +
+              pools.map((p) => `<tr><td>${esc(p.pool === 'claude_gpt' ? 'Claude / GPT' : 'Gemini')}</td><td class="tabular-nums">+${p.added_chats || 0}</td><td class="tabular-nums">${Number(p.baseline_velocity_p50 || 0).toFixed(1)} → ${Number(p.projected_velocity_p50 || 0).toFixed(1)}%/h</td><td class="tabular-nums">${fmtDashMinToHm(p.baseline_exhaust_minutes_p50)} → ${fmtDashMinToHm(p.projected_exhaust_minutes_p50)}</td><td class="tabular-nums">${Number(p.baseline_breach_prob_pct || 0).toFixed(0)}% → <strong>${Number(p.projected_breach_prob_pct || 0).toFixed(0)}%</strong></td></tr>`).join('') +
+              `</tbody></table>` : '');
+          return;
+        }
+        const cls = res.classification || {};
+        const models = Array.isArray(res.models) ? res.models : [];
+        const modes = Array.isArray(res.modes) ? res.modes : [];
+        const sims = Array.isArray(res.similar_tasks) ? res.similar_tasks : [];
+        const topM = models.find((m) => m.model_id === res.recommended_model_id) || models[0] || {};
+        const simsHtml = sims.length
+          ? `<div class="kpi-mini"><span class="meta-label">Vizinhos k-NN Similares (${sims.length})</span>` +
+            sims.slice(0, 4).map((t) => `<div class="row" style="font-size:10.5px;margin-top:2px;"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:65%;">${esc(t.repo_name ? `[${t.repo_name}] ` : '')}${esc((t.prompt_preview || t.category || 'tarefa').slice(0, 52))}</span><span class="tabular-nums">sim ${Math.round(Number(t.similarity || 0) * 100)}% · ${Number(t.quota_pct_delta || 0).toFixed(2)}%</span></div>`).join('') +
+            `</div>`
+          : '';
+        const modelsHtml = models.length
+          ? `<table class="sim-result-table"><thead><tr><th>Modelo</th><th>Tier</th><th>P50 Cota</th><th>P85 Cota</th><th>USD P50</th><th>Acerto</th><th>Rest. P50</th><th>Viab.</th></tr></thead><tbody>` +
+            models.slice(0, 8).map((m) => {
+              const isRec = m.model_id === res.recommended_model_id;
+              const remTxt = m.remaining_5h_after_p50 != null ? `${Number(m.remaining_5h_after_p50).toFixed(0)}%` : '—';
+              return `<tr${isRec ? ' style="font-weight:700;background:var(--pred-bg);"' : ''}><td>${isRec ? '★ ' : ''}${esc(m.display_name || m.model_id)}</td><td>${esc(m.tier)}</td><td class="tabular-nums">${Number(m.quota_5h_p50 || 0).toFixed(2)}%</td><td class="tabular-nums">${Number(m.quota_5h_p85 || 0).toFixed(2)}%</td><td class="tabular-nums">$${Number(m.usd_p50 || 0).toFixed(2)}</td><td class="tabular-nums">${Number(m.predicted_success_pct || 0).toFixed(0)}%</td><td class="tabular-nums">${remTxt}</td><td>${esc(m.viability)}</td></tr>`;
+            }).join('') + `</tbody></table>`
+          : '';
+        const modesHtml = modes.length
+          ? `<div style="display:flex;gap:5px;flex-wrap:wrap;">` + modes.map((md) =>
+              `<span class="badge ${md.recommended ? 'badge-ok' : 'badge-subtle'}">${esc(md.mode)}: P50 ${Number(md.quota_5h_p50 || 0).toFixed(2)}% ($${Number(md.usd_p50 || 0).toFixed(2)})</span>`
+            ).join('') + `</div>`
+          : '';
+        box.innerHTML =
+          `<div class="kpi-mini"><div class="row"><strong>${esc(cls.category_label || cls.inferred_category || '—')} · Escala ${esc(cls.complexity_scale || '—')} · ${esc(cls.classifier_mode || 'local_hybrid')}</strong>` +
+          `<span class="pred-pill">P50: ${Number(topM.quota_5h_p50 || 0).toFixed(2)}% · P85: ${Number(topM.quota_5h_p85 || 0).toFixed(2)}%</span></div>` +
+          `<div style="font-size:11px;color:var(--muted-fg);margin-top:3px;">Recomendado: <strong>${esc(res.recommended_model_name || res.recommended_model_id || '—')}</strong> (${esc(res.recommended_mode || 'single')}) · ~${Number(cls.estimated_steps || 1).toFixed(0)} passos · Confiança ${Math.round(Number(res.confidence || 0) * 100)}% · Vizinhos k-NN: ${sims.length}</div>` +
+          (cls.rationale ? `<div style="font-size:10.5px;color:var(--muted-fg);margin-top:2px;">${esc(cls.rationale)}</div>` : '') +
+          `</div>` + modesHtml + modelsHtml + simsHtml;
+      }
       async function loadDashPredictOverview() {
         try {
           const data = await callTool('app_get_prediction_overview', {});
           predictLoaded = true;
-          const rwGrid = document.getElementById('pred-runway-grid');
-          const pools = (data && data.runway) || {};
+          if (Array.isArray(data.projects)) populateDashSimProjects(data.projects);
+          const fc = (data && data.forecast) || {};
+          const pools = fc.pools || {};
           const entries = Object.entries(pools);
-          document.getElementById('pred-runway-badge').textContent = `${entries.length} pools`;
-          rwGrid.innerHTML = entries.length ? entries.map(([name, p]) =>
-            `<div class="kpi-mini"><div class="row"><strong>${esc(name)}</strong><span class="badge badge-subtle">${esc(p.risk_level || 'low')}</span></div>` +
-            `<div class="tabular-nums" style="font-size:11px;">P50: ${Number(p.p50_hours || 0).toFixed(1)}h · P85: ${Number(p.p85_hours || 0).toFixed(1)}h</div></div>`
-          ).join('') : '<div class="meta-label">Sem dados de runway.</div>';
+          document.getElementById('pred-runway-badge').textContent = `${entries.length} pools · conf. ${Math.round(Number(fc.confidence || 0) * 100)}%`;
+          const rwGrid = document.getElementById('pred-runway-grid');
+          rwGrid.innerHTML = entries.length ? entries.map(([name, p]) => {
+            const pLbl = name === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
+            const p50m = p.exhaust_minutes_p50;
+            const p85m = p.exhaust_minutes_p85;
+            const resetH = p.hours_to_reset != null ? Number(p.hours_to_reset) : null;
+            const breach = Number(p.breach_prob_pct || 0);
+            const badgeCls = breach >= 85 ? 'badge-danger' : breach >= 65 ? 'badge-warn' : 'badge-subtle';
+            const resetMin = resetH != null ? Math.max(30, resetH * 60) : 300;
+            const maxSpan = Math.max(resetMin * 1.25, Number(p50m || 0) * 1.1, 60);
+            const p50Pct = p50m != null ? Math.min(100, Math.max(4, (Number(p50m) / maxSpan) * 100)) : 100;
+            const resetLeft = Math.min(96, Math.max(8, (resetMin / maxSpan) * 100));
+            return `<div class="kpi-mini"><div class="row"><strong>${esc(pLbl)}</strong><span class="badge ${badgeCls}">${breach.toFixed(0)}% risco</span></div>` +
+              `<div class="tabular-nums" style="font-size:11px;margin:3px 0;">P50: ${fmtDashMinToHm(p50m)} · P85: ${fmtDashMinToHm(p85m)} · Reset: ${resetH != null ? `${resetH.toFixed(1)}h` : '—'}</div>` +
+              `<div class="runway-range-bar"><div class="runway-range-fill" style="width:${p50Pct.toFixed(0)}%;"></div><div class="runway-reset-marker" style="left:${resetLeft.toFixed(0)}%;"></div></div></div>`;
+          }).join('') : '<div class="meta-label">Sem dados de runway.</div>';
+
+          const bdList = document.getElementById('pred-burndown-list');
+          const plans = Array.isArray(fc.plan_burndown && fc.plan_burndown.active_plans) ? fc.plan_burndown.active_plans : [];
+          if (bdList) {
+            bdList.innerHTML = plans.length ? plans.map((b) => {
+              const exh = b.exhausts_at_step ? `<span class="badge badge-danger">Esgota passo #${esc(b.exhausts_at_step.step_order)}</span>` : '<span class="badge badge-ok">Cabe na cota</span>';
+              const stepsHtml = (Array.isArray(b.steps) ? b.steps : []).slice(0, 5).map((st) =>
+                `<div class="row" style="font-size:10.5px;color:var(--muted-fg);margin-top:2px;"><span>#${esc(st.step_order)} ${esc(st.title).slice(0, 42)}</span><span class="tabular-nums">${Number(st.est_quota_5h_p50 || 0).toFixed(1)}%</span></div>`
+              ).join('');
+              return `<div class="kpi-mini"><div class="row"><strong>${esc(b.chat_label || b.project_scope || b.conversation_id)}</strong>${exh}</div>` +
+                `<div class="tabular-nums" style="font-size:11px;color:var(--muted-fg);">${b.remaining_steps_count || 0} passos · P50: ${Number(b.total_remaining_plan_pct_p50 || 0).toFixed(1)}% · P85: ${Number(b.total_remaining_plan_pct_p85 || 0).toFixed(1)}%</div>${stepsHtml}</div>`;
+            }).join('') : '<div class="meta-label">Nenhum plano ativo em andamento.</div>';
+          }
+
           const pace = (data && data.pacing) || {};
-          document.getElementById('pred-pacing-box').textContent = pace.recommendation || 'Ritmo equilibrado';
+          const sMap = pace.surplus_by_pool || {};
+          const spill = pace.spillover || {};
+          const hasSurplus = Object.values(sMap).some((s) => s && s.surplus_alert);
+          const paceBadge = document.getElementById('pred-pacing-badge');
+          if (paceBadge) paceBadge.textContent = spill.needed ? 'Spillover' : hasSurplus ? 'Sobra' : 'Equilibrado';
+          const surplusHtml = Object.entries(sMap).map(([pk, s]) => {
+            const pLbl = pk === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
+            const remR = s.projected_remaining_at_reset_p50 != null ? `${Number(s.projected_remaining_at_reset_p50).toFixed(0)}% no reset` : 'sem reset calibrado';
+            return `<div class="kpi-mini"><div class="row"><strong>${esc(pLbl)}</strong><span class="badge ${s.surplus_alert ? 'badge-ok' : 'badge-subtle'}">${esc(remR)}</span></div>` +
+              `<div style="font-size:11px;color:var(--muted-fg);margin-top:2px;">${esc(s.message || 'Ritmo estável')}</div></div>`;
+          }).join('');
+          const spillHtml = `<div class="kpi-mini"><div class="row"><strong>Spillover Multi-Conta</strong><span class="badge ${spill.needed ? 'badge-warn' : 'badge-subtle'}">${spill.needed ? 'Recomendado' : 'Não necessário'}</span></div>` +
+            `<div style="font-size:11px;color:var(--muted-fg);margin-top:2px;">${esc(spill.reason || 'Sem pressão para troca de conta ou pool.')}${spill.recommended_target_label ? ` → <strong>${esc(spill.recommended_target_label)} (${esc(spill.recommended_target_pool || '')})</strong>` : ''}</div></div>`;
+          document.getElementById('pred-pacing-box').innerHTML = surplusHtml + spillHtml;
+
+          const profs = Array.isArray(data && data.project_profiles) ? data.project_profiles : [];
+          const profEl = document.getElementById('pred-profiles-table');
+          if (profEl) {
+            profEl.innerHTML = profs.length ? `<table class="sim-result-table"><thead><tr><th>Projeto</th><th>Categoria</th><th>N</th><th>P50 Cota</th><th>P85 Cota</th><th>P50 $</th><th>T3 vs T2</th></tr></thead><tbody>` +
+              profs.slice(0, 12).map((r) => {
+                const sav = r.t2_vs_t3 && r.t2_vs_t3.t3_savings_pct != null ? `${Number(r.t2_vs_t3.t3_savings_pct).toFixed(0)}%` : '—';
+                return `<tr><td>${esc(r.repo_name)}</td><td>${esc(r.category_label || r.category)}</td><td class="tabular-nums">${r.n_tasks}</td><td class="tabular-nums">${Number(r.p50_quota_5h_pct || 0).toFixed(2)}%</td><td class="tabular-nums">${Number(r.p85_quota_5h_pct || 0).toFixed(2)}%</td><td class="tabular-nums">$${Number(r.p50_usd || 0).toFixed(2)}</td><td class="tabular-nums">${sav}</td></tr>`;
+              }).join('') + `</tbody></table>` : '<div class="meta-label">Sem perfis por projeto ainda.</div>';
+          }
+
           const acc = (data && data.accuracy) || {};
-          document.getElementById('pred-accuracy-summary').textContent = `MAE: ${Number(acc.mae_quota_pct || 0).toFixed(2)}% · Cobertura P85: ${Number(acc.p85_coverage_pct || 0).toFixed(0)}%`;
+          const maeTxt = acc.mae_quota_5h_pp != null ? `${Number(acc.mae_quota_5h_pp).toFixed(2)} pp` : '—';
+          const p85Txt = acc.p85_coverage_pct != null ? `${Number(acc.p85_coverage_pct).toFixed(0)}%` : '—';
+          document.getElementById('pred-accuracy-summary').textContent = `MAE Cota 5h: ${maeTxt} · Cobertura P85: ${p85Txt} · ${acc.resolved_count || 0} conciliadas (${acc.pending_count || 0} abertas)`;
+          const accBox = document.getElementById('pred-accuracy-box');
+          if (accBox) {
+            const modeEntries = Object.entries(acc.by_classifier_mode || {});
+            const modeHtml = modeEntries.length
+              ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">` + modeEntries.map(([m, s]) =>
+                  `<span class="pred-pill">${esc(m)}: N=${s.count} · MAE ${Number(s.mae_quota_5h_pp || 0).toFixed(2)}pp · P85 ${Number(s.p85_coverage_pct || 0).toFixed(0)}%</span>`
+                ).join('') + `</div>`
+              : '';
+            const runs = Array.isArray(acc.recent_runs) ? acc.recent_runs : [];
+            accBox.innerHTML = modeHtml + (runs.length
+              ? `<table class="sim-result-table"><thead><tr><th>Modo</th><th>Categoria</th><th>Escala</th><th>Prev P50/P85</th><th>Real</th><th>Erro</th><th>P85</th></tr></thead><tbody>` +
+                runs.slice(0, 15).map((r) =>
+                  `<tr><td>${esc(r.classifier_mode)}</td><td>${esc(r.inferred_category)}</td><td>${esc(r.complexity_scale)}</td><td class="tabular-nums">${Number(r.pred_quota_5h_p50 || 0).toFixed(2)}% / ${Number(r.pred_quota_5h_p85 || 0).toFixed(2)}%</td><td class="tabular-nums">${Number(r.actual_quota_5h_pct || 0).toFixed(2)}%</td><td class="tabular-nums">${Number(r.abs_error_quota_5h || 0).toFixed(2)}pp</td><td>${r.within_p85 ? '✓' : '✕'}</td></tr>`
+                ).join('') + `</tbody></table>`
+              : '<div class="meta-label">Aguardando conciliação automática dos hooks PreInvocation/Stop.</div>');
+          }
+
+          const refCfg = (data && data.llm_refiner_config) || {};
+          const setC = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+          const setV = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null) el.value = String(v); };
+          setC('predcfg-enabled', Boolean(refCfg.enabled));
+          setV('predcfg-mode', refCfg.mode || 'on_demand');
+          setV('predcfg-provider', refCfg.provider || 'ollama');
+          setV('predcfg-endpoint', refCfg.endpoint || 'http://127.0.0.1:11434');
+          setV('predcfg-model', refCfg.model || 'qwen2.5:3b');
+          setV('predcfg-apiKeyEnvVar', refCfg.apiKeyEnvVar || 'GEMINI_API_KEY');
+          setV('predcfg-timeoutSec', refCfg.timeoutSec ?? 6);
         } catch (_) {}
+      }
+      async function runDashSimulation(useLlm) {
+        const rawText = (document.getElementById('sim-prompt-input').value || '').trim();
+        if (dashPredictSubMode !== 'concurrency' && !rawText) {
+          document.getElementById('sim-status').textContent = 'Digite um prompt para simular.';
+          return;
+        }
+        document.getElementById('sim-status').textContent = useLlm ? 'Refinando c/ LLM...' : 'Simulando...';
+        try {
+          const projectName = (document.getElementById('sim-project') || {}).value || '';
+          const ctxTokens = dashCtxPresetToTokens((document.getElementById('sim-context-preset') || {}).value || 'fresh');
+          const catOverride = (document.getElementById('sim-category') || {}).value || '';
+          const scaleOverride = (document.getElementById('sim-scale') || {}).value || '';
+          const execMode = (document.getElementById('sim-mode') || {}).value || 'auto';
+          const args = {
+            mode: dashPredictSubMode,
+            project_name: projectName,
+            repo_name: projectName,
+            context_tokens: ctxTokens,
+            execution_mode: execMode,
+            use_llm_refiner: Boolean(useLlm),
+          };
+          if (dashPredictSubMode === 'batch') {
+            args.prompts = rawText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+          } else if (dashPredictSubMode === 'concurrency') {
+            const nExtra = Math.max(1, Math.min(12, Number((document.getElementById('sim-extra-chats') || {}).value) || 2));
+            const pool = (document.getElementById('sim-conc-pool') || {}).value || 'gemini';
+            const tier = (document.getElementById('sim-conc-tier') || {}).value || 'T2';
+            args.hypothetical_chats = Array.from({ length: nExtra }, () => ({ pool, tier, category: catOverride || 'backend_logic' }));
+          } else {
+            args.prompt_text = rawText;
+            if (catOverride || scaleOverride || (execMode && execMode !== 'auto')) {
+              const ov = {};
+              if (catOverride) ov.category = catOverride;
+              if (scaleOverride) ov.complexity_scale = scaleOverride;
+              if (execMode && execMode !== 'auto') ov.execution_mode = execMode;
+              args.manual_override = ov;
+            }
+          }
+          const res = await callTool('app_simulate_prompt', args);
+          document.getElementById('sim-status').textContent = res.refiner_status === 'fallback'
+            ? `Fallback local (${res.refiner_error || 'offline'})`
+            : res.refiner_status === 'ok'
+              ? 'Refinado via LLM.'
+              : 'Concluído (0 tokens).';
+          renderDashSimulationResult(document.getElementById('sim-result-box'), res, dashPredictSubMode);
+        } catch (e) { document.getElementById('sim-status').textContent = `Erro: ${e.message || e}`; }
       }
       const btnDashOpenSim = document.getElementById('btn-agora-open-sim');
       if (btnDashOpenSim) btnDashOpenSim.addEventListener('click', () => switchTab('predict', true));
+      document.querySelectorAll('[data-sim-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          dashPredictSubMode = btn.getAttribute('data-sim-mode') || 'single';
+          document.querySelectorAll('[data-sim-mode]').forEach((b) => b.classList.toggle('active', b.getAttribute('data-sim-mode') === dashPredictSubMode));
+          syncDashSimModeUi();
+          saveDashUiPrefs({ predictSubMode: dashPredictSubMode });
+        });
+      });
+      if (document.getElementById('sim-project')) {
+        document.getElementById('sim-project').addEventListener('change', () => saveDashUiPrefs({ predictProject: document.getElementById('sim-project').value || '' }));
+      }
+      if (document.getElementById('sim-context-preset')) {
+        document.getElementById('sim-context-preset').addEventListener('change', () => saveDashUiPrefs({ predictContextPreset: document.getElementById('sim-context-preset').value || 'fresh' }));
+      }
       const btnDashSimRun = document.getElementById('btn-sim-run');
-      if (btnDashSimRun) btnDashSimRun.addEventListener('click', async () => {
-        const prompt = (document.getElementById('sim-prompt-input').value || '').trim();
-        if (!prompt) return;
-        document.getElementById('sim-status').textContent = 'Simulando...';
-        try {
-          const res = await callTool('app_simulate_prompt', { prompt, mode: document.getElementById('sim-mode').value || 'Fast', context_preset: document.getElementById('sim-context-preset').value || 'fresh', use_llm: false });
-          document.getElementById('sim-status').textContent = 'Concluído.';
-          const box = document.getElementById('sim-result-box');
-          box.style.display = 'flex';
-          box.innerHTML = `<div class="kpi-mini"><strong>${esc(res.category || '—')} · Escala ${esc(res.scale || '—')}</strong> · P50: ${Number(res.p50_quota_pct || 0).toFixed(2)}% · P85: ${Number(res.p85_quota_pct || 0).toFixed(2)}%</div>`;
-        } catch (e) { document.getElementById('sim-status').textContent = `Erro: ${e.message || e}`; }
-      });
+      if (btnDashSimRun) btnDashSimRun.addEventListener('click', () => runDashSimulation(false));
       const btnDashSimLlm = document.getElementById('btn-sim-llm');
-      if (btnDashSimLlm) btnDashSimLlm.addEventListener('click', async () => {
-        const prompt = (document.getElementById('sim-prompt-input').value || '').trim();
-        if (!prompt) return;
-        document.getElementById('sim-status').textContent = 'Refinando c/ LLM...';
-        try {
-          const res = await callTool('app_simulate_prompt', { prompt, mode: document.getElementById('sim-mode').value || 'Fast', context_preset: document.getElementById('sim-context-preset').value || 'fresh', use_llm: true });
-          document.getElementById('sim-status').textContent = res.refiner_status === 'fallback' ? 'Fallback local' : 'Refinado.';
-          const box = document.getElementById('sim-result-box');
-          box.style.display = 'flex';
-          box.innerHTML = `<div class="kpi-mini"><strong>${esc(res.category || '—')} · Escala ${esc(res.scale || '—')}</strong> · P50: ${Number(res.p50_quota_pct || 0).toFixed(2)}% · P85: ${Number(res.p85_quota_pct || 0).toFixed(2)}%</div>`;
-        } catch (e) { document.getElementById('sim-status').textContent = `Erro: ${e.message || e}`; }
-      });
+      if (btnDashSimLlm) btnDashSimLlm.addEventListener('click', () => runDashSimulation(true));
       const btnDashRefineHist = document.getElementById('btn-pred-refine-history');
       if (btnDashRefineHist) btnDashRefineHist.addEventListener('click', async () => {
-        await callTool('app_refine_history', {});
-        await loadDashPredictOverview();
+        btnDashRefineHist.disabled = true;
+        try {
+          await callTool('app_refine_history', { limit: 15 });
+          await loadDashPredictOverview();
+        } finally { btnDashRefineHist.disabled = false; }
+      });
+      const btnDashPredTest = document.getElementById('btn-predcfg-test');
+      if (btnDashPredTest) btnDashPredTest.addEventListener('click', async () => {
+        document.getElementById('predcfg-status').textContent = 'Testando...';
+        try {
+          const res = await callTool('app_test_llm_refiner', {
+            provider: document.getElementById('predcfg-provider').value || 'ollama',
+            endpoint: document.getElementById('predcfg-endpoint').value || '',
+            mode: document.getElementById('predcfg-mode').value || 'on_demand',
+            model: document.getElementById('predcfg-model').value || '',
+            api_key_env_var: document.getElementById('predcfg-apiKeyEnvVar').value || 'GEMINI_API_KEY',
+            timeout_sec: Math.max(1, Math.min(30, Number(document.getElementById('predcfg-timeoutSec').value) || 6)),
+          });
+          document.getElementById('predcfg-status').textContent = res.ok
+            ? `Conectado (${res.provider || 'ok'} · ${Math.round(Number(res.latency_ms || 0))}ms)`
+            : `Fallback/Offline: ${res.error || 'indisponível'}`;
+        } catch (e) { document.getElementById('predcfg-status').textContent = `Erro: ${e.message || e}`; }
+      });
+      const btnDashPredSave = document.getElementById('btn-predcfg-save');
+      if (btnDashPredSave) btnDashPredSave.addEventListener('click', async () => {
+        await callTool('app_update_settings', {
+          patch: {
+            predictor: {
+              llmRefiner: {
+                enabled: document.getElementById('predcfg-enabled').checked,
+                mode: document.getElementById('predcfg-mode').value || 'on_demand',
+                provider: document.getElementById('predcfg-provider').value || 'ollama',
+                endpoint: document.getElementById('predcfg-endpoint').value || '',
+                model: document.getElementById('predcfg-model').value || '',
+                apiKeyEnvVar: document.getElementById('predcfg-apiKeyEnvVar').value || 'GEMINI_API_KEY',
+                timeoutSec: Math.max(1, Math.min(30, Number(document.getElementById('predcfg-timeoutSec').value) || 6)),
+              },
+            },
+          },
+        });
+        document.getElementById('predcfg-status').textContent = 'Salvo.';
+        setTimeout(() => { document.getElementById('predcfg-status').textContent = ''; }, 2000);
       });
       document.querySelectorAll('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab, true)));
       document.getElementById('btn-goto-config-quota').addEventListener('click', () => switchTab('accounts'));
@@ -1517,6 +1940,7 @@
           ? `Autonomia combinada (3 contas): ${Number(comb).toFixed(1)}h por ciclo`
           : 'Autonomia combinada: registre ou aguarde fechamento de ciclos de cota';
 
+        renderDashPredictionStrip(state);
         // Pool Concurrency & TTE Pacing Card (Phase A)
         const conc = state.pool_concurrency;
         const concCard = document.getElementById('pool-concurrency-card');
@@ -2044,6 +2468,17 @@
         const tSel = document.getElementById('set-themeMode');
         if (tSel) tSel.value = tMode;
         setThemePreference(tMode);
+
+        const refCfg = cfg.predictor && cfg.predictor.llmRefiner;
+        if (refCfg && (!document.activeElement || !String(document.activeElement.id || '').startsWith('predcfg-'))) {
+          const elE = document.getElementById('predcfg-enabled'); if (elE) elE.checked = Boolean(refCfg.enabled);
+          const elM = document.getElementById('predcfg-mode'); if (elM) elM.value = refCfg.mode || 'on_demand';
+          const elP = document.getElementById('predcfg-provider'); if (elP) elP.value = refCfg.provider || 'ollama';
+          const elU = document.getElementById('predcfg-endpoint'); if (elU) elU.value = refCfg.endpoint || 'http://127.0.0.1:11434';
+          const elMo = document.getElementById('predcfg-model'); if (elMo) elMo.value = refCfg.model || 'qwen2.5:3b';
+          const elK = document.getElementById('predcfg-apiKeyEnvVar'); if (elK) elK.value = refCfg.apiKeyEnvVar || 'GEMINI_API_KEY';
+          const elT = document.getElementById('predcfg-timeoutSec'); if (elT) elT.value = String(refCfg.timeoutSec ?? 6);
+        }
 
         renderNotifications(state.notifications || {});
       }
@@ -2827,16 +3262,17 @@
         if (clrBtn) clrBtn.style.display = isHist ? 'inline-flex' : 'none';
 
         if (isHist) {
-          const hist = Array.isArray(notif.history) ? notif.history : [];
+          const hist = (Array.isArray(notif.history) ? notif.history : []).filter((h) => dashNotifKindFilter === 'all' || (h.kind || 'reactive') === dashNotifKindFilter);
           list.innerHTML = hist.length ? '' : '<div class="meta-label" style="padding:12px 0;">Nenhuma notificação registrada no histórico ainda.</div>';
           hist.forEach((h) => {
+            const isPred = (h.kind || 'reactive') === 'predictive';
             const st = optimisticDismissed.has(h.id) ? 'dismissed' : optimisticRead.has(h.id) ? 'read' : (h.status || 'active');
             const stLbl = st === 'dismissed' ? 'Dispensada' : st === 'read' ? 'Lida' : 'Ativa';
             const stCls = st === 'dismissed' ? 'badge-subtle' : st === 'read' ? 'badge-info' : 'badge-ok';
             const card = document.createElement('div');
-            card.className = `notif-card sev-${esc(h.severity || 'info')} ${st === 'active' ? 'unread' : 'read'}`;
+            card.className = `notif-card sev-${esc(h.severity || 'info')} ${isPred ? 'notif-predictive' : ''} ${st === 'active' ? 'unread' : 'read'}`;
             card.innerHTML =
-              `<div class="notif-card-head"><span class="notif-card-title">${esc(h.title)}</span><span class="badge ${stCls}">${stLbl}</span></div>` +
+              `<div class="notif-card-head"><span class="notif-card-title">${esc(h.title)}</span><span style="display:flex;gap:4px;align-items:center;"><span class="notif-kind-pill ${isPred ? 'predictive' : 'reactive'}">${isPred ? 'Previsão' : 'Reativa'}</span><span class="badge ${stCls}">${stLbl}</span></span></div>` +
               renderNotifChatRow(h.chat) +
               `<div class="notif-card-body">${esc(h.body)}</div>` +
               `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(h.sent_at || h.timestamp))}</span>` +
@@ -2848,15 +3284,16 @@
           return;
         }
 
-        const items = (Array.isArray(notif.items) ? notif.items : []).filter((x) => !optimisticDismissed.has(x.id));
+        const items = (Array.isArray(notif.items) ? notif.items : []).filter((x) => !optimisticDismissed.has(x.id) && (dashNotifKindFilter === 'all' || (x.kind || 'reactive') === dashNotifKindFilter));
         list.innerHTML = items.length ? '' : '<div class="meta-label" style="padding:12px 0;">Nenhum alerta ativo no momento.</div>';
         items.forEach((item) => {
+          const isPred = (item.kind || 'reactive') === 'predictive';
           const isRead = Boolean(item.read) || optimisticRead.has(item.id);
           const card = document.createElement('div');
-          card.className = `notif-card sev-${esc(item.severity || 'info')} ${isRead ? 'read' : 'unread'}`;
+          card.className = `notif-card sev-${esc(item.severity || 'info')} ${isPred ? 'notif-predictive' : ''} ${isRead ? 'read' : 'unread'}`;
           card.innerHTML =
             `<div class="notif-card-head"><span class="notif-card-title">${esc(item.title)}</span>` +
-            `<button class="btn btn-xs notif-dismiss" type="button" title="Dispensar">✕</button></div>` +
+            `<span style="display:flex;gap:4px;align-items:center;"><span class="notif-kind-pill ${isPred ? 'predictive' : 'reactive'}">${isPred ? 'Previsão' : 'Reativa'}</span><button class="btn btn-xs notif-dismiss" type="button" title="Dispensar">✕</button></span></div>` +
             renderNotifChatRow(item.chat) +
             `<div class="notif-card-body">${esc(item.body)}</div>` +
             `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(item.timestamp))}</span>` +
@@ -2950,14 +3387,18 @@
         const items = (Array.isArray(notif.items) ? notif.items : []).filter((x) => !optimisticDismissed.has(x.id));
         const hist = Array.isArray(notif.history) ? notif.history : [];
         const unread = items.filter((x) => !x.read && !optimisticRead.has(x.id)).length;
+        const rUnread = items.filter((x) => !x.read && !optimisticRead.has(x.id) && (x.kind || 'reactive') !== 'predictive').length;
+        const pUnread = items.filter((x) => !x.read && !optimisticRead.has(x.id) && (x.kind || 'reactive') === 'predictive').length;
         const badge = document.getElementById('notif-bell-badge');
         if (badge) {
-          badge.textContent = String(unread);
+          badge.textContent = pUnread > 0 && rUnread > 0 ? `${rUnread}+${pUnread}` : String(unread);
           badge.classList.toggle('zero', unread <= 0);
+          badge.style.background = (rUnread === 0 && pUnread > 0) ? 'var(--pred-accent)' : '';
+          badge.title = `${rUnread} reativa(s) · ${pUnread} previsão(ões)`;
         }
         const sub = document.getElementById('notif-drawer-sub');
         if (sub) {
-          sub.textContent = `${items.length} alertas ativos · ${unread} não lidos${notif.quiet_active ? ' · Não Perturbe ativo' : ''}`;
+          sub.textContent = `${items.length} alertas ativos · ${rUnread} reativas · ${pUnread} previsões${notif.quiet_active ? ' · Não Perturbe ativo' : ''}`;
         }
         const tAct = document.getElementById('btn-notif-tab-active');
         const tHist = document.getElementById('btn-notif-tab-history');
@@ -2994,21 +3435,34 @@
           setChk('ncat-contextCompact', cats.contextCompact !== false);
           setChk('ncat-calibrationStale', cats.calibrationStale !== false);
           setChk('ncat-matrixExpired', Boolean(cats.matrixExpired));
+          setChk('ncat-quotaRunwayRisk', cats.quotaRunwayRisk !== false);
+          setChk('ncat-quotaSurplus', cats.quotaSurplus !== false);
+          setChk('ncat-contextForecast', cats.contextForecast !== false);
+          setChk('ncat-reworkLoopRisk', cats.reworkLoopRisk !== false);
+          setChk('ncfg-predictiveSoundEnabled', Boolean(ncfg.predictiveSoundEnabled));
+          setVal('ncfg-predictiveToastPolicy', ncfg.predictiveToastPolicy || 'high_only');
         }
 
         // Toast cards for newly arrived unread items
         const canToast = Boolean(notif.enabled) && Boolean(ncfg.showToastCards !== false) && !notif.quiet_active;
-        let newToastCount = 0;
+        const predPolicy = String(ncfg.predictiveToastPolicy || 'high_only');
+        let newReactiveCount = 0;
+        let newPredCount = 0;
         items.forEach((item) => {
           if (!item.read && !optimisticRead.has(item.id) && !seenToastIds.has(item.id)) {
             seenToastIds.add(item.id);
-            if (canToast && (notifInitialized || String(item.id).startsWith('test:') || item.severity === 'critical')) {
+            const isPred = (item.kind || 'reactive') === 'predictive';
+            const predAllowed = !isPred || (predPolicy === 'all') || (predPolicy === 'high_only' && (item.severity === 'critical' || item.severity === 'warning' || item.severity === 'warn'));
+            if (canToast && predAllowed && (notifInitialized || String(item.id).startsWith('test:') || item.severity === 'critical')) {
               showToastCard(item, Number(ncfg.toastDurationSec ?? 8));
-              newToastCount += 1;
+              if (isPred) newPredCount += 1;
+              else newReactiveCount += 1;
             }
           }
         });
-        if (newToastCount > 0 && ncfg.soundEnabled) playNotifSound(ncfg.soundPreset || 'chime', ncfg.soundVolume ?? 0.5);
+        if ((newReactiveCount > 0 && ncfg.soundEnabled) || (newPredCount > 0 && ncfg.predictiveSoundEnabled)) {
+          playNotifSound(ncfg.soundPreset || 'chime', ncfg.soundVolume ?? 0.5);
+        }
         notifInitialized = true;
       }
 
@@ -3021,6 +3475,8 @@
               enabled: document.getElementById('ncfg-enabled').checked,
               showToastCards: document.getElementById('ncfg-showToastCards').checked,
               soundEnabled: document.getElementById('ncfg-soundEnabled').checked,
+              predictiveSoundEnabled: document.getElementById('ncfg-predictiveSoundEnabled').checked,
+              predictiveToastPolicy: document.getElementById('ncfg-predictiveToastPolicy').value || 'high_only',
               soundPreset: document.getElementById('ncfg-soundPreset').value || 'chime',
               soundVolume: vol,
               quietHoursEnabled: document.getElementById('ncfg-quietHoursEnabled').checked,
@@ -3034,6 +3490,10 @@
                 contextCompact: document.getElementById('ncat-contextCompact').checked,
                 calibrationStale: document.getElementById('ncat-calibrationStale').checked,
                 matrixExpired: document.getElementById('ncat-matrixExpired').checked,
+                quotaRunwayRisk: document.getElementById('ncat-quotaRunwayRisk').checked,
+                quotaSurplus: document.getElementById('ncat-quotaSurplus').checked,
+                contextForecast: document.getElementById('ncat-contextForecast').checked,
+                reworkLoopRisk: document.getElementById('ncat-reworkLoopRisk').checked,
               },
               thresholds: {
                 quota5hWarnPct: Math.max(5, Math.min(90, Number(document.getElementById('ncfg-quota5hWarnPct').value) || 25)),
@@ -3116,6 +3576,8 @@
         'ncfg-quietHoursEnd', 'ncfg-quota5hWarnPct', 'ncfg-quota5hCriticalPct', 'ncfg-contextWarnPct',
         'ncat-modelMismatch', 'ncat-quotaLow', 'ncat-quotaAnomaly', 'ncat-contextCompact',
         'ncat-calibrationStale', 'ncat-matrixExpired',
+        'ncat-quotaRunwayRisk', 'ncat-quotaSurplus', 'ncat-contextForecast', 'ncat-reworkLoopRisk',
+        'ncfg-predictiveSoundEnabled', 'ncfg-predictiveToastPolicy',
       ].forEach((id) => {
         const el = document.getElementById(id);
         if (!el) return;
@@ -3123,6 +3585,14 @@
           notifCfgLockUntil = Date.now() + 2500;
           clearTimeout(notifSaveTimer);
           notifSaveTimer = setTimeout(() => saveNotifConfig(true).catch(() => {}), 200);
+        });
+      });
+      document.querySelectorAll('[data-dash-kind]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          dashNotifKindFilter = btn.getAttribute('data-dash-kind') || 'all';
+          document.querySelectorAll('[data-dash-kind]').forEach((b) => b.classList.toggle('active', b.getAttribute('data-dash-kind') === dashNotifKindFilter));
+          saveDashUiPrefs({ notifKindFilter: dashNotifKindFilter });
+          renderNotifDrawerBody();
         });
       });
 

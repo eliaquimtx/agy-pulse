@@ -370,3 +370,95 @@ def test_mcp_predictive_tools_and_queries_cli(tmp_path: Path) -> None:
     gs = queries.get_global_state(db_path=db_path, settings_path=settings_path)
     assert isinstance(gs.get("predictions"), dict)
     assert "runway_by_pool" in gs["predictions"]
+
+    # Batch mode (both prompts list and items list) & manual_override in single mode
+    batch_res = mcp_server.app_simulate_prompt(
+        mode="batch",
+        prompts=["Criar tabela SQLite", "Atualizar UI React"],
+        project_name="agy-pulse",
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+    assert batch_res.get("count") == 2
+    assert "totals" in batch_res and "items" in batch_res
+
+    single_ov = mcp_server.app_simulate_prompt(
+        mode="single",
+        prompt_text="Ajuste pequeno",
+        manual_override={"category": "db_schema", "complexity_scale": "XL", "execution_mode": "subagent"},
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+    assert single_ov["classification"]["inferred_category"] == "db_schema"
+    assert single_ov["classification"]["complexity_scale"] == "XL"
+    assert single_ov["classification"]["recommended_mode"] == "subagent"
+    assert single_ov["classification"]["classifier_mode"] == "manual_override"
+
+    # test-refiner forwards endpoint cleanly and never throws on offline endpoint
+    tr = mcp_server.app_test_llm_refiner(
+        provider="ollama",
+        endpoint="http://127.0.0.1:19999",
+        timeout_sec=0.5,
+        settings_path=settings_path,
+    )
+    assert isinstance(tr, dict) and tr.get("ok") is False
+
+    # FastMCP server actually registers all 6 predictive tools
+    srv = mcp_server.build_fastmcp_server()
+    registered = set(getattr(srv, "_tool_manager")._tools.keys())
+    for name in (
+        "simulate_prompt_cost",
+        "get_quota_forecast",
+        "app_get_prediction_overview",
+        "app_simulate_prompt",
+        "app_test_llm_refiner",
+        "app_refine_history",
+    ):
+        assert name in registered, f"{name} not registered in FastMCP server"
+
+
+def test_predictive_notifications_match_real_predictor_payload_shapes(tmp_path: Path) -> None:
+    """Verify notifications.py reads exact keys emitted by core/predictor.py."""
+    from core import settings as settings_mod
+
+    settings_path = tmp_path / "settings.json"
+    cfg = settings_mod.load_settings(settings_path)
+    global_state = {
+        "active_account_id": "acc-1",
+        "predictions": {
+            "runway_by_pool": {
+                "gemini": {
+                    "breach_prob_pct": 88.0,
+                    "exhaust_minutes_p50": 95.0,
+                }
+            },
+            "pacing": {
+                "surplus_by_pool": {
+                    "claude_gpt": {
+                        "surplus_alert": True,
+                        "projected_remaining_at_reset_p50": 42.0,
+                        "hours_to_reset": 1.2,
+                        "message": "Sobra estimada",
+                    }
+                }
+            },
+            "active_chats_behavior": [
+                {
+                    "conversation_id": "conv-real-shape",
+                    "current_context_tokens": 115_000,
+                    "turns_to_150k": 2,
+                    "rework_loop": {
+                        "risk_score": 82,
+                        "status": "loop_risk",
+                        "reason": "8 inferências recentes (2.1× P85); 3 erros de ferramenta",
+                    },
+                }
+            ],
+        },
+    }
+    res = notifications.build_notifications(global_state, settings=cfg, settings_path=settings_path)
+    by_cat = {it["category"]: it for it in res["items"]}
+    assert "quotaRunwayRisk" in by_cat and "~95 min P50" in by_cat["quotaRunwayRisk"]["title"]
+    assert "quotaSurplus" in by_cat and "42%" in by_cat["quotaSurplus"]["title"]
+    assert "contextForecast" in by_cat
+    assert "reworkLoopRisk" in by_cat and "8 inferências recentes" in by_cat["reworkLoopRisk"]["body"]

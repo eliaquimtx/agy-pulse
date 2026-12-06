@@ -639,7 +639,7 @@ def get_global_state(
                 conn, matrix=matrix, account_id=active_acc_id
             )
             pacing_info = predictor.compute_pacing_and_spillover(
-                conn, account_id=active_acc_id, forecast=q_forecast
+                conn, account_id=active_acc_id, forecast=q_forecast, settings_cfg=cfg
             )
             latest_cid = (
                 str(latest_chat.get("conversation_id") or "").strip()
@@ -670,16 +670,18 @@ def get_global_state(
                         except Exception:
                             pass
             acc_summary = predictor.compute_prediction_accuracy(conn, days=30)
+            burndown_obj = q_forecast.get("plan_burndown") if isinstance(q_forecast.get("plan_burndown"), dict) else {}
             predictions_summary = {
                 "forecast": q_forecast,
                 "runway_by_pool": q_forecast.get("pools") or {},
-                "active_plans_burndown": q_forecast.get("active_plans_burndown") or [],
+                "active_plans_burndown": burndown_obj.get("active_plans") or [],
                 "pacing": pacing_info,
                 "latest_chat_behavior": latest_behavior,
                 "active_chats_behavior": active_behaviors,
                 "accuracy": {
                     "resolved_count": acc_summary.get("resolved_count", 0),
-                    "mae_quota_5h_pct": acc_summary.get("mae_quota_5h_pct"),
+                    "mae_quota_5h_pp": acc_summary.get("mae_quota_5h_pp"),
+                    "mae_quota_5h_pct": acc_summary.get("mae_quota_5h_pp"),
                     "p85_coverage_pct": acc_summary.get("p85_coverage_pct"),
                 },
             }
@@ -1873,7 +1875,9 @@ def get_prediction_overview(
             conv_id = str(row["conversation_id"]) if row else ""
         days = int(req.get("days") or 30)
         forecast = predictor.compute_quota_forecast(conn, matrix=matrix, account_id=acc_id)
-        pacing = predictor.compute_pacing_and_spillover(conn, account_id=acc_id, forecast=forecast)
+        pacing = predictor.compute_pacing_and_spillover(
+            conn, account_id=acc_id, forecast=forecast, settings_cfg=cfg
+        )
         profiles = predictor.compute_project_cost_profiles(conn, days=days)
         accuracy = predictor.compute_prediction_accuracy(conn, days=days)
         chat_behavior = (
@@ -1881,6 +1885,16 @@ def get_prediction_overview(
             if conv_id
             else None
         )
+        proj_rows = conn.execute(
+            """
+            SELECT DISTINCT COALESCE(NULLIF(TRIM(repo_name), ''), NULLIF(TRIM(project_name), '')) AS pname
+            FROM sessions
+            WHERE COALESCE(NULLIF(TRIM(repo_name), ''), NULLIF(TRIM(project_name), '')) IS NOT NULL
+            ORDER BY last_active_at DESC
+            LIMIT 30
+            """
+        ).fetchall()
+        projects = [str(r["pname"]) for r in proj_rows if r["pname"]]
         llm_cfg = (cfg.get("predictor") or {}).get("llmRefiner") or {}
         return {
             "account_id": acc_id,
@@ -1889,6 +1903,7 @@ def get_prediction_overview(
             "pacing": pacing,
             "chat_behavior": chat_behavior,
             "project_profiles": profiles,
+            "projects": projects,
             "accuracy": accuracy,
             "llm_refiner_config": llm_cfg,
         }
@@ -1908,37 +1923,68 @@ def handle_simulate_prompt(
     try:
         acc_id = str(payload.get("account_id") or "").strip() or accounts.get_active_account_id(conn)
         mode = str(payload.get("mode") or "single").strip().lower()
-        if mode == "batch" or isinstance(payload.get("items"), list):
-            items = payload.get("items") or []
+        project_name = str(payload.get("project_name") or "").strip()
+        repo_name = str(payload.get("repo_name") or project_name).strip()
+        context_tokens = int(payload.get("context_tokens") or 0)
+        use_llm = bool(payload.get("use_llm_refiner", payload.get("use_llm", False)))
+        raw_prompt = str(payload.get("prompt_text") or payload.get("prompt") or "")
+
+        if mode == "batch" or isinstance(payload.get("prompts"), list) or isinstance(payload.get("items"), list):
+            raw_list = payload.get("prompts") if isinstance(payload.get("prompts"), list) else payload.get("items")
+            prompts_list: list[str] = []
+            if isinstance(raw_list, list):
+                for entry in raw_list:
+                    if isinstance(entry, str) and entry.strip():
+                        prompts_list.append(entry.strip())
+                    elif isinstance(entry, dict):
+                        txt = str(entry.get("prompt_text") or entry.get("prompt") or entry.get("text") or "").strip()
+                        if txt:
+                            prompts_list.append(txt)
+            elif raw_prompt.strip():
+                prompts_list = [ln.strip() for ln in raw_prompt.splitlines() if ln.strip()]
             return predictor.simulate_batch(
                 conn,
                 matrix=matrix,
-                items=items if isinstance(items, list) else [],
+                prompts=prompts_list,
                 account_id=acc_id,
+                project_name=project_name,
+                repo_name=repo_name,
+                context_tokens=context_tokens,
                 settings_cfg=cfg,
+                use_llm_refiner=use_llm,
             )
         if mode == "concurrency" or payload.get("extra_chats") is not None or isinstance(payload.get("hypothetical_chats"), list):
             hyps = payload.get("hypothetical_chats")
-            if not isinstance(hyps, list):
-                n_extra = max(1, int(payload.get("extra_chats") or 1))
+            if not isinstance(hyps, list) or not hyps:
+                n_extra = max(1, min(12, int(payload.get("extra_chats") or 1)))
                 pool = str(payload.get("pool") or "gemini")
+                tier = str(payload.get("tier") or "T2")
+                category = str(payload.get("category") or "backend_logic")
                 model_id = str(payload.get("model_id") or "")
-                hyps = [{"pool": pool, "model_id": model_id} for _ in range(n_extra)]
+                hyps = [
+                    {"pool": pool, "tier": tier, "category": category, "model_id": model_id}
+                    for _ in range(n_extra)
+                ]
             return predictor.simulate_concurrency_what_if(
                 conn,
                 matrix=matrix,
                 account_id=acc_id,
                 hypothetical_chats=hyps,
             )
+        manual_override = payload.get("manual_override")
+        override_dict = manual_override if isinstance(manual_override, dict) else None
         return predictor.simulate_prompt(
             conn,
             matrix=matrix,
-            prompt_text=str(payload.get("prompt_text") or ""),
+            prompt_text=raw_prompt,
             account_id=acc_id,
-            project_name=str(payload.get("project_name") or ""),
-            context_tokens=int(payload.get("context_tokens") or 0),
+            project_name=project_name,
+            repo_name=repo_name,
+            context_tokens=context_tokens,
             execution_mode=str(payload.get("execution_mode") or "auto"),
-            use_llm_refiner=bool(payload.get("use_llm_refiner", False)),
+            current_model_id=str(payload.get("current_model_id") or ""),
+            use_llm_refiner=use_llm,
+            manual_override=override_dict,
             settings_cfg=cfg,
         )
     finally:
@@ -1955,9 +2001,11 @@ def handle_test_llm_refiner(
     base_refiner = dict((cfg.get("predictor") or {}).get("llmRefiner") or {})
     if isinstance(payload, dict):
         override = payload.get("llmRefiner") if isinstance(payload.get("llmRefiner"), dict) else payload
-        for k in ("enabled", "provider", "baseUrl", "model", "apiKeyEnvVar", "timeoutSec"):
-            if k in override:
+        for k in ("enabled", "mode", "provider", "endpoint", "model", "apiKeyEnvVar", "timeoutSec"):
+            if k in override and override[k] not in (None, ""):
                 base_refiner[k] = override[k]
+        if override.get("baseUrl") and not override.get("endpoint"):
+            base_refiner["endpoint"] = override["baseUrl"]
     return llm_refiner.test_refiner_connection(base_refiner)
 
 

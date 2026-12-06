@@ -322,8 +322,8 @@
           <section class="glass-card hover-glow card" aria-label="Últimas Tarefas">
             <div class="row">
               <span class="meta-label">Últimas Tarefas (% Cota 5h · USD)</span>
-              <span id="chat-conv-badge" class="badge badge-subtle tabular-nums">—</span>
             </div>
+            <div id="chat-conv-badge" class="chat-meta-strip">—</div>
             <div id="chat-task-list" class="task-list"><div class="meta-label">Nenhuma tarefa registrada ainda.</div></div>
           </section>
         </div>
@@ -1078,22 +1078,25 @@
           ? ` · Sub(${cMeta.subagent_count || 1}): ${(cMeta.subagent_models || []).join(', ') || 'ativo'}`
           : ' · Agente único';
         const fullTip = `Chat: ${cMeta.chat_title || '—'}\nProjeto: ${cMeta.project_name || '—'}\nRepo: ${cMeta.repo_name || '—'}\nID: ${chat.conversation_id}`;
-        cBadge.textContent = `${title}${repoTag} (${sid})${subTag}`;
+        const chips = [];
+        if (cMeta.project_name && cMeta.project_name.toLowerCase() !== title.toLowerCase()) {
+          chips.push(`<span class="badge badge-subtle" style="font-size:10px;padding:1px 6px;">📁 ${esc(cMeta.project_name)}</span>`);
+        }
+        if (cMeta.repo_name && cMeta.repo_name.toLowerCase() !== String(cMeta.project_name || '').toLowerCase()) {
+          chips.push(`<span class="badge badge-subtle" style="font-size:10px;padding:1px 6px;">⎇ ${esc(cMeta.repo_name)}</span>`);
+        }
+        chips.push(`<code style="font-size:10px;opacity:0.78;">${esc(sid)}</code>`);
+        const subChip = cMeta.has_subagents
+          ? `<span class="badge badge-info" style="font-size:10px;padding:1px 6px;">Sub(${cMeta.subagent_count || 1}): ${esc((cMeta.subagent_models || []).join(', ') || 'ativo')}</span>`
+          : `<span class="badge badge-subtle" style="font-size:10px;padding:1px 6px;">Só principal</span>`;
         cBadge.title = fullTip;
+        cBadge.innerHTML = `<strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;">${esc(title)}</strong> ${chips.join(' ')} ${subChip}`;
         if (cIdent) {
-          const chips = [];
-          if (cMeta.project_name && cMeta.project_name.toLowerCase() !== title.toLowerCase()) {
-            chips.push(`<span class="badge badge-subtle" style="font-size:10px;padding:1px 6px;">📁 ${esc(cMeta.project_name)}</span>`);
-          }
-          if (cMeta.repo_name && cMeta.repo_name.toLowerCase() !== String(cMeta.project_name || '').toLowerCase()) {
-            chips.push(`<span class="badge badge-subtle" style="font-size:10px;padding:1px 6px;">⎇ ${esc(cMeta.repo_name)}</span>`);
-          }
-          chips.push(`<code style="font-size:10px;opacity:0.78;">${esc(sid)}</code>`);
           cIdent.title = fullTip;
           cIdent.innerHTML = `<strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;">${esc(title)}</strong> ${chips.join(' ')}`;
         }
       } else {
-        cBadge.textContent = '—';
+        cBadge.innerHTML = '<span class="meta-label">—</span>';
         if (cIdent) cIdent.innerHTML = '<span class="meta-label">Nenhum chat ativo</span>';
       }
 
@@ -1118,12 +1121,12 @@
             const q5 = Number(t.quota_pct_5h ?? t.quota_pct_delta ?? 0);
             const pText = String(t.prompt_preview || '').trim();
             const promptLine = pText
-              ? `<div style="font-size:11px;color:var(--foreground);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;" title="${esc(pText)}">${esc(pText)}</div>`
+              ? `<div class="task-item-prompt" title="${esc(pText)}">${esc(pText)}</div>`
               : '';
-            return `<div style="padding:6px 8px;border-radius:8px;background:var(--card-muted);font-size:11.5px;">
+            return `<div class="task-item">
               <div class="row">
-                <span><strong>${esc(t.task_archetype)}</strong> · ${esc(t.model_id)}</span>
-                <span class="tabular-nums"><strong>${q5.toFixed(2)}%</strong> · $${(Number(t.usd_equivalent) || 0).toFixed(2)}</span>
+                <span style="display:flex;align-items:center;gap:5px;min-width:0;"><span class="badge badge-subtle" style="font-size:10px;padding:1px 6px;">${esc(t.task_archetype)}</span><span style="font-size:11px;color:var(--muted-fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.model_id)}</span></span>
+                <span class="tabular-nums" style="white-space:nowrap;"><strong>${q5.toFixed(2)}%</strong> · $${(Number(t.usd_equivalent) || 0).toFixed(2)}</span>
               </div>
               ${promptLine}
             </div>`;

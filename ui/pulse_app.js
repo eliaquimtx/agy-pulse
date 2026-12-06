@@ -77,9 +77,13 @@
     if (hasSub || subCount > 0 || models.length > 0) {
       const n = Math.max(Number(subCount) || 0, models.length > 0 ? 1 : 0);
       const mStr = models.length ? models.join(', ') : 'modelo n/d';
-      return `<span class="badge badge-info" title="Subagentes: ${esc(mStr)}">Sub (${n})</span> <span class="meta-label" style="font-size:10.5px;" title="${esc(mStr)}">${esc(mStr)}</span>`;
+      const tip = `Este chat lançou ${n} subagente(s) em paralelo.\nModelo dos subagentes: ${mStr}\n(O modelo do chat principal aparece na coluna "Modelo Principal".)`;
+      return `<div style="display:flex;flex-direction:column;gap:2px;max-width:190px;" title="${esc(tip)}">` +
+        `<span><span class="badge badge-info">Chat c/ ${n} sub</span></span>` +
+        `<span style="font-size:10.5px;color:var(--muted-fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Sub: <code>${esc(mStr)}</code></span>` +
+        `</div>`;
     }
-    return '<span class="badge badge-subtle">Único</span>';
+    return '<span class="badge badge-subtle" title="Este chat rodou apenas o agente principal (sem subagentes).">Só principal</span>';
   }
 
   async function apiGet(path) {
@@ -363,7 +367,7 @@
           </div>
           <div class="table-wrap">
             <table class="table">
-              <thead><tr><th>Data (SP)</th><th>Chat / Projeto / Repo / ID</th><th>Agentes</th><th>Arq.</th><th>Modelo</th><th>Tier</th><th>% 5h</th><th>% Sem.</th><th>$/turno</th><th>Total</th><th>Nota</th></tr></thead>
+              <thead><tr><th>Data (SP)</th><th>Chat / Projeto / Repo / ID</th><th>Subagentes (Chat)</th><th>Arq.</th><th>Modelo Principal</th><th>Tier</th><th>% 5h</th><th>% Sem.</th><th>$/turno</th><th>Total</th><th>Nota</th></tr></thead>
               <tbody id="explore-body"><tr><td colspan="11" class="meta-label">Carregando...</td></tr></tbody>
             </table>
           </div>
@@ -421,7 +425,7 @@
           <span class="meta-label">Histórico de Calibrações de Cota (EWMA por Intervalo)</span>
           <div class="table-wrap">
             <table class="table">
-              <thead><tr><th>Horário (SP)</th><th>Conta</th><th>Chat / Projeto / Repo / ID</th><th>Agentes</th><th>Pool / Janela</th><th>Origem</th><th>Antes → Agora (Δ%)</th><th>Tarefas &amp; Modelos</th><th>$ Intervalo</th><th>EWMA</th><th>Ação</th></tr></thead>
+              <thead><tr><th>Horário (SP)</th><th>Conta</th><th>Chat / Projeto / Repo / ID</th><th>Subagentes (Chat)</th><th>Pool / Janela</th><th>Origem</th><th>Antes → Agora (Δ%)</th><th>Tarefas &amp; Modelos</th><th>$ Intervalo</th><th>EWMA</th><th>Ação</th></tr></thead>
               <tbody id="cal-history-body"><tr><td colspan="11" class="meta-label">Nenhuma calibração registrada ainda.</td></tr></tbody>
             </table>
           </div>

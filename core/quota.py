@@ -231,7 +231,12 @@ _CONN_CACHE_MAX = 256
 
 
 def _conn_cache_key(conn: sqlite3.Connection, tag: str, *parts: object) -> tuple[object, ...]:
-    return (id(conn), conn.total_changes, tag, *parts)
+    try:
+        row = conn.execute("PRAGMA database_list").fetchone()
+        db_file = str(row[2]) if row is not None and len(row) > 2 else ""
+    except sqlite3.OperationalError:
+        db_file = ""
+    return (id(conn), db_file, conn.total_changes, tag, *parts)
 
 
 def _conn_cache_get(key: tuple[object, ...]) -> tuple[bool, object]:

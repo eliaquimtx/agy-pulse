@@ -1727,16 +1727,26 @@ def get_calibration_history(
 
             # Fallback to steps_rollup spend when calibration happened mid-task before Stop finalized `tasks`
             if interval_usd <= 0.001 and not is_reset:
-                step_spend = _query_interval_spend_by_model(conn, acc_id, pool, prev_ts, until_ts=ts)
-                step_usd = round(float(step_spend.get("total_usd") or 0.0), 4)
-                if step_usd > 0.001:
-                    interval_usd = step_usd
-                    tasks_in_interval = max(tasks_in_interval, int(step_spend.get("tasks") or 0))
-                    by_m = step_spend.get("by_model") or {}
-                    if isinstance(by_m, dict) and by_m:
+                by_m, _ = _query_interval_spend_by_model(conn, acc_id, pool, prev_ts, until_ts=ts)
+                if isinstance(by_m, dict) and by_m:
+                    step_usd = round(sum(float(info.get("usd") or 0.0) for info in by_m.values()), 4)
+                    if step_usd > 0.001:
+                        interval_usd = step_usd
+                        tasks_in_interval = max(
+                            tasks_in_interval,
+                            sum(int(info.get("tasks") or 0) for info in by_m.values()),
+                        )
                         models_used = [
-                            {"model_id": str(mid), "tasks": 1, "usd": round(float(u), 4)}
-                            for mid, u in sorted(by_m.items(), key=lambda kv: float(kv[1]), reverse=True)[:4]
+                            {
+                                "model_id": str(mid),
+                                "tasks": int(info.get("tasks") or 1),
+                                "usd": round(float(info.get("usd") or 0.0), 4),
+                            }
+                            for mid, info in sorted(
+                                by_m.items(),
+                                key=lambda kv: float(kv[1].get("usd") or 0.0),
+                                reverse=True,
+                            )[:4]
                         ]
 
             m_rows = conn.execute(

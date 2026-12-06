@@ -479,6 +479,11 @@ def get_global_state(
                     "confidence": a_rec.get("confidence", 0.0),
                     "estimated_savings_pct": a_rec.get("estimated_savings_pct", 0.0),
                     "estimated_quota_5h_per_turn_pct": a_rec.get("estimated_quota_5h_per_turn_pct", 0.0),
+                    "estimated_quota_5h_per_task_pct": a_rec.get("estimated_quota_5h_per_task_pct", 0.0),
+                    "estimated_task_usd": a_rec.get("estimated_task_usd", 0.0),
+                    "resolved_tasks_per_5h_cycle": a_rec.get("resolved_tasks_per_5h_cycle", 0.0),
+                    "autonomy_hours_per_5h_cycle": a_rec.get("autonomy_hours_per_5h_cycle", 0.0),
+                    "quota_is_estimated": a_rec.get("quota_is_estimated", True),
                 }
             )
 

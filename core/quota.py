@@ -94,12 +94,15 @@ def _collect_calibration_intervals(
         pct_drop = (prev_rem - curr_rem) * 100.0
         rows = conn.execute(
             f"""
-            SELECT LOWER(TRIM(t.model_id)) AS mid, COALESCE(SUM(t.usd_equivalent), 0.0) AS usd
+            SELECT
+                LOWER(TRIM(t.model_id)) AS mid,
+                COALESCE(SUM(t.usd_equivalent + COALESCE(t.subagent_usd_equivalent, 0.0)), 0.0) AS usd
             FROM tasks t
             LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
             WHERE COALESCE(s.is_subagent, 0) = 0
               AND t.account_id = ?
-              AND t.started_at >= ? AND t.started_at <= ?
+              AND COALESCE(t.ended_at, t.started_at) > ?
+              AND COALESCE(t.ended_at, t.started_at) <= ?
               AND {pool_filter}
             GROUP BY LOWER(TRIM(t.model_id))
             """,
@@ -107,6 +110,10 @@ def _collect_calibration_intervals(
         ).fetchall()
         by_model = {str(r["mid"]): float(r["usd"] or 0.0) for r in rows if r["mid"] and float(r["usd"] or 0.0) > 0.0}
         interval_usd = sum(by_model.values())
+        if interval_usd <= 0.001:
+            # Break the contiguous run so untracked drops / manual typo corrections aren't attributed to the next tiny task
+            run_id += 1
+            continue
         intervals.append(
             {
                 "run_id": run_id,
@@ -170,12 +177,19 @@ def _compute_ewma_pct_per_usd(
     if not blocks:
         return None
 
+    total_drop = sum(float(b["pct_drop"]) for b in blocks)
+    total_usd = sum(float(b["interval_usd"]) for b in blocks)
+    global_rate = (total_drop / total_usd) if total_usd > 0.001 else None
+
     ewma: float | None = None
     for b in blocks:
         interval_usd = float(b["interval_usd"])
         if interval_usd <= 0.001:
             continue
         sample_pct_per_usd = float(b["pct_drop"]) / interval_usd
+        # Huber-style clamp relative to overall pool ratio to guard against 1%-quantization or partial-sync spikes
+        if global_rate is not None and len(blocks) >= 2:
+            sample_pct_per_usd = max(global_rate * 0.35, min(global_rate * 2.5, sample_pct_per_usd))
         if ewma is None:
             ewma = sample_pct_per_usd
         else:

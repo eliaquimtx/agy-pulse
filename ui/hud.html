@@ -317,10 +317,10 @@
         const rWrap = document.getElementById('hud-rec-rankings');
         if (!hb || !hev) return;
         if (rec.mode === 'bandit') {
-          const q5 = Number(rec.estimated_quota_5h_per_turn_pct || 0);
+          const qTask = Number(rec.estimated_quota_5h_per_task_pct ?? rec.estimated_quota_5h_per_turn_pct ?? 0);
           const qTag = rec.quota_is_estimated ? 'Est.' : 'Cal.';
           hb.className = `badge ${rec.quota_is_estimated ? 'badge-warn' : 'badge-ok'} tabular-nums`;
-          hb.textContent = `${rec.recommended_tier || 'T2'} • ~${q5.toFixed(2)}% 5h/t (${qTag})`;
+          hb.textContent = `${rec.recommended_tier || 'T2'} • ~${qTask.toFixed(1)}%/tar (${qTag})`;
           hev.textContent = `${rec.recommended_model_id || ''} — ${rec.evidence_summary || ''}`;
           document.getElementById('pill-model').title = `Recomendado: ${rec.recommended_model_id || ''}`;
           if (rWrap) {
@@ -329,7 +329,10 @@
               const row = document.createElement('div');
               row.className = 'row';
               const rEst = r.quota_is_estimated ? 'Est.' : 'Cal.';
-              row.textContent = `#${idx + 1} ${r.model_id} (${r.tier}) · ${Number(r.success_rate_pct || 0).toFixed(0)}% acerto · ${Number(r.quota_5h_per_turn_pct || 0).toFixed(2)}% 5h (${rEst}) · $${Number(r.ewma_cost_per_turn_usd || 0).toFixed(3)}/t`;
+              const qt = Number(r.quota_5h_per_task_pct ?? r.quota_5h_per_turn_pct ?? 0);
+              const tUsd = Number(r.ewma_cost_per_task_usd ?? r.ewma_cost_per_turn_usd ?? 0);
+              const rc = Number(r.resolved_tasks_per_5h_cycle || 0);
+              row.textContent = `#${idx + 1} ${r.model_id} · ${Number(r.success_rate_pct || 0).toFixed(0)}% · ${qt.toFixed(1)}%/tar (${rEst}) · $${tUsd.toFixed(2)} · ~${rc.toFixed(0)} ac.`;
               rWrap.appendChild(row);
             });
           }

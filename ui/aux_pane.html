@@ -105,7 +105,7 @@
       <div id="bandit-ranking-wrap" class="table-wrap" style="display:none;">
         <table class="table">
           <thead>
-            <tr><th>#</th><th>Modelo</th><th>Tier</th><th>Pool</th><th>N</th><th>Suc.</th><th>$/T</th></tr>
+            <tr><th>#</th><th>Modelo</th><th>N</th><th>Suc.</th><th>% 5h/Tarefa · $</th><th>Ciclo (~h)</th></tr>
           </thead>
           <tbody id="bandit-ranking-body"></tbody>
         </table>
@@ -537,24 +537,39 @@
           const poolTag = rec.recommended_pool === 'claude_gpt'
             ? '<span class="badge badge-warn">Pool Claude</span>'
             : '<span class="badge badge-subtle">Pool Gemini</span>';
-          const q5 = Number(rec.estimated_quota_5h_per_turn_pct || 0);
+          const qTask = Number(rec.estimated_quota_5h_per_task_pct ?? rec.estimated_quota_5h_per_turn_pct ?? 0);
+          const qResTask = Number(rec.estimated_quota_5h_per_resolved_task_pct ?? qTask);
+          const resCycle = Number(rec.resolved_tasks_per_5h_cycle || 0);
+          const autonH = Number(rec.autonomy_hours_per_5h_cycle || 0);
           const qSrc = rec.quota_source_label || (rec.quota_is_estimated ? 'Estimado' : 'Calibrado');
           const csHtml = rec.cold_start_candidate
             ? `<div style="margin-top:5px;padding:6px 8px;border-radius:8px;border:1px dashed var(--border-subtle);font-size:11px;"><strong>Teste opcional:</strong> <span class="badge badge-accent">${esc(rec.cold_start_candidate)}</span> — ${esc(rec.cold_start_reason || 'Poucas medições neste arquétipo.')}</div>`
             : '';
           evEl.innerHTML =
             `<div class="row"><span><strong>${esc(rec.recommended_model_id || '')}</strong> <span class="badge">${esc(rec.recommended_tier || 'T2')}</span> ${poolTag}</span>` +
-            `<span class="badge ${rec.quota_is_estimated ? 'badge-warn' : 'badge-ok'} tabular-nums">~${q5.toFixed(2)}% 5h/t · ${esc(qSrc)}</span></div>` +
+            `<span class="badge ${rec.quota_is_estimated ? 'badge-warn' : 'badge-ok'} tabular-nums">~${qTask.toFixed(1)}%/tar (${qResTask.toFixed(1)}%/ac.) · ${esc(qSrc)}</span></div>` +
+            `<div style="font-size:11px;color:var(--muted-fg);margin-top:2px;">Ciclo 5h: <strong>~${resCycle.toFixed(0)} acertos</strong> (~${autonH.toFixed(1)}h) · Ref. API: $${Number(rec.estimated_task_usd || 0).toFixed(2)}/tar</div>` +
             `<div style="font-size:11.5px;color:var(--muted-fg);">${esc(rec.evidence_summary || '')}</div>` +
             csHtml;
           const rankings = Array.isArray(rec.rankings) ? rec.rankings : [];
           if (rankWrap && rankBody && rankings.length) {
             rankWrap.style.display = '';
             rankBody.innerHTML = '';
-            rankings.slice(0, 3).forEach((r, idx) => {
+            rankings.slice(0, 4).forEach((r, idx) => {
               const tr = document.createElement('tr');
               const est = r.quota_is_estimated ? ' Est.' : '';
-              tr.innerHTML = `<td class="tabular-nums">#${idx + 1}</td><td><strong>${esc(r.model_id)}</strong></td><td>${esc(r.tier)}</td><td>${r.pool === 'claude_gpt' ? 'Claude' : 'Gem'}</td><td class="tabular-nums">${Number(r.sample_count) || 0}</td><td class="tabular-nums">${Number(r.success_rate_pct || 0).toFixed(0)}%</td><td class="tabular-nums"><strong>${Number(r.quota_5h_per_turn_pct || 0).toFixed(2)}%</strong>${est} · $${Number(r.ewma_cost_per_turn_usd || 0).toFixed(3)}</td>`;
+              const qt = Number(r.quota_5h_per_task_pct ?? r.quota_5h_per_turn_pct ?? 0);
+              const qrt = Number(r.quota_5h_per_resolved_task_pct ?? qt);
+              const tUsd = Number(r.ewma_cost_per_task_usd ?? r.ewma_cost_per_turn_usd ?? 0);
+              const rc = Number(r.resolved_tasks_per_5h_cycle || 0);
+              const ah = Number(r.autonomy_hours_per_5h_cycle || 0);
+              tr.innerHTML =
+                `<td class="tabular-nums">#${idx + 1}</td>` +
+                `<td><strong>${esc(r.model_id)}</strong> <span class="badge badge-subtle">${esc(r.tier)}</span></td>` +
+                `<td class="tabular-nums">${Number(r.sample_count) || 0}</td>` +
+                `<td class="tabular-nums">${Number(r.success_rate_pct || 0).toFixed(0)}%</td>` +
+                `<td class="tabular-nums"><strong>${qt.toFixed(1)}%</strong><span class="meta-label">${est} (${qrt.toFixed(1)}%/ac.)</span> · $${tUsd.toFixed(2)}</td>` +
+                `<td class="tabular-nums">~${rc.toFixed(0)} ac. <span class="meta-label">(~${ah.toFixed(1)}h)</span></td>`;
               rankBody.appendChild(tr);
             });
           } else if (rankWrap) {

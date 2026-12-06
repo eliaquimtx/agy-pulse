@@ -348,7 +348,7 @@
         <div id="bandit-ranking-wrap" class="table-wrap" style="display:none;">
           <table class="table">
             <thead>
-              <tr><th>#</th><th>Modelo</th><th>Tier</th><th>Pool</th><th>N</th><th>Maturidade</th><th>Sucesso</th><th>% 5h/T</th><th>$/Turno</th></tr>
+              <tr><th>#</th><th>Modelo</th><th>Tier</th><th>N</th><th>Acerto</th><th>% 5h / Tarefa</th><th>% / Acerto</th><th>Acertos (~h) / Ciclo</th><th>$ / Tarefa</th></tr>
             </thead>
             <tbody id="bandit-ranking-body"></tbody>
           </table>
@@ -797,16 +797,24 @@
           const poolBadge = rec.recommended_pool === 'claude_gpt'
             ? '<span class="badge badge-warn">Pool Claude (Restrito)</span>'
             : '<span class="badge badge-subtle">Pool Gemini</span>';
-          const q5 = Number(rec.estimated_quota_5h_per_turn_pct || 0);
+          const qTask = Number(rec.estimated_quota_5h_per_task_pct ?? rec.estimated_quota_5h_per_turn_pct ?? 0);
+          const qResTask = Number(rec.estimated_quota_5h_per_resolved_task_pct ?? qTask);
+          const resCycle = Number(rec.resolved_tasks_per_5h_cycle || 0);
+          const autonH = Number(rec.autonomy_hours_per_5h_cycle || 0);
           const qSrc = rec.quota_source_label || (rec.quota_is_estimated ? 'Estimado' : 'Calibrado');
           const qTagClass = rec.quota_is_estimated ? 'badge-warn' : 'badge-ok';
+          const remBanner = (rec.remaining_quota_pct != null && Number(rec.remaining_quota_pct) < 50)
+            ? `<div style="font-size:11.5px;color:var(--status-warn);margin-top:2px;">BwK adaptativo ativo: cota atual em <strong>${Number(rec.remaining_quota_pct).toFixed(0)}%</strong> (λ=${Number(rec.effective_lambda || 0.35).toFixed(2)}) → ~<strong>${Number(rec.remaining_tasks_now || 0).toFixed(0)} tarefas</strong> restantes com este modelo.</div>`
+            : '';
           const csHtml = rec.cold_start_candidate
             ? `<div style="margin-top:6px;padding:7px 10px;border-radius:8px;border:1px dashed var(--border-strong);font-size:11.5px;"><strong>Teste opcional (para calibrar o motor):</strong> <span class="badge badge-accent">${esc(rec.cold_start_candidate)}</span><div style="color:var(--muted-fg);margin-top:2px;">${esc(rec.cold_start_reason || 'Poucas tarefas registradas neste arquétipo — testar ajuda o motor a comparar cota vs acerto.')}</div></div>`
             : '';
           evEl.innerHTML =
             `<div class="row"><span style="font-size:15px;"><strong>${esc(rec.recommended_model_id || '')}</strong> <span class="badge">${esc(rec.recommended_tier || 'T2')}</span> ${poolBadge}</span>` +
-            `<span class="badge ${qTagClass} tabular-nums">~${q5.toFixed(2)}% 5h/turno · ${esc(qSrc)}</span></div>` +
-            `<div style="font-size:12px;color:var(--muted-fg);">${esc(rec.evidence_summary || '')}</div>` + csHtml;
+            `<span class="badge ${qTagClass} tabular-nums">~${qTask.toFixed(1)}% 5h/tarefa (${qResTask.toFixed(1)}%/acerto) · ${esc(qSrc)}</span></div>` +
+            `<div style="font-size:12px;margin-top:2px;">Ciclo 5h: <strong>~${resCycle.toFixed(0)} tarefas acertadas</strong> · Autonomia: <strong>~${autonH.toFixed(1)}h</strong> · Ref. API: <strong>$${Number(rec.estimated_task_usd || 0).toFixed(2)}/tarefa</strong></div>` +
+            remBanner +
+            `<div style="font-size:12px;color:var(--muted-fg);margin-top:2px;">${esc(rec.evidence_summary || '')}</div>` + csHtml;
 
           const rankings = Array.isArray(rec.rankings) ? rec.rankings : [];
           if (rankWrap && rankBody && rankings.length) {
@@ -815,14 +823,20 @@
             rankings.slice(0, 5).forEach((r, idx) => {
               const tr = document.createElement('tr');
               const estTag = r.quota_is_estimated ? ' <span class="meta-label">(Est.)</span>' : '';
+              const qt = Number(r.quota_5h_per_task_pct ?? r.quota_5h_per_turn_pct ?? 0);
+              const qrt = Number(r.quota_5h_per_resolved_task_pct ?? qt);
+              const tUsd = Number(r.ewma_cost_per_task_usd ?? r.ewma_cost_per_turn_usd ?? 0);
+              const rc = Number(r.resolved_tasks_per_5h_cycle || 0);
+              const ah = Number(r.autonomy_hours_per_5h_cycle || 0);
               tr.innerHTML =
                 `<td class="tabular-nums">#${idx + 1}</td><td><strong>${esc(r.model_id)}</strong></td>` +
-                `<td><span class="badge badge-subtle">${esc(r.tier)}</span></td><td>${r.pool === 'claude_gpt' ? 'Claude' : 'Gemini'}</td>` +
+                `<td><span class="badge badge-subtle">${esc(r.tier)}</span></td>` +
                 `<td class="tabular-nums">${Number(r.sample_count) || 0}</td>` +
-                `<td><span class="badge ${maturityClass(r.maturity)}">${maturityLabel(r.maturity)}</span></td>` +
-                `<td class="tabular-nums">${Number(r.success_rate_pct || 0).toFixed(0)}%</td>` +
-                `<td class="tabular-nums"><strong>${Number(r.quota_5h_per_turn_pct || 0).toFixed(2)}%</strong>${estTag}</td>` +
-                `<td class="tabular-nums">$${Number(r.ewma_cost_per_turn_usd || 0).toFixed(3)}</td>`;
+                `<td class="tabular-nums"><strong>${Number(r.success_rate_pct || 0).toFixed(0)}%</strong></td>` +
+                `<td class="tabular-nums"><strong>${qt.toFixed(2)}%</strong>${estTag}</td>` +
+                `<td class="tabular-nums">${qrt.toFixed(2)}%</td>` +
+                `<td class="tabular-nums">~${rc.toFixed(0)} ac. <span class="meta-label">(~${ah.toFixed(1)}h)</span></td>` +
+                `<td class="tabular-nums">$${tUsd.toFixed(2)} <span class="meta-label">($${Number(r.ewma_cost_per_turn_usd || 0).toFixed(3)}/t)</span></td>`;
               rankBody.appendChild(tr);
             });
           } else if (rankWrap) {
@@ -1003,7 +1017,7 @@
           btn.innerHTML =
             `<div class="row"><span class="meta-label">${esc(g.task_archetype)}</span><span class="badge ${maturityClass(mat)}">${maturityLabel(mat)}</span></div>` +
             `<strong style="font-size:12.5px;">${esc(g.recommended_model_id)}</strong>` +
-            `<div class="row" style="font-size:11px;color:var(--muted-fg);"><span>${esc(g.recommended_tier)} · ${g.recommended_pool === 'claude_gpt' ? 'Claude' : 'Gemini'}</span><span class="tabular-nums">~${Number(g.estimated_quota_5h_per_turn_pct || 0).toFixed(2)}% 5h/t</span></div>`;
+            `<div class="row" style="font-size:11px;color:var(--muted-fg);"><span>${esc(g.recommended_tier)} · ${g.recommended_pool === 'claude_gpt' ? 'Claude' : 'Gemini'}</span><span class="tabular-nums">~${Number(g.estimated_quota_5h_per_task_pct ?? g.estimated_quota_5h_per_turn_pct ?? 0).toFixed(1)}%/tar · $${Number(g.estimated_task_usd || 0).toFixed(2)}</span></div>`;
           btn.addEventListener('click', () => {
             document.getElementById('rec-archetype').value = g.task_archetype;
             simulateRecommendation(g.task_archetype);

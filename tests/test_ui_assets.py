@@ -112,6 +112,12 @@ class TestUiAssets(unittest.TestCase):
             txt = src_file.read_text(encoding="utf-8")
             for forbidden in ("HierTS", "BwK", "EWMA", "Spillover", "Camada A", "Camada B", "Camada C", "contrafactual", "Laudei", "glass-card", "hover-glow"):
                 self.assertNotIn(forbidden, txt, f"{src_file.name} leaked forbidden jargon/legacy token: {forbidden}")
+        tokens_css = (UI_DIR / "tokens.css").read_text(encoding="utf-8")
+        self.assertNotRegex(
+            tokens_css,
+            r":root,\s*\.pulse-ui\s*\{",
+            "Light tokens must live only on :root so .pulse-ui descendants never override dark mode",
+        )
 
 
 if __name__ == "__main__":

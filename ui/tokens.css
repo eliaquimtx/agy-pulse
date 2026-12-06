@@ -3,8 +3,7 @@
    Light & Dark native tokens, zero external assets, reduced-motion ready.
    ========================================================================== */
 
-:root,
-.pulse-ui {
+:root {
   color-scheme: light;
   --canvas: #F3F5F8;
   --surface: #FFFFFF;
@@ -46,8 +45,7 @@
 }
 
 :root[data-theme="dark"],
-[data-theme="dark"],
-.pulse-ui[data-theme="dark"] {
+[data-theme="dark"] {
   color-scheme: dark;
   --canvas: #111318;
   --surface: #1A1D24;

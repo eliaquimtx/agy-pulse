@@ -89,11 +89,20 @@ def _compute_ewma_pct_per_usd(
             continue
 
         pct_drop = (prev_rem - curr_rem) * 100.0
+        pool_filter = (
+            "(LOWER(t.model_id) LIKE '%claude%' OR LOWER(t.model_id) LIKE '%gpt%')"
+            if pool == "claude_gpt"
+            else "(LOWER(t.model_id) NOT LIKE '%claude%' AND LOWER(t.model_id) NOT LIKE '%gpt%')"
+        )
         row = conn.execute(
-            """
-            SELECT COALESCE(SUM(usd_equivalent), 0.0) AS total_usd
-            FROM tasks
-            WHERE account_id = ? AND started_at >= ? AND started_at <= ?
+            f"""
+            SELECT COALESCE(SUM(t.usd_equivalent), 0.0) AS total_usd
+            FROM tasks t
+            LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+            WHERE COALESCE(s.is_subagent, 0) = 0
+              AND t.account_id = ?
+              AND t.started_at >= ? AND t.started_at <= ?
+              AND {pool_filter}
             """,
             (account_id, prev_ts, curr_ts),
         ).fetchone()

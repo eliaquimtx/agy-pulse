@@ -156,6 +156,49 @@ def _extract_tool_target_path(tc: dict[str, object]) -> str | None:
     return None
 _TIER_RANK: dict[str, int] = {"T4": 1, "T3": 2, "T2": 3, "T1": 4}
 _QUICK_CORRECTION_SEC = 45.0
+_MAX_STEP_GAP_SEC = 600.0
+
+
+def _split_into_turn_segments(
+    events: list[dict[str, object]],
+) -> list[list[dict[str, object]]]:
+    """Split a chronological event batch into per-turn segments on USER_INPUT."""
+    if not events:
+        return [[]]
+    segments: list[list[dict[str, object]]] = []
+    current: list[dict[str, object]] = []
+    for ev in events:
+        if str(ev.get("type") or "") == "USER_INPUT" and current:
+            segments.append(current)
+            current = [ev]
+        else:
+            current.append(ev)
+    if current:
+        segments.append(current)
+    return segments
+
+
+def _compute_active_duration_sec(
+    timestamps: list[str],
+    prev_ts: str | None = None,
+    max_step_gap_sec: float = _MAX_STEP_GAP_SEC,
+) -> float:
+    """Sum consecutive timestamp deltas clamped at max_step_gap_sec so idle breaks never inflate duration."""
+    parsed = [t for t in (_parse_iso_ts(s) for s in timestamps) if t is not None]
+    if not parsed:
+        return 0.0
+    total = 0.0
+    if prev_ts:
+        t_prev = _parse_iso_ts(prev_ts)
+        if t_prev is not None:
+            gap = parsed[0] - t_prev
+            if 0.0 < gap <= max_step_gap_sec:
+                total += gap
+    for i in range(1, len(parsed)):
+        delta = parsed[i] - parsed[i - 1]
+        if delta > 0.0:
+            total += min(delta, max_step_gap_sec)
+    return round(max(0.0, total), 2)
 
 
 def _merge_step_tools(
@@ -266,386 +309,453 @@ def ingest_delta(
 
     events, new_offset = read_new_events(transcript_path, byte_offset)
 
-    # Previous step state for cache miss & compaction detection
+    # Previous step state for cache miss, compaction detection & incremental duration
     last_step = conn.execute(
-        "SELECT model_id, context_tokens FROM steps_rollup "
+        "SELECT model_id, context_tokens, ts FROM steps_rollup "
         "WHERE conversation_id = ? ORDER BY id DESC LIMIT 1",
         (conversation_id,),
     ).fetchone()
     prev_model = str(last_step["model_id"]) if last_step else ""
     prev_context = int(last_step["context_tokens"]) if last_step else 0
+    prev_step_ts = str(last_step["ts"]) if last_step else None
 
     # Determine current task_seq
     last_task = conn.execute(
-        "SELECT task_seq, ended_at FROM tasks WHERE conversation_id = ? ORDER BY task_seq DESC LIMIT 1",
+        "SELECT task_seq, ended_at, inference_calls FROM tasks "
+        "WHERE conversation_id = ? ORDER BY task_seq DESC LIMIT 1",
         (conversation_id,),
     ).fetchone()
     if last_task is None:
         task_seq = 1
+        open_task_has_steps = False
     elif last_task["ended_at"] is not None:
         task_seq = int(last_task["task_seq"]) + 1
+        open_task_has_steps = False
     else:
         task_seq = int(last_task["task_seq"])
+        open_task_has_steps = int(last_task["inference_calls"] or 0) > 0
 
-    total_input = 0
-    total_cache_read = 0
-    total_output = 0
-    inference_calls = 0
-    tool_calls_count = 0
-    tool_error_count = 0
-    cache_miss_events = 0
-    context_before = prev_context
-    context_after = prev_context
-    last_model_id = prev_model
-    tool_counts: dict[str, int] = {}
-    tool_bytes: dict[str, int] = {}
-    file_edit_counts: dict[str, int] = {}
-    timestamps: list[str] = []
-    exec_outcome = "unknown"
-    committed = False
-    saw_test_cmd = False
+    segments = _split_into_turn_segments(events)
+    last_summary: dict[str, object] | None = None
+    total_events_ingested = len(events)
 
-    for ev in events:
-        ev_ts = str(ev.get("created_at") or now)
-        timestamps.append(ev_ts)
-        step_index = int(ev.get("step_index") or 0)
-        ev_type = str(ev.get("type") or "")
+    for seg_idx, seg_events in enumerate(segments):
+        is_last_seg = seg_idx == len(segments) - 1
+        seg_finalize = finalize_task if is_last_seg else True
+        starts_with_user = bool(seg_events) and str(seg_events[0].get("type") or "") == "USER_INPUT"
 
-        if ev.get("is_error") or ev.get("error"):
-            tool_error_count += 1
+        # If a new USER_INPUT arrives while the prior task row is still open with steps, close it first
+        if starts_with_user and open_task_has_steps:
+            close_ts = prev_step_ts or now
+            conn.execute(
+                "UPDATE tasks SET ended_at = COALESCE(ended_at, ?) WHERE conversation_id = ? AND task_seq = ?",
+                (close_ts, conversation_id, task_seq),
+            )
+            task_seq += 1
+            open_task_has_steps = False
+            prev_step_ts = None
 
-        # Implicit execution feedback from tool results (no raw stdout persisted)
-        if ev_type in ("TOOL_RESULT", "TOOL_RESPONSE", "COMMAND_RESULT") or "result" in ev_type.lower():
-            content_str = str(ev.get("content") or "")
-            if saw_test_cmd or _TEST_CMD_RE.search(content_str):
-                if ev.get("is_error") or _FAIL_TEXT_RE.search(content_str):
-                    exec_outcome = "fail"
-                elif _PASS_TEXT_RE.search(content_str):
-                    exec_outcome = "pass"
+        total_input = 0
+        total_cache_read = 0
+        total_output = 0
+        seg_usd = 0.0
+        seg_savings = 0.0
+        model_usd: dict[str, float] = {}
+        model_calls: dict[str, int] = {}
+        inference_calls = 0
+        tool_calls_count = 0
+        tool_error_count = 0
+        cache_miss_events = 0
+        context_before = prev_context
+        context_after = prev_context
+        last_model_id = prev_model
+        tool_counts: dict[str, int] = {}
+        tool_bytes: dict[str, int] = {}
+        file_edit_counts: dict[str, int] = {}
+        timestamps: list[str] = []
+        exec_outcome = "unknown"
+        committed = False
+        saw_test_cmd = False
 
-        if ev_type == "PLANNER_RESPONSE":
-            inference_calls += 1
-            model_id = str(ev.get("model") or last_model_id)
-            inp = int(ev.get("input_tokens") or 0)
-            cache_r = int(ev.get("cache_read_tokens") or 0)
-            out = int(ev.get("output_tokens") or 0)
-            ctx = inp + cache_r
+        for ev in seg_events:
+            ev_ts = str(ev.get("created_at") or now)
+            timestamps.append(ev_ts)
+            step_index = int(ev.get("step_index") or 0)
+            ev_type = str(ev.get("type") or "")
 
-            cache_miss = 0
-            if prev_model and model_id and model_id != prev_model:
-                cache_miss = 1
-                cache_miss_events += 1
-            elif prev_context > 0 and ctx < int(prev_context * 0.6):
-                cache_miss = 1
-                cache_miss_events += 1
-                compaction_count += 1
+            if ev.get("is_error") or ev.get("error"):
+                tool_error_count += 1
 
-            if context_before == 0 and ctx > 0:
-                context_before = ctx
-            if ctx > 0:
-                context_after = ctx
-            if ctx > peak_context_tokens:
-                peak_context_tokens = ctx
+            # Implicit execution feedback from tool results (no raw stdout persisted)
+            if ev_type in ("TOOL_RESULT", "TOOL_RESPONSE", "COMMAND_RESULT") or "result" in ev_type.lower():
+                content_str = str(ev.get("content") or "")
+                if saw_test_cmd or _TEST_CMD_RE.search(content_str):
+                    if ev.get("is_error") or _FAIL_TEXT_RE.search(content_str):
+                        exec_outcome = "fail"
+                    elif _PASS_TEXT_RE.search(content_str):
+                        exec_outcome = "pass"
 
-            total_input += inp
-            total_cache_read += cache_r
-            total_output += out
+            if ev_type == "PLANNER_RESPONSE":
+                inference_calls += 1
+                model_id = str(ev.get("model") or last_model_id)
+                inp = int(ev.get("input_tokens") or 0)
+                cache_r = int(ev.get("cache_read_tokens") or 0)
+                out = int(ev.get("output_tokens") or 0)
+                ctx = inp + cache_r
 
-            raw_tcs = ev.get("tool_calls")
-            first_tool: str | None = None
-            if isinstance(raw_tcs, list):
-                for tc in raw_tcs:
-                    if isinstance(tc, dict):
-                        tname = str(tc.get("name") or "unknown")
-                        if first_tool is None:
-                            first_tool = tname
-                        tool_calls_count += 1
-                        tool_counts[tname] = tool_counts.get(tname, 0) + 1
-                        tc_json = json.dumps(tc)
-                        tool_bytes[tname] = tool_bytes.get(tname, 0) + len(tc_json)
-                        if tname in _EDIT_TOOLS:
-                            fpath = _extract_tool_target_path(tc)
-                            if fpath:
-                                file_edit_counts[fpath] = file_edit_counts.get(fpath, 0) + 1
-                        if tname in _OPS_TOOLS:
-                            if _TEST_CMD_RE.search(tc_json):
-                                saw_test_cmd = True
-                            if _COMMIT_CMD_RE.search(tc_json):
-                                committed = True
+                # Price each step by its own exact model (prevents cross-model mispricing)
+                step_spec = pricing.resolve_model(model_id, matrix)
+                step_usd = pricing.compute_cost_usd(step_spec, inp, cache_r, out)
+                step_cf = counterfactual.compute_savings(
+                    step_usd, inp, cache_r, out, baseline_model_id, matrix
+                )
+                seg_usd += step_usd
+                seg_savings += float(step_cf["savings_usd"])
+                if model_id:
+                    model_usd[model_id] = model_usd.get(model_id, 0.0) + step_usd
+                    model_calls[model_id] = model_calls.get(model_id, 0) + 1
 
+                cache_miss = 0
+                if prev_model and model_id and model_id != prev_model:
+                    cache_miss = 1
+                    cache_miss_events += 1
+                elif prev_context > 0 and ctx < int(prev_context * 0.6):
+                    cache_miss = 1
+                    cache_miss_events += 1
+                    compaction_count += 1
+
+                if context_before == 0 and ctx > 0:
+                    context_before = ctx
+                if ctx > 0:
+                    context_after = ctx
+                if ctx > peak_context_tokens:
+                    peak_context_tokens = ctx
+
+                total_input += inp
+                total_cache_read += cache_r
+                total_output += out
+
+                raw_tcs = ev.get("tool_calls")
+                first_tool: str | None = None
+                if isinstance(raw_tcs, list):
+                    for tc in raw_tcs:
+                        if isinstance(tc, dict):
+                            tname = str(tc.get("name") or "unknown")
+                            if first_tool is None:
+                                first_tool = tname
+                            tool_calls_count += 1
+                            tool_counts[tname] = tool_counts.get(tname, 0) + 1
+                            tc_json = json.dumps(tc)
+                            tool_bytes[tname] = tool_bytes.get(tname, 0) + len(tc_json)
+                            if tname in _EDIT_TOOLS:
+                                fpath = _extract_tool_target_path(tc)
+                                if fpath:
+                                    file_edit_counts[fpath] = file_edit_counts.get(fpath, 0) + 1
+                            if tname in _OPS_TOOLS:
+                                if _TEST_CMD_RE.search(tc_json):
+                                    saw_test_cmd = True
+                                if _COMMIT_CMD_RE.search(tc_json):
+                                    committed = True
+
+                conn.execute(
+                    """
+                    INSERT INTO steps_rollup(
+                        conversation_id, task_seq, step_index, ts, model_id,
+                        input_tokens, cache_read_tokens, output_tokens, context_tokens,
+                        cache_miss, tool_name, tool_error, latency_ms
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0.0)
+                    """,
+                    (
+                        conversation_id,
+                        task_seq,
+                        step_index,
+                        ev_ts,
+                        model_id,
+                        inp,
+                        cache_r,
+                        out,
+                        ctx,
+                        cache_miss,
+                        first_tool,
+                    ),
+                )
+                prev_model = model_id
+                prev_context = ctx
+                last_model_id = model_id
+
+        # Skip empty intermediate USER_INPUT-only turns (e.g. cancelled prompt before next USER_INPUT)
+        if not is_last_seg and inference_calls == 0 and tool_calls_count == 0:
+            if timestamps:
+                prev_step_ts = timestamps[-1]
+            continue
+
+        # Subagent discovery & deduplicated rollup
+        subagent_refs = extract_subagent_refs(seg_events)
+        subagent_count = len(subagent_refs)
+        subagent_usd = 0.0
+        for child_conv_id, child_path_str in subagent_refs:
             conn.execute(
                 """
-                INSERT INTO steps_rollup(
-                    conversation_id, task_seq, step_index, ts, model_id,
-                    input_tokens, cache_read_tokens, output_tokens, context_tokens,
-                    cache_miss, tool_name, tool_error, latency_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0.0)
+                INSERT INTO sessions(
+                    conversation_id, is_subagent, parent_conversation_id, account_id,
+                    project_name, compaction_count, peak_context_tokens, transcript_offset, last_active_at
+                ) VALUES (?, 1, ?, ?, ?, 0, 0, 0, ?)
+                ON CONFLICT(conversation_id) DO UPDATE SET
+                    is_subagent = 1,
+                    parent_conversation_id = excluded.parent_conversation_id
                 """,
-                (
-                    conversation_id,
-                    task_seq,
-                    step_index,
-                    ev_ts,
-                    model_id,
-                    inp,
-                    cache_r,
-                    out,
-                    ctx,
-                    cache_miss,
-                    first_tool,
-                ),
+                (child_conv_id, conversation_id, account_id, project_name, now),
             )
-            prev_model = model_id
-            prev_context = ctx
-            last_model_id = model_id
+            if child_path_str:
+                subagent_usd += _compute_transcript_usd(Path(child_path_str), matrix)
 
-    # Subagent discovery & deduplicated rollup
-    subagent_refs = extract_subagent_refs(events)
-    subagent_count = len(subagent_refs)
-    subagent_usd = 0.0
-    for child_conv_id, child_path_str in subagent_refs:
+        subagent_usd = round(subagent_usd, 6)
+
+        dominant_model_id = (
+            max(model_usd.items(), key=lambda kv: (kv[1], model_calls.get(kv[0], 0)))[0]
+            if model_usd
+            else last_model_id
+        )
+        spec = pricing.resolve_model(dominant_model_id, matrix)
+        usd_equiv = round(seg_usd, 6)
+        savings_usd = round(seg_savings, 6)
+
+        denom = total_input + total_cache_read
+        cache_hit_ratio = round(total_cache_read / denom, 4) if denom > 0 else 0.0
+        inf_to_tool = (
+            round(inference_calls / tool_calls_count, 4) if tool_calls_count > 0 else 0.0
+        )
+
+        existing_task = conn.execute(
+            "SELECT task_archetype, tool_error_count, tier, extra_json, usd_equivalent FROM tasks "
+            "WHERE conversation_id = ? AND task_seq = ?",
+            (conversation_id, task_seq),
+        ).fetchone()
+        existing_extra: dict[str, object] = {}
+        if existing_task is not None and existing_task["extra_json"]:
+            try:
+                parsed_ex = json.loads(str(existing_task["extra_json"]))
+                if isinstance(parsed_ex, dict):
+                    existing_extra = parsed_ex
+            except json.JSONDecodeError:
+                existing_extra = {}
+
+        cum_usd = usd_equiv + (
+            float(existing_task["usd_equivalent"]) if existing_task is not None else 0.0
+        )
+        q_deltas = quota.estimate_task_quota_deltas(conn, account_id, spec.pool, cum_usd)
+        file_thrash = max(
+            int(existing_extra.get("file_thrash") or 0),
+            max(file_edit_counts.values(), default=0),
+        )
+        final_exec_outcome = (
+            exec_outcome
+            if exec_outcome != "unknown"
+            else str(existing_extra.get("exec_outcome") or "unknown")
+        )
+        final_committed = bool(existing_extra.get("committed")) or committed
+        if final_committed and final_exec_outcome == "unknown":
+            final_exec_outcome = "pass"
+
+        merged_extra: dict[str, object] = {
+            **existing_extra,
+            "quota_pct_weekly_delta": q_deltas["pct_weekly"],
+            "tasks_per_5h_cycle": q_deltas["tasks_per_5h_cycle"],
+            "exec_outcome": final_exec_outcome,
+            "file_thrash": file_thrash,
+            "committed": final_committed,
+            "pool": spec.pool,
+        }
+        cum_tool_errors = tool_error_count + (
+            int(existing_task["tool_error_count"]) if existing_task is not None else 0
+        )
+        merged_tools = _merge_step_tools(conn, conversation_id, task_seq, tool_counts)
+        archetype = classify_archetype(merged_tools, cum_tool_errors)
+        if (
+            archetype == "chat"
+            and existing_task is not None
+            and str(existing_task["task_archetype"] or "chat") != "chat"
+        ):
+            archetype = str(existing_task["task_archetype"])
+
+        # Detect implicit rework/correction without storing prompt text:
+        # 1) Upward tier escalation mid-task after tool errors
+        user_correction_flag = 0
+        if existing_task is not None and cum_tool_errors > 0:
+            prev_rank = _TIER_RANK.get(str(existing_task["tier"] or ""), 0)
+            curr_rank = _TIER_RANK.get(spec.tier, 0)
+            if prev_rank > 0 and curr_rank > prev_rank:
+                user_correction_flag = 1
+
+        top_heavy = sorted(
+            [{"tool": k, "bytes": v} for k, v in tool_bytes.items()],
+            key=lambda x: int(x["bytes"]),
+            reverse=True,
+        )[:5]
+
+        started_at = timestamps[0] if timestamps else now
+        ended_at = (timestamps[-1] if timestamps else now) if seg_finalize else None
+
+        # 2) Quick follow-up (< 45s after errors) or upward tier escalation flags previous task
+        if existing_task is None and task_seq > 1:
+            prev_task_row = conn.execute(
+                "SELECT id, ended_at, tier, tool_error_count FROM tasks "
+                "WHERE conversation_id = ? AND task_seq = ?",
+                (conversation_id, task_seq - 1),
+            ).fetchone()
+            if prev_task_row is not None and prev_task_row["ended_at"]:
+                t_prev_end = _parse_iso_ts(str(prev_task_row["ended_at"]))
+                t_curr_start = _parse_iso_ts(started_at)
+                prev_rank = _TIER_RANK.get(str(prev_task_row["tier"] or ""), 0)
+                curr_rank = _TIER_RANK.get(spec.tier, 0)
+                escalated = prev_rank > 0 and curr_rank > prev_rank
+                quick_followup = (
+                    t_prev_end is not None
+                    and t_curr_start is not None
+                    and 0.0 <= (t_curr_start - t_prev_end) <= _QUICK_CORRECTION_SEC
+                )
+                if escalated or (quick_followup and int(prev_task_row["tool_error_count"] or 0) > 0):
+                    conn.execute(
+                        "UPDATE tasks SET user_correction_flag = 1 WHERE id = ?",
+                        (int(prev_task_row["id"]),),
+                    )
+
+        duration_sec = _compute_active_duration_sec(
+            timestamps,
+            prev_ts=prev_step_ts if existing_task is not None else None,
+        )
+        ctx_delta = context_after - context_before
+        ctx_growth = round(ctx_delta / inference_calls, 2) if inference_calls > 0 else 0.0
+
+        # Upsert task row (never storing raw prompt/code)
         conn.execute(
             """
-            INSERT INTO sessions(
-                conversation_id, is_subagent, parent_conversation_id, account_id,
-                project_name, compaction_count, peak_context_tokens, transcript_offset, last_active_at
-            ) VALUES (?, 1, ?, ?, ?, 0, 0, 0, ?)
-            ON CONFLICT(conversation_id) DO UPDATE SET
-                is_subagent = 1,
-                parent_conversation_id = excluded.parent_conversation_id
+            INSERT INTO tasks(
+                conversation_id, task_seq, account_id, started_at, ended_at, duration_sec,
+                model_id, model_family, effort, tier,
+                input_tokens, cache_read_tokens, output_tokens,
+                cache_hit_ratio, cache_miss_events,
+                context_before_tokens, context_after_tokens, context_delta_tokens,
+                task_archetype, inference_calls, tool_calls, tool_error_count,
+                inference_to_tool_ratio, usd_equivalent, quota_pct_delta, quota_source,
+                compaction_epoch,
+                context_growth_per_turn, subagent_count, subagent_usd_equivalent,
+                user_correction_flag,
+                top_heavy_tools_json, baseline_model_id, savings_usd_vs_baseline,
+                project_name, model_matrix_version, extra_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(conversation_id, task_seq) DO UPDATE SET
+                ended_at = COALESCE(excluded.ended_at, tasks.ended_at),
+                duration_sec = ROUND(tasks.duration_sec + excluded.duration_sec, 2),
+                model_id = CASE WHEN excluded.model_id != '' THEN excluded.model_id ELSE tasks.model_id END,
+                model_family = excluded.model_family,
+                effort = excluded.effort,
+                tier = excluded.tier,
+                input_tokens = tasks.input_tokens + excluded.input_tokens,
+                cache_read_tokens = tasks.cache_read_tokens + excluded.cache_read_tokens,
+                output_tokens = tasks.output_tokens + excluded.output_tokens,
+                cache_hit_ratio = CASE
+                    WHEN (tasks.input_tokens + excluded.input_tokens + tasks.cache_read_tokens + excluded.cache_read_tokens) > 0
+                    THEN ROUND(
+                        CAST(tasks.cache_read_tokens + excluded.cache_read_tokens AS REAL)
+                        / (tasks.input_tokens + excluded.input_tokens + tasks.cache_read_tokens + excluded.cache_read_tokens),
+                        4
+                    )
+                    ELSE tasks.cache_hit_ratio
+                END,
+                cache_miss_events = tasks.cache_miss_events + excluded.cache_miss_events,
+                context_after_tokens = CASE WHEN excluded.context_after_tokens > 0 THEN excluded.context_after_tokens ELSE tasks.context_after_tokens END,
+                context_delta_tokens = tasks.context_delta_tokens + excluded.context_delta_tokens,
+                task_archetype = CASE
+                    WHEN excluded.task_archetype != 'chat' THEN excluded.task_archetype
+                    ELSE tasks.task_archetype
+                END,
+                inference_calls = tasks.inference_calls + excluded.inference_calls,
+                tool_calls = tasks.tool_calls + excluded.tool_calls,
+                tool_error_count = tasks.tool_error_count + excluded.tool_error_count,
+                inference_to_tool_ratio = excluded.inference_to_tool_ratio,
+                usd_equivalent = ROUND(tasks.usd_equivalent + excluded.usd_equivalent, 6),
+                quota_pct_delta = excluded.quota_pct_delta,
+                quota_source = excluded.quota_source,
+                compaction_epoch = excluded.compaction_epoch,
+                context_growth_per_turn = excluded.context_growth_per_turn,
+                subagent_count = tasks.subagent_count + excluded.subagent_count,
+                subagent_usd_equivalent = ROUND(tasks.subagent_usd_equivalent + excluded.subagent_usd_equivalent, 6),
+                user_correction_flag = MAX(tasks.user_correction_flag, excluded.user_correction_flag),
+                top_heavy_tools_json = CASE
+                    WHEN excluded.top_heavy_tools_json != '[]' THEN excluded.top_heavy_tools_json
+                    ELSE tasks.top_heavy_tools_json
+                END,
+                savings_usd_vs_baseline = ROUND(tasks.savings_usd_vs_baseline + excluded.savings_usd_vs_baseline, 6),
+                extra_json = excluded.extra_json
             """,
-            (child_conv_id, conversation_id, account_id, project_name, now),
+            (
+                conversation_id,
+                task_seq,
+                account_id,
+                started_at,
+                ended_at,
+                duration_sec,
+                spec.model_id,
+                spec.model_family,
+                spec.effort,
+                spec.tier,
+                total_input,
+                total_cache_read,
+                total_output,
+                cache_hit_ratio,
+                cache_miss_events,
+                context_before,
+                context_after,
+                ctx_delta,
+                archetype,
+                inference_calls,
+                tool_calls_count,
+                tool_error_count,
+                inf_to_tool,
+                usd_equiv,
+                float(q_deltas["pct_5h"]),
+                str(q_deltas["source"]),
+                compaction_count,
+                ctx_growth,
+                subagent_count,
+                subagent_usd,
+                user_correction_flag,
+                json.dumps(top_heavy),
+                baseline_model_id,
+                savings_usd,
+                project_name,
+                str(matrix.get("last_verified") or ""),
+                json.dumps(merged_extra),
+            ),
         )
-        if child_path_str:
-            subagent_usd += _compute_transcript_usd(Path(child_path_str), matrix)
 
-    subagent_usd = round(subagent_usd, 6)
+        if timestamps:
+            prev_step_ts = timestamps[-1]
 
-    spec = pricing.resolve_model(last_model_id, matrix)
-    usd_equiv = pricing.compute_cost_usd(
-        spec, total_input, total_cache_read, total_output
-    )
-    cf = counterfactual.compute_savings(
-        usd_equiv,
-        total_input,
-        total_cache_read,
-        total_output,
-        baseline_model_id,
-        matrix,
-    )
+        last_summary = {
+            "conversation_id": conversation_id,
+            "task_seq": task_seq,
+            "is_subagent": is_subagent,
+            "events_ingested": total_events_ingested,
+            "new_offset": new_offset,
+            "model_id": spec.model_id,
+            "tier": spec.tier,
+            "task_archetype": archetype,
+            "context_after_tokens": context_after,
+            "cache_miss_events": cache_miss_events,
+            "tool_error_count": tool_error_count,
+            "usd_equivalent": usd_equiv,
+            "savings_usd_vs_baseline": savings_usd,
+            "subagent_count": subagent_count,
+            "subagent_usd_equivalent": subagent_usd,
+        }
 
-    denom = total_input + total_cache_read
-    cache_hit_ratio = round(total_cache_read / denom, 4) if denom > 0 else 0.0
-    inf_to_tool = (
-        round(inference_calls / tool_calls_count, 4) if tool_calls_count > 0 else 0.0
-    )
-
-    existing_task = conn.execute(
-        "SELECT task_archetype, tool_error_count, tier, extra_json, usd_equivalent FROM tasks "
-        "WHERE conversation_id = ? AND task_seq = ?",
-        (conversation_id, task_seq),
-    ).fetchone()
-    existing_extra: dict[str, object] = {}
-    if existing_task is not None and existing_task["extra_json"]:
-        try:
-            parsed_ex = json.loads(str(existing_task["extra_json"]))
-            if isinstance(parsed_ex, dict):
-                existing_extra = parsed_ex
-        except json.JSONDecodeError:
-            existing_extra = {}
-
-    cum_usd = usd_equiv + (
-        float(existing_task["usd_equivalent"]) if existing_task is not None else 0.0
-    )
-    q_deltas = quota.estimate_task_quota_deltas(conn, account_id, spec.pool, cum_usd)
-    file_thrash = max(
-        int(existing_extra.get("file_thrash") or 0),
-        max(file_edit_counts.values(), default=0),
-    )
-    final_exec_outcome = (
-        exec_outcome
-        if exec_outcome != "unknown"
-        else str(existing_extra.get("exec_outcome") or "unknown")
-    )
-    final_committed = bool(existing_extra.get("committed")) or committed
-    if final_committed and final_exec_outcome == "unknown":
-        final_exec_outcome = "pass"
-
-    merged_extra: dict[str, object] = {
-        **existing_extra,
-        "quota_pct_weekly_delta": q_deltas["pct_weekly"],
-        "tasks_per_5h_cycle": q_deltas["tasks_per_5h_cycle"],
-        "exec_outcome": final_exec_outcome,
-        "file_thrash": file_thrash,
-        "committed": final_committed,
-        "pool": spec.pool,
-    }
-    cum_tool_errors = tool_error_count + (
-        int(existing_task["tool_error_count"]) if existing_task is not None else 0
-    )
-    merged_tools = _merge_step_tools(conn, conversation_id, task_seq, tool_counts)
-    archetype = classify_archetype(merged_tools, cum_tool_errors)
-    if (
-        archetype == "chat"
-        and existing_task is not None
-        and str(existing_task["task_archetype"] or "chat") != "chat"
-    ):
-        archetype = str(existing_task["task_archetype"])
-
-    # Detect implicit rework/correction without storing prompt text:
-    # 1) Upward tier escalation mid-task after tool errors
-    user_correction_flag = 0
-    if existing_task is not None and cum_tool_errors > 0:
-        prev_rank = _TIER_RANK.get(str(existing_task["tier"] or ""), 0)
-        curr_rank = _TIER_RANK.get(spec.tier, 0)
-        if prev_rank > 0 and curr_rank > prev_rank:
-            user_correction_flag = 1
-
-    top_heavy = sorted(
-        [{"tool": k, "bytes": v} for k, v in tool_bytes.items()],
-        key=lambda x: int(x["bytes"]),
-        reverse=True,
-    )[:5]
-
-    started_at = timestamps[0] if timestamps else now
-    ended_at = (timestamps[-1] if timestamps else now) if finalize_task else None
-
-    # 2) Quick follow-up (< 45s after errors) or upward tier escalation flags previous task
-    if existing_task is None and task_seq > 1:
-        prev_task_row = conn.execute(
-            "SELECT id, ended_at, tier, tool_error_count FROM tasks "
-            "WHERE conversation_id = ? AND task_seq = ?",
-            (conversation_id, task_seq - 1),
-        ).fetchone()
-        if prev_task_row is not None and prev_task_row["ended_at"]:
-            t_prev_end = _parse_iso_ts(str(prev_task_row["ended_at"]))
-            t_curr_start = _parse_iso_ts(started_at)
-            prev_rank = _TIER_RANK.get(str(prev_task_row["tier"] or ""), 0)
-            curr_rank = _TIER_RANK.get(spec.tier, 0)
-            escalated = prev_rank > 0 and curr_rank > prev_rank
-            quick_followup = (
-                t_prev_end is not None
-                and t_curr_start is not None
-                and 0.0 <= (t_curr_start - t_prev_end) <= _QUICK_CORRECTION_SEC
-            )
-            if escalated or (quick_followup and int(prev_task_row["tool_error_count"] or 0) > 0):
-                conn.execute(
-                    "UPDATE tasks SET user_correction_flag = 1 WHERE id = ?",
-                    (int(prev_task_row["id"]),),
-                )
-
-    t_start = _parse_iso_ts(started_at)
-    t_end = _parse_iso_ts(timestamps[-1] if timestamps else now)
-    duration_sec = (
-        max(0.0, round(t_end - t_start, 2))
-        if t_start is not None and t_end is not None
-        else 0.0
-    )
-    ctx_delta = context_after - context_before
-    ctx_growth = round(ctx_delta / inference_calls, 2) if inference_calls > 0 else 0.0
-
-    # Upsert task row (never storing raw prompt/code)
-    conn.execute(
-        """
-        INSERT INTO tasks(
-            conversation_id, task_seq, account_id, started_at, ended_at, duration_sec,
-            model_id, model_family, effort, tier,
-            input_tokens, cache_read_tokens, output_tokens,
-            cache_hit_ratio, cache_miss_events,
-            context_before_tokens, context_after_tokens, context_delta_tokens,
-            task_archetype, inference_calls, tool_calls, tool_error_count,
-            inference_to_tool_ratio, usd_equivalent, quota_pct_delta, quota_source,
-            compaction_epoch,
-            context_growth_per_turn, subagent_count, subagent_usd_equivalent,
-            user_correction_flag,
-            top_heavy_tools_json, baseline_model_id, savings_usd_vs_baseline,
-            project_name, model_matrix_version, extra_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(conversation_id, task_seq) DO UPDATE SET
-            ended_at = COALESCE(excluded.ended_at, tasks.ended_at),
-            duration_sec = tasks.duration_sec + excluded.duration_sec,
-            model_id = CASE WHEN excluded.model_id != '' THEN excluded.model_id ELSE tasks.model_id END,
-            model_family = excluded.model_family,
-            effort = excluded.effort,
-            tier = excluded.tier,
-            input_tokens = tasks.input_tokens + excluded.input_tokens,
-            cache_read_tokens = tasks.cache_read_tokens + excluded.cache_read_tokens,
-            output_tokens = tasks.output_tokens + excluded.output_tokens,
-            cache_hit_ratio = CASE
-                WHEN (tasks.input_tokens + excluded.input_tokens + tasks.cache_read_tokens + excluded.cache_read_tokens) > 0
-                THEN ROUND(
-                    CAST(tasks.cache_read_tokens + excluded.cache_read_tokens AS REAL)
-                    / (tasks.input_tokens + excluded.input_tokens + tasks.cache_read_tokens + excluded.cache_read_tokens),
-                    4
-                )
-                ELSE tasks.cache_hit_ratio
-            END,
-            cache_miss_events = tasks.cache_miss_events + excluded.cache_miss_events,
-            context_after_tokens = CASE WHEN excluded.context_after_tokens > 0 THEN excluded.context_after_tokens ELSE tasks.context_after_tokens END,
-            context_delta_tokens = tasks.context_delta_tokens + excluded.context_delta_tokens,
-            task_archetype = CASE
-                WHEN excluded.task_archetype != 'chat' THEN excluded.task_archetype
-                ELSE tasks.task_archetype
-            END,
-            inference_calls = tasks.inference_calls + excluded.inference_calls,
-            tool_calls = tasks.tool_calls + excluded.tool_calls,
-            tool_error_count = tasks.tool_error_count + excluded.tool_error_count,
-            inference_to_tool_ratio = excluded.inference_to_tool_ratio,
-            usd_equivalent = tasks.usd_equivalent + excluded.usd_equivalent,
-            quota_pct_delta = excluded.quota_pct_delta,
-            quota_source = excluded.quota_source,
-            compaction_epoch = excluded.compaction_epoch,
-            context_growth_per_turn = excluded.context_growth_per_turn,
-            subagent_count = tasks.subagent_count + excluded.subagent_count,
-            subagent_usd_equivalent = tasks.subagent_usd_equivalent + excluded.subagent_usd_equivalent,
-            user_correction_flag = MAX(tasks.user_correction_flag, excluded.user_correction_flag),
-            top_heavy_tools_json = CASE
-                WHEN excluded.top_heavy_tools_json != '[]' THEN excluded.top_heavy_tools_json
-                ELSE tasks.top_heavy_tools_json
-            END,
-            savings_usd_vs_baseline = tasks.savings_usd_vs_baseline + excluded.savings_usd_vs_baseline,
-            extra_json = excluded.extra_json
-        """,
-        (
-            conversation_id,
-            task_seq,
-            account_id,
-            started_at,
-            ended_at,
-            duration_sec,
-            spec.model_id,
-            spec.model_family,
-            spec.effort,
-            spec.tier,
-            total_input,
-            total_cache_read,
-            total_output,
-            cache_hit_ratio,
-            cache_miss_events,
-            context_before,
-            context_after,
-            ctx_delta,
-            archetype,
-            inference_calls,
-            tool_calls_count,
-            tool_error_count,
-            inf_to_tool,
-            usd_equiv,
-            float(q_deltas["pct_5h"]),
-            str(q_deltas["source"]),
-            compaction_count,
-            ctx_growth,
-            subagent_count,
-            subagent_usd,
-            user_correction_flag,
-            json.dumps(top_heavy),
-            baseline_model_id,
-            cf["savings_usd"],
-            project_name,
-            str(matrix.get("last_verified") or ""),
-            json.dumps(merged_extra),
-        ),
-    )
+        if seg_finalize:
+            task_seq += 1
+            open_task_has_steps = False
+        elif inference_calls > 0:
+            open_task_has_steps = True
 
     conn.execute(
         """
@@ -657,23 +767,114 @@ def ingest_delta(
     )
     conn.commit()
 
-    return {
+    return last_summary or {
         "conversation_id": conversation_id,
         "task_seq": task_seq,
         "is_subagent": is_subagent,
-        "events_ingested": len(events),
+        "events_ingested": total_events_ingested,
         "new_offset": new_offset,
-        "model_id": spec.model_id,
-        "tier": spec.tier,
-        "task_archetype": archetype,
-        "context_after_tokens": context_after,
-        "cache_miss_events": cache_miss_events,
-        "tool_error_count": tool_error_count,
-        "usd_equivalent": usd_equiv,
-        "savings_usd_vs_baseline": cf["savings_usd"],
-        "subagent_count": subagent_count,
-        "subagent_usd_equivalent": subagent_usd,
+        "model_id": prev_model,
+        "tier": pricing.resolve_model(prev_model, matrix).tier,
+        "task_archetype": "chat",
+        "context_after_tokens": prev_context,
+        "cache_miss_events": 0,
+        "tool_error_count": 0,
+        "usd_equivalent": 0.0,
+        "savings_usd_vs_baseline": 0.0,
+        "subagent_count": 0,
+        "subagent_usd_equivalent": 0.0,
     }
+
+
+def reconcile_from_transcripts(
+    db_path: Path,
+    brain_dir: Path,
+    matrix: dict[str, object],
+    baseline_model_id: str = "gemini-4-neon-high",
+    create_backup: bool = True,
+) -> dict[str, object]:
+    """Safely rebuild tasks and steps_rollup from transcript.jsonl using per-turn/per-step accounting.
+
+    Preserves accounts, account_events, quota_snapshots, model_catalog, and monthly_rollups.
+    """
+    from core import bandit, db as core_db
+
+    backup_path: Path | None = None
+    if create_backup and db_path.exists():
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        backup_path = db_path.with_name(f"{db_path.name}.bak-{stamp}")
+        src = core_db.connect(db_path)
+        dst = sqlite3.connect(str(backup_path))
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+
+    conn = core_db.connect(db_path)
+    try:
+        sess_rows = conn.execute(
+            "SELECT conversation_id, account_id, project_name, last_active_at FROM sessions"
+        ).fetchall()
+        saved_sessions = [
+            (
+                str(r["conversation_id"]),
+                str(r["account_id"] or "acc-1"),
+                str(r["project_name"] or ""),
+                str(r["last_active_at"] or _utc_now_iso()),
+            )
+            for r in sess_rows
+        ]
+
+        conn.execute("DELETE FROM steps_rollup")
+        conn.execute("DELETE FROM tasks")
+        conn.execute(
+            "UPDATE sessions SET transcript_offset = 0, compaction_count = 0, "
+            "peak_context_tokens = 0, is_subagent = 0, parent_conversation_id = NULL"
+        )
+        conn.commit()
+
+        replayed = 0
+        missing = 0
+        for conv_id, acc_id, proj_name, orig_last_active in saved_sessions:
+            tr_path = brain_dir / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+            if not tr_path.is_file():
+                missing += 1
+                continue
+            ingest_delta(
+                conn=conn,
+                conversation_id=conv_id,
+                transcript_path=tr_path,
+                matrix=matrix,
+                baseline_model_id=baseline_model_id,
+                account_id=acc_id,
+                project_name=proj_name,
+                finalize_task=True,
+            )
+            conn.execute(
+                "UPDATE sessions SET last_active_at = ? WHERE conversation_id = ?",
+                (orig_last_active, conv_id),
+            )
+            replayed += 1
+        conn.commit()
+
+        core_db.backfill_task_quota(conn, matrix)
+        bandit_arms = bandit.update_bandit_state(conn, matrix)
+        tasks_total = int(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM tasks t LEFT JOIN sessions s "
+                "ON s.conversation_id = t.conversation_id WHERE COALESCE(s.is_subagent, 0) = 0"
+            ).fetchone()["c"]
+        )
+        return {
+            "backup_path": str(backup_path) if backup_path else None,
+            "sessions_replayed": replayed,
+            "sessions_missing_transcript": missing,
+            "tasks_total": tasks_total,
+            "bandit_arms": bandit_arms,
+        }
+    finally:
+        conn.close()
 
 
 def get_latest_primary_conversation_id(conn: sqlite3.Connection) -> str | None:

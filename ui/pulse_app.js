@@ -300,6 +300,7 @@
               <span class="meta-label">Chat Atual — Janela &amp; Meta /compact</span>
               <span id="chat-ctx-ratio" class="badge tabular-nums">0k / 1M</span>
             </div>
+            <div id="chat-ctx-identity" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;"></div>
             <div id="chat-ctx-sub" class="meta-label tabular-nums">Meta /compact: 150k · Teto operacional: 256k</div>
             <div class="progress-track"><div id="chat-ctx-bar" class="progress-fill" style="width:0%"></div></div>
             <div id="chat-dot-grid" class="dot-grid" aria-label="Grid proporcional de contexto"></div>
@@ -1068,16 +1069,32 @@
       q('#chat-kpi-savings').textContent = `$${savUsd.toFixed(2)}${savQ > 0 ? ` (~${savQ.toFixed(1)}%)` : ''}`;
       const cMeta = chat?.chat_meta || {};
       const cBadge = q('#chat-conv-badge');
+      const cIdent = q('#chat-ctx-identity');
       if (chat?.conversation_id) {
         const sid = String(chat.conversation_id).slice(0, 8);
+        const title = cMeta.chat_title || cMeta.chat_label || `Chat ${sid}`;
         const repoTag = cMeta.repo_name ? ` · ⎇ ${cMeta.repo_name}` : (cMeta.project_name ? ` · 📁 ${cMeta.project_name}` : '');
         const subTag = cMeta.has_subagents
           ? ` · Sub(${cMeta.subagent_count || 1}): ${(cMeta.subagent_models || []).join(', ') || 'ativo'}`
           : ' · Agente único';
-        cBadge.textContent = `${cMeta.chat_title || cMeta.chat_label || `Chat ${sid}`}${repoTag} (${sid})${subTag}`;
-        cBadge.title = `Chat: ${cMeta.chat_title || '—'}\nProjeto: ${cMeta.project_name || '—'}\nRepo: ${cMeta.repo_name || '—'}\nID: ${chat.conversation_id}`;
+        const fullTip = `Chat: ${cMeta.chat_title || '—'}\nProjeto: ${cMeta.project_name || '—'}\nRepo: ${cMeta.repo_name || '—'}\nID: ${chat.conversation_id}`;
+        cBadge.textContent = `${title}${repoTag} (${sid})${subTag}`;
+        cBadge.title = fullTip;
+        if (cIdent) {
+          const chips = [];
+          if (cMeta.project_name && cMeta.project_name.toLowerCase() !== title.toLowerCase()) {
+            chips.push(`<span class="badge badge-subtle" style="font-size:10px;padding:1px 6px;">📁 ${esc(cMeta.project_name)}</span>`);
+          }
+          if (cMeta.repo_name && cMeta.repo_name.toLowerCase() !== String(cMeta.project_name || '').toLowerCase()) {
+            chips.push(`<span class="badge badge-subtle" style="font-size:10px;padding:1px 6px;">⎇ ${esc(cMeta.repo_name)}</span>`);
+          }
+          chips.push(`<code style="font-size:10px;opacity:0.78;">${esc(sid)}</code>`);
+          cIdent.title = fullTip;
+          cIdent.innerHTML = `<strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;">${esc(title)}</strong> ${chips.join(' ')}`;
+        }
       } else {
         cBadge.textContent = '—';
+        if (cIdent) cIdent.innerHTML = '<span class="meta-label">Nenhum chat ativo</span>';
       }
 
       const bdBox = q('#context-breakdown-box');

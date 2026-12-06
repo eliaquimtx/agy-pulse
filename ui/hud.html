@@ -181,6 +181,7 @@
             <span class="meta-label">Janela de Contexto (Chat Atual)</span>
             <span id="ess-ctx-ratio" class="badge tabular-nums">0k / 1M</span>
           </div>
+          <div id="ess-chat-identity" style="font-size:11.5px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;"></div>
           <div class="progress-track"><div id="ess-ctx-bar" class="progress-fill" style="width:0%"></div></div>
           <div id="ess-advisory" class="meta-label"></div>
         </div>
@@ -448,6 +449,21 @@
 
         document.getElementById('ess-acc-badge').textContent = g.active_account_id || 'acc-1';
         document.getElementById('ess-ctx-ratio').textContent = `${fmtK(used)} / ${fmtK(budget)} (${pctBudget}%)`;
+        const essIdent = document.getElementById('ess-chat-identity');
+        if (essIdent) {
+          const cid = c?.conversation_id || g.latest_chat?.conversation_id || '';
+          const cm = c?.chat_meta || g.latest_chat?.chat_meta || {};
+          if (cid) {
+            const sid = String(cid).slice(0, 8);
+            const title = cm.chat_title || cm.chat_label || `Chat ${sid}`;
+            const tag = cm.repo_name ? `⎇ ${cm.repo_name}` : (cm.project_name ? `📁 ${cm.project_name}` : '');
+            essIdent.innerHTML = `<strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;">${esc(title)}</strong>` +
+              (tag ? ` <span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;">${esc(tag)}</span>` : '') +
+              ` <code style="font-size:9.5px;opacity:0.78;">${esc(sid)}</code>`;
+          } else {
+            essIdent.innerHTML = '';
+          }
+        }
         const bar = document.getElementById('ess-ctx-bar');
         bar.style.width = `${pctBudget}%`;
         bar.style.background = pctBudget >= 75 ? 'var(--status-danger)' : pctBudget >= 50 ? 'var(--status-warn)' : 'var(--primary)';

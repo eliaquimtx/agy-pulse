@@ -876,7 +876,7 @@ def query_tasks_explorer(
                     t.input_tokens, t.cache_read_tokens, t.output_tokens,
                     t.cache_hit_ratio, t.context_after_tokens,
                     t.inference_calls, t.tool_calls, t.tool_error_count,
-                    t.user_correction_flag, t.usd_equivalent, t.subagent_usd_equivalent,
+                    t.user_correction_flag, t.usd_equivalent, t.subagent_count, t.subagent_usd_equivalent,
                     t.savings_usd_vs_baseline, t.quota_pct_delta, t.quota_source, t.extra_json
                 FROM tasks t
                 LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
@@ -934,6 +934,10 @@ def query_tasks_explorer(
                     "chat_label": cmeta.get("chat_label", f"Chat {cid[:8]}" if cid else "—"),
                     "has_subagents": bool(cmeta.get("has_subagents", False)),
                     "subagent_count": int(cmeta.get("subagent_count") or 0),
+                    "task_subagent_count": int(r.get("subagent_count") or 0),
+                    "task_subagent_models": [],
+                    "models_sequence": [str(r.get("model_id") or "")] if r.get("model_id") else [],
+                    "distinct_model_count": 1 if r.get("model_id") else 0,
                     "agent_mode": str(cmeta.get("agent_mode") or "single"),
                     "subagent_models": list(cmeta.get("subagent_models") or []),
                     "total_usd": round(usd, 4),
@@ -981,6 +985,75 @@ def query_tasks_explorer(
             }
         )
 
+        page_rows = enriched[offset : offset + limit]
+        if page_rows:
+            # 1) Exact model transition sequence per task from steps_rollup
+            page_cids = sorted({str(r.get("conversation_id") or "") for r in page_rows if r.get("conversation_id")})
+            if page_cids:
+                ph = ",".join("?" for _ in page_cids)
+                step_rows = conn.execute(
+                    f"""
+                    SELECT conversation_id, task_seq, model_id
+                    FROM steps_rollup
+                    WHERE conversation_id IN ({ph}) AND model_id IS NOT NULL AND model_id != ''
+                    ORDER BY conversation_id, task_seq, step_index ASC, id ASC
+                    """,
+                    page_cids,
+                ).fetchall()
+                seq_map: dict[tuple[str, int], list[str]] = {}
+                for sr in step_rows:
+                    key = (str(sr["conversation_id"]), int(sr["task_seq"]))
+                    mid = str(sr["model_id"])
+                    lst = seq_map.setdefault(key, [])
+                    if not lst or lst[-1] != mid:
+                        lst.append(mid)
+
+                # 2) Subagent sessions with timestamps to match per-task vs other-turn
+                sub_time_rows = conn.execute(
+                    f"""
+                    SELECT
+                        s.parent_conversation_id AS parent_id,
+                        s.conversation_id AS sub_id,
+                        COALESCE(MIN(t.started_at), s.last_active_at) AS sub_ts,
+                        GROUP_CONCAT(DISTINCT NULLIF(t.model_id, '')) AS sub_models
+                    FROM sessions s
+                    LEFT JOIN tasks t ON t.conversation_id = s.conversation_id
+                    WHERE s.is_subagent = 1 AND s.parent_conversation_id IN ({ph})
+                    GROUP BY s.parent_conversation_id, s.conversation_id
+                    """,
+                    page_cids,
+                ).fetchall()
+                subs_by_parent: dict[str, list[dict[str, object]]] = {}
+                for sr in sub_time_rows:
+                    pid = str(sr["parent_id"] or "")
+                    smods = [m for m in str(sr["sub_models"] or "").split(",") if m]
+                    subs_by_parent.setdefault(pid, []).append(
+                        {"sub_id": str(sr["sub_id"]), "ts": str(sr["sub_ts"] or ""), "models": smods}
+                    )
+
+                for row in page_rows:
+                    cid = str(row.get("conversation_id") or "")
+                    tseq = int(row.get("task_seq") or 0)
+                    seq = seq_map.get((cid, tseq))
+                    if seq:
+                        row["models_sequence"] = seq
+                        row["distinct_model_count"] = len(set(seq))
+
+                    t_start = str(row.get("started_at") or "")
+                    t_end = str(row.get("ended_at") or t_start)
+                    matched_subs: set[str] = set()
+                    matched_models: set[str] = set()
+                    if t_start and cid in subs_by_parent:
+                        for sb in subs_by_parent[cid]:
+                            sts = str(sb["ts"] or "")
+                            if sts and t_start <= sts <= t_end:
+                                matched_subs.add(str(sb["sub_id"]))
+                                for sm in sb["models"]:  # type: ignore[union-attr]
+                                    matched_models.add(str(sm))
+                    t_sub_cnt = max(int(row.get("task_subagent_count") or 0), len(matched_subs))
+                    row["task_subagent_count"] = t_sub_cnt
+                    row["task_subagent_models"] = sorted(matched_models)
+
         return {
             "summary": {
                 "total_tasks": total_count,
@@ -1001,7 +1074,7 @@ def query_tasks_explorer(
             "total": total_count,
             "offset": offset,
             "limit": limit,
-            "rows": enriched[offset : offset + limit],
+            "rows": page_rows,
         }
     finally:
         conn.close()

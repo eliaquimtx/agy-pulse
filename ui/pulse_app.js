@@ -72,18 +72,44 @@
       `</div>`;
   }
 
-  function formatAgentsCell(hasSub, subCount, subModels) {
-    const models = Array.isArray(subModels) ? subModels.filter(Boolean) : [];
-    if (hasSub || subCount > 0 || models.length > 0) {
-      const n = Math.max(Number(subCount) || 0, models.length > 0 ? 1 : 0);
-      const mStr = models.length ? models.join(', ') : 'modelo n/d';
-      const tip = `Este chat lançou ${n} subagente(s) em paralelo.\nModelo dos subagentes: ${mStr}\n(O modelo do chat principal aparece na coluna "Modelo Principal".)`;
+  function formatAgentsCell(hasSub, subCount, subModels, taskSubCount, taskSubModels) {
+    const tCount = Number(taskSubCount ?? -1);
+    const tModels = Array.isArray(taskSubModels) ? taskSubModels.filter(Boolean) : [];
+    const cModels = Array.isArray(subModels) ? subModels.filter(Boolean) : [];
+    if (tCount > 0) {
+      const mStr = (tModels.length ? tModels : cModels).join(', ') || 'modelo n/d';
+      const tip = `Esta tarefa específica disparou ${tCount} subagente(s).\nModelo dos subagentes: ${mStr}`;
       return `<div style="display:flex;flex-direction:column;gap:2px;max-width:190px;" title="${esc(tip)}">` +
-        `<span><span class="badge badge-info">Chat c/ ${n} sub</span></span>` +
+        `<span><span class="badge badge-info">Sub nesta tarefa (${tCount})</span></span>` +
         `<span style="font-size:10.5px;color:var(--muted-fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Sub: <code>${esc(mStr)}</code></span>` +
         `</div>`;
     }
+    if (hasSub || subCount > 0 || cModels.length > 0) {
+      const n = Math.max(Number(subCount) || 0, cModels.length > 0 ? 1 : 0);
+      const mStr = cModels.length ? cModels.join(', ') : 'modelo n/d';
+      const isTaskCtx = tCount === 0;
+      const badgeLbl = isTaskCtx ? `Chat c/ ${n} sub (outro turno)` : `Chat c/ ${n} sub`;
+      const badgeCls = isTaskCtx ? 'badge-subtle' : 'badge-info';
+      const tip = isTaskCtx
+        ? `Esta tarefa rodou apenas no agente principal.\nO chat usou ${n} subagente(s) em outro turno (${mStr}) — custo não duplicado aqui.`
+        : `Este chat lançou ${n} subagente(s) em paralelo.\nModelo dos subagentes: ${mStr}`;
+      return `<div style="display:flex;flex-direction:column;gap:2px;max-width:200px;" title="${esc(tip)}">` +
+        `<span><span class="badge ${badgeCls}">${esc(badgeLbl)}</span></span>` +
+        `<span style="font-size:10px;color:var(--muted-fg);opacity:0.85;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Sub: <code>${esc(mStr)}</code></span>` +
+        `</div>`;
+    }
     return '<span class="badge badge-subtle" title="Este chat rodou apenas o agente principal (sem subagentes).">Só principal</span>';
+  }
+
+  function formatModelCell(modelId, modelsSequence, distinctCount) {
+    const seq = Array.isArray(modelsSequence) ? modelsSequence.filter(Boolean) : [];
+    const dCount = Number(distinctCount || (seq.length ? new Set(seq).size : 1));
+    if (dCount > 1 && seq.length > 1) {
+      const extra = dCount - 1;
+      const seqStr = seq.join(' → ');
+      return `<span title="Troca de modelo durante a tarefa (cada passo precificado pelo modelo real):\n${esc(seqStr)}">${esc(modelId)} <span class="badge badge-warn" style="font-size:9.5px;padding:1px 5px;">+${extra} mod</span></span>`;
+    }
+    return esc(modelId || '—');
   }
 
   async function apiGet(path) {
@@ -1323,12 +1349,13 @@
         const q5 = Number(t.quota_pct_5h ?? t.quota_pct_delta ?? 0);
         const qw = Number(t.quota_pct_weekly ?? 0);
         const chatHtml = formatChatCell(t, 0);
-        const agentsHtml = formatAgentsCell(Boolean(t.has_subagents), Number(t.subagent_count || 0), t.subagent_models || []);
+        const agentsHtml = formatAgentsCell(Boolean(t.has_subagents), Number(t.subagent_count || 0), t.subagent_models || [], Number(t.task_subagent_count || 0), t.task_subagent_models || []);
+        const modelHtml = formatModelCell(t.model_id, t.models_sequence, t.distinct_model_count);
         tr.innerHTML =
           `<td class="tabular-nums">${esc(fmtSpDateTime(t.started_at || t.ended_at))}</td>` +
           `<td style="white-space:normal;">${chatHtml}</td>` +
-          `<td style="max-width:170px;overflow:hidden;text-overflow:ellipsis;">${agentsHtml}</td>` +
-          `<td>${esc(t.task_archetype)}</td><td>${esc(t.model_id)}</td>` +
+          `<td style="max-width:205px;overflow:hidden;text-overflow:ellipsis;">${agentsHtml}</td>` +
+          `<td>${esc(t.task_archetype)}</td><td>${modelHtml}</td>` +
           `<td><span class="badge badge-subtle">${esc(t.tier)}</span></td>` +
           `<td class="tabular-nums">${q5.toFixed(2)}%</td>` +
           `<td class="tabular-nums">${qw.toFixed(2)}%</td>` +

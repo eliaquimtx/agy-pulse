@@ -27,8 +27,31 @@ MOD_WIN = 0x0008
 WM_HOTKEY = 0x0312
 PM_REMOVE = 0x0001
 
-PILL_SIZE = (360, 54)
-EXPANDED_SIZE = (420, 560)
+COMPACT_SIZE = (380, 56)
+ESSENTIAL_SIZE = (460, 600)
+FULL_SIZE = (960, 720)
+
+# Backwards-compatible aliases
+PILL_SIZE = COMPACT_SIZE
+EXPANDED_SIZE = ESSENTIAL_SIZE
+
+
+def normalize_popup_mode(mode: str | None) -> str:
+    raw = str(mode or "compact").strip().lower()
+    if raw in ("full", "completo", "complete"):
+        return "full"
+    if raw in ("essential", "essencial", "expanded", "medium", "standard"):
+        return "essential"
+    return "compact"
+
+
+def size_for_mode(mode: str | None) -> tuple[int, int]:
+    norm = normalize_popup_mode(mode)
+    if norm == "full":
+        return FULL_SIZE
+    if norm == "essential":
+        return ESSENTIAL_SIZE
+    return COMPACT_SIZE
 
 _MODIFIER_MAP: dict[str, int] = {
     "alt": MOD_ALT,
@@ -158,8 +181,8 @@ class PopupBridge:
         self._window = window
 
     def set_mode(self, mode: str) -> dict[str, object]:
-        normalized = "expanded" if str(mode).lower() == "expanded" else "pill"
-        width, height = EXPANDED_SIZE if normalized == "expanded" else PILL_SIZE
+        normalized = normalize_popup_mode(mode)
+        width, height = size_for_mode(normalized)
         if self._window is not None:
             try:
                 self._window.resize(width, height)
@@ -279,8 +302,8 @@ class _Win32HotkeyThread(threading.Thread):
 def run_popup(url: str, settings_path: Path | None = None) -> int:
     cfg_path = settings_path or get_settings_path()
     cfg = load_settings(cfg_path)
-    mode = str(cfg.get("popupMode") or "pill")
-    width, height = EXPANDED_SIZE if mode == "expanded" else PILL_SIZE
+    mode = normalize_popup_mode(str(cfg.get("popupMode") or "compact"))
+    width, height = size_for_mode(mode)
     pos = cfg.get("popupPosition")
     x_pos = int(pos["x"]) if isinstance(pos, dict) and "x" in pos else None
     y_pos = int(pos["y"]) if isinstance(pos, dict) and "y" in pos else None

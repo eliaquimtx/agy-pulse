@@ -404,6 +404,9 @@ export async function startLoopbackServer(options = {}) {
     async taskFeedback(body) {
       return runQuery('task-feedback', body || {}, envOverrides);
     },
+    async notificationAction(body) {
+      return runQuery('notification-action', body || {}, envOverrides);
+    },
   };
 
   const server = http.createServer(async (req, res) => {
@@ -426,6 +429,10 @@ export async function startLoopbackServer(options = {}) {
       }
       if (method === 'GET' && pathname === '/tokens.css') {
         serveStaticFile(res, join(uiDir, 'tokens.css'), 'text/css; charset=utf-8');
+        return;
+      }
+      if (method === 'GET' && pathname === '/pulse_app.js') {
+        serveStaticFile(res, join(uiDir, 'pulse_app.js'), 'application/javascript; charset=utf-8');
         return;
       }
       if (method === 'GET' && pathname === '/preload.js') {
@@ -562,6 +569,12 @@ export async function startLoopbackServer(options = {}) {
         broadcastSync('rollup');
         return;
       }
+      if (method === 'POST' && pathname === '/api/notifications/action') {
+        const out = await handlers.notificationAction(await readJsonBody(req));
+        sendJson(res, 200, out);
+        broadcastSync('notifications');
+        return;
+      }
 
       sendJson(res, 404, { error: 'not_found', path: pathname });
     } catch (err) {
@@ -573,11 +586,13 @@ export async function startLoopbackServer(options = {}) {
   const effectiveDbPath = dbPath || join(GEMINI_DIR, 'antigravity', 'plugin_data', 'agy-pulse', 'telemetry.db');
   const effectiveSettingsPath = settingsPath || join(GEMINI_DIR, 'antigravity', 'plugin_data', 'agy-pulse', 'settings.json');
   const effectiveAdvisoryPath = join(dirname(effectiveDbPath), 'live_advisory.json');
+  const effectiveNotifPath = join(dirname(effectiveSettingsPath), 'notification_state.json');
   const currentSyncStamp = () => [
     fileStamp(effectiveDbPath),
     fileStamp(`${effectiveDbPath}-wal`),
     fileStamp(effectiveSettingsPath),
     fileStamp(effectiveAdvisoryPath),
+    fileStamp(effectiveNotifPath),
   ].join('|');
   let lastWatchedStamp = currentSyncStamp();
   const broadcastSync = (reason) => {
@@ -695,6 +710,12 @@ if (isMain) {
     return new Response(css, { contentType: 'text/css' });
   });
 
+  app.page('/pulse_app.js', () => {
+    const jsPath = join(DEFAULT_UI_DIR, 'pulse_app.js');
+    const js = existsSync(jsPath) ? readFileSync(jsPath, 'utf8') : '';
+    return new Response(js, { contentType: 'application/javascript' });
+  });
+
   app.api('/api/chat', async (data) => loopback.handlers.chat(data?.conversationId, data?.workspace), 'GET');
   app.api('/api/global', async () => loopback.handlers.global(), 'GET');
   app.api('/api/accounts/switch', async (data) => loopback.handlers.switchAccount(data || {}), 'POST');
@@ -712,6 +733,7 @@ if (isMain) {
   app.api('/api/routing-profile', async (data) => loopback.handlers.routingProfile(data || {}), 'GET');
   app.api('/api/quota/resolve-anomaly', async (data) => loopback.handlers.resolveQuotaAnomaly(data || {}), 'POST');
   app.api('/api/tasks/feedback', async (data) => loopback.handlers.taskFeedback(data || {}), 'POST');
+  app.api('/api/notifications/action', async (data) => loopback.handlers.notificationAction(data || {}), 'POST');
 
   app.run();
   refreshCatalog();

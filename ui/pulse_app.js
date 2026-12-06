@@ -1,0 +1,1323 @@
+// Shared full-parity UI engine for agy-pulse Side Panel (aux_pane.html) and Popup (hud.html).
+// Uses loopback HTTP REST + SSE (/api/events) and maintains 100% feature parity with dashboard.html.
+(function () {
+  'use strict';
+
+  const esc = (s) =>
+    String(s ?? '').replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    }[c]));
+
+  const fmtK = (n) => {
+    const val = Number(n) || 0;
+    if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(val % 1_000_000 === 0 ? 0 : 1)}M`;
+    return `${Math.round(val / 1000)}k`;
+  };
+
+  function fmtSpDateTime(iso) {
+    if (!iso) return '—';
+    try {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return String(iso).slice(5, 16).replace('T', ' ');
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Sao_Paulo',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(d);
+      const m = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+      return `${m.month}-${m.day} ${m.hour}:${m.minute}`;
+    } catch {
+      return String(iso).slice(5, 16).replace('T', ' ');
+    }
+  }
+
+  const maturityLabel = (m) => (m === 'reliable' ? 'Confiável' : m === 'partial' ? 'Parcial' : 'Aprendendo');
+  const maturityClass = (m) => (m === 'reliable' ? 'badge-ok' : m === 'partial' ? 'badge-info' : 'badge-subtle');
+
+  async function apiGet(path) {
+    if (window.antigravity && typeof window.antigravity.api === 'function') {
+      try {
+        const res = await window.antigravity.api(path, { method: 'GET' });
+        if (res && typeof res === 'object') return res;
+      } catch {
+        // Fallback to loopback fetch
+      }
+    }
+    const r = await fetch(path, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  }
+
+  async function apiPost(path, body) {
+    if (window.antigravity && typeof window.antigravity.api === 'function') {
+      try {
+        const res = await window.antigravity.api(path, { method: 'POST', body: body || {} });
+        if (res && typeof res === 'object') return res;
+      } catch {
+        // Fallback to loopback fetch
+      }
+    }
+    const r = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  }
+
+  function playNotifChime() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(660, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12);
+      gain.gain.setValueAtTime(0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.25);
+    } catch {
+      // ignore blocked audio
+    }
+  }
+
+  function buildFullTemplate(surface) {
+    const popupBtnHtml =
+      surface === 'aux'
+        ? '<button id="btn-popup" class="btn btn-primary btn-sm" type="button">Abrir/Fixar Popup</button>'
+        : '';
+    return `
+    <div class="pulse-full-shell">
+      <header class="hero" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
+        <div>
+          <h1 style="margin:0;font-size:20px;letter-spacing:-0.02em;">Agy <span class="gradient-text">Pulse</span></h1>
+          <div id="hero-sub" class="meta-label">Telemetria • Cota % • Bandit Adaptativo • Longo Prazo</div>
+        </div>
+        <div class="actions" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+          <button id="btn-notif-bell" class="notif-bell-btn" type="button" aria-label="Central de Notificações">
+            <span>🔔</span><span>Alertas</span><span id="notif-bell-badge" class="notif-bell-badge zero">0</span>
+          </button>
+          <button id="btn-refresh" class="btn btn-sm" type="button">Atualizar</button>
+          ${popupBtnHtml}
+        </div>
+      </header>
+
+      <nav class="nav-tabs" role="tablist" aria-label="Seções do Agy Pulse">
+        <button class="nav-tab" role="tab" data-tab="now" aria-selected="true" type="button">Agora</button>
+        <button class="nav-tab" role="tab" data-tab="rec" aria-selected="false" type="button">Recomendações</button>
+        <button class="nav-tab" role="tab" data-tab="explore" aria-selected="false" type="button">Explorar</button>
+        <button class="nav-tab" role="tab" data-tab="longterm" aria-selected="false" type="button">Longo Prazo</button>
+        <button class="nav-tab" role="tab" data-tab="config" aria-selected="false" type="button">Contas &amp; Config</button>
+        <button class="nav-tab" role="tab" data-tab="methodology" aria-selected="false" type="button">Metodologia</button>
+      </nav>
+
+      <!-- TAB 1: AGORA -->
+      <section id="pane-now" class="tab-pane active" role="tabpanel">
+        <div id="live-advisory-banner" class="banner banner-ok" style="display:none;" role="status">
+          <div style="display:flex;flex-direction:column;gap:3px;">
+            <span class="meta-label">Recomendação ao Vivo (Tarefa Atual)</span>
+            <div id="live-advisory-text" style="font-size:12.5px;font-weight:600;"></div>
+          </div>
+          <span id="live-advisory-badge" class="badge">Alinhado</span>
+        </div>
+
+        <div id="quota-anomaly-banner" class="banner banner-warn" style="display:none;" role="alert">
+          <div style="display:flex;flex-direction:column;gap:3px;">
+            <span class="meta-label">Atividade Detectada Após Cota 0%</span>
+            <div id="quota-anomaly-text" style="font-size:12px;"></div>
+          </div>
+          <div class="actions" style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button id="btn-anomaly-switch" class="btn btn-primary btn-sm" type="button">Foi Troca de Conta</button>
+            <button id="btn-anomaly-reset" class="btn btn-accent btn-sm" type="button">Reset Antecipado</button>
+          </div>
+        </div>
+
+        <section class="kpi-row" aria-label="KPIs Globais">
+          <div class="glass-card hover-glow kpi-card">
+            <div class="meta-label">Horas Ativas <span id="tip-hours" class="info-tip" tabindex="0" data-tip="Tempo real somando intervalos entre tarefas consecutivas até o corte de ociosidade (padrão 10 min).">?</span></div>
+            <div id="kpi-hours" class="kpi-val tabular-nums">0.0h</div>
+            <div id="kpi-sessions" class="meta-label tabular-nums">0 sessões</div>
+          </div>
+          <div class="glass-card hover-glow kpi-card">
+            <div class="meta-label">Tarefas <span id="tip-tasks" class="info-tip" tabindex="0" data-tip="Total de turnos USER_INPUT registrados no banco local.">?</span></div>
+            <div id="kpi-tasks" class="kpi-val tabular-nums">0</div>
+            <div id="kpi-autonomy" class="meta-label tabular-nums">Autonomia: —</div>
+          </div>
+          <div class="glass-card hover-glow kpi-card">
+            <div class="meta-label">Economia Acumulada <span id="tip-savings" class="info-tip" tabindex="0" data-tip="Cálculo contrafactual: custo do modelo baseline do pool menos o custo real em $ e % da cota 5h.">?</span></div>
+            <div id="kpi-savings" class="kpi-val tabular-nums">$0.00</div>
+            <div id="kpi-usd" class="meta-label tabular-nums">Total eq.: $0.00</div>
+          </div>
+          <div class="glass-card hover-glow kpi-card">
+            <div class="meta-label">Acerto de 1ª <span id="tip-firstpass" class="info-tip" tabindex="0" data-tip="Percentual de tarefas concluídas com 0 erros de ferramenta e sem correção manual.">?</span></div>
+            <div id="kpi-firstpass" class="kpi-val tabular-nums">100%</div>
+            <div id="kpi-cache" class="meta-label tabular-nums">Cache hit: 0%</div>
+          </div>
+        </section>
+
+        <section class="glass-card hover-glow card" aria-label="Cota Estimada ao Vivo">
+          <div class="row">
+            <span class="meta-label">Cota Estimada ao Vivo (Clique para calibrar)</span>
+            <span id="live-quota-acc" class="badge badge-subtle">acc-1</span>
+          </div>
+          <div id="live-quota-grid" class="quota-grid"></div>
+        </section>
+
+        <section class="glass-card hover-glow card" aria-label="Timeline de Sessões">
+          <div class="row">
+            <span class="meta-label">Timeline de Sessões &amp; Trocas de Conta</span>
+            <div class="actions" style="display:flex;gap:4px;">
+              <button class="btn btn-xs zoom-btn" data-zoom="24h" type="button">24h</button>
+              <button class="btn btn-xs btn-primary zoom-btn" data-zoom="7d" type="button">7d</button>
+              <button class="btn btn-xs zoom-btn" data-zoom="30d" type="button">30d</button>
+            </div>
+          </div>
+          <svg id="timeline-svg" viewBox="0 0 800 100" style="width:100%;height:100px;display:block;"></svg>
+        </section>
+
+        <div class="grid-2">
+          <section class="glass-card hover-glow card" aria-label="Chat Atual — Contexto">
+            <div class="row">
+              <span class="meta-label">Chat Atual — Janela &amp; Meta /compact</span>
+              <span id="chat-ctx-ratio" class="badge tabular-nums">0k / 1M</span>
+            </div>
+            <div id="chat-ctx-sub" class="meta-label tabular-nums">Meta /compact: 150k · Teto operacional: 256k</div>
+            <div class="progress-track"><div id="chat-ctx-bar" class="progress-fill" style="width:0%"></div></div>
+            <div id="chat-dot-grid" class="dot-grid" aria-label="Grid proporcional de contexto"></div>
+            <div class="ctx-legend">
+              <span class="ctx-legend-item"><span class="ctx-swatch" style="background:var(--primary)"></span>0–50% Saudável</span>
+              <span class="ctx-legend-item"><span class="ctx-swatch" style="background:var(--status-warn)"></span>50–75% Atenção</span>
+              <span class="ctx-legend-item"><span class="ctx-swatch" style="background:var(--status-danger)"></span>≥75% Compactar</span>
+              <span class="ctx-legend-item"><span class="ctx-swatch" style="background:var(--card-muted)"></span>Livre</span>
+            </div>
+            <div class="kpi-grid-3">
+              <div class="kpi-mini"><div class="meta-label">Compactions</div><div id="chat-kpi-compactions" class="kpi-mini-val tabular-nums">0</div></div>
+              <div class="kpi-mini"><div class="meta-label">Cache Hit</div><div id="chat-kpi-cache" class="kpi-mini-val tabular-nums">0%</div></div>
+              <div class="kpi-mini"><div class="meta-label">Economia</div><div id="chat-kpi-savings" class="kpi-mini-val tabular-nums">$0.00</div></div>
+            </div>
+            <div id="context-breakdown-box" style="display:flex;flex-direction:column;gap:4px;margin-top:6px;"></div>
+            <div id="context-heavy-files" style="display:flex;flex-direction:column;gap:3px;margin-top:4px;"></div>
+          </section>
+
+          <section class="glass-card hover-glow card" aria-label="Últimas Tarefas">
+            <div class="row">
+              <span class="meta-label">Últimas Tarefas (% Cota 5h · USD)</span>
+              <span id="chat-conv-badge" class="badge badge-subtle tabular-nums">—</span>
+            </div>
+            <div id="chat-task-list" class="task-list"><div class="meta-label">Nenhuma tarefa registrada ainda.</div></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- TAB 2: RECOMENDAÇÕES -->
+      <section id="pane-rec" class="tab-pane" role="tabpanel">
+        <section class="glass-card hover-glow card" aria-label="Guia Automático por Tipo de Tarefa">
+          <span class="meta-label">Guia Automático por Tipo de Tarefa</span>
+          <div style="font-size:11.5px;color:var(--muted-fg);">Clique em qualquer card para ver evidências, % da cota 5h por tarefa e autonomia por ciclo.</div>
+          <div id="archetype-guide-grid" class="guide-grid"></div>
+        </section>
+
+        <section id="recommendations-hub" class="glass-card hover-glow card" aria-label="Simulador e Evidência do Bandit">
+          <div class="row">
+            <span class="meta-label">Detalhes &amp; Simulador (Bandit + BwK)</span>
+            <span id="bandit-progress-badge" class="badge badge-subtle tabular-nums">0 / 25 tarefas</span>
+          </div>
+          <div class="filter-grid">
+            <select id="rec-archetype" class="select" aria-label="Arquétipo">
+              <option value="code_edit">Arquétipo: code_edit</option>
+              <option value="debug">Arquétipo: debug</option>
+              <option value="refactor">Arquétipo: refactor</option>
+              <option value="plan">Arquétipo: plan</option>
+              <option value="research">Arquétipo: research</option>
+              <option value="review">Arquétipo: review</option>
+              <option value="ops">Arquétipo: ops</option>
+              <option value="chat">Arquétipo: chat</option>
+            </select>
+            <div style="display:flex;align-items:center;gap:4px;">
+              <select id="rec-ctx" class="select" style="flex:1;" aria-label="Tamanho do contexto">
+                <option value="30000">Contexto &lt;60k (small)</option>
+                <option value="100000">Contexto 60–150k (medium)</option>
+                <option value="180000">Contexto &gt;150k (large)</option>
+              </select>
+              <span class="info-tip" tabindex="0" data-tip="Em chats longos, cada turno reenvia o histórico e eleva a queima de cota. O Bandit usa pooling hierárquico.">?</span>
+            </div>
+            <button id="btn-run-rec" class="btn btn-primary btn-sm" type="button">Atualizar</button>
+          </div>
+          <div id="bandit-evidence" class="rec-card">
+            <div class="row">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong id="rec-model-name" style="font-size:15px;">—</strong>
+                <span id="rec-tier-badge" class="badge">T2</span>
+                <span id="rec-pool-badge" class="badge badge-subtle">Pool Gemini</span>
+                <span id="rec-maturity-badge" class="badge badge-subtle">Aprendendo</span>
+              </div>
+              <span id="rec-savings-badge" class="badge badge-ok tabular-nums">—</span>
+            </div>
+            <div id="rec-evidence-text" style="font-size:12px;line-height:1.45;">Carregando evidências...</div>
+            <div id="rec-cold-start" style="font-size:11.5px;color:var(--muted-fg);"></div>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr><th>#</th><th>Modelo</th><th>Tier</th><th>Pool</th><th>N</th><th>Acerto 1ª</th><th>% 5h / Tarefa</th><th>% / Acerto</th><th>Acertos (~h) / Ciclo</th><th>$ / Tarefa</th></tr>
+              </thead>
+              <tbody id="bandit-ranking-body"><tr><td colspan="10" class="meta-label">Sem dados.</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- TAB 3: EXPLORAR -->
+      <section id="pane-explore" class="tab-pane" role="tabpanel">
+        <section class="glass-card hover-glow card" aria-label="Explorar Tarefas">
+          <div class="row">
+            <span class="meta-label">Explorar Tarefas &amp; Feedback</span>
+            <span id="explore-summary" class="badge badge-subtle tabular-nums">0 tarefas</span>
+          </div>
+          <div class="preset-bar">
+            <span class="meta-label" style="margin-right:4px;">Período:</span>
+            <button class="preset-btn exp-preset" data-period="today" type="button">Hoje</button>
+            <button class="preset-btn exp-preset" data-period="7d" type="button">7 dias</button>
+            <button class="preset-btn exp-preset active" data-period="30d" type="button">30 dias</button>
+            <button class="preset-btn exp-preset" data-period="all" type="button">Tudo</button>
+          </div>
+          <div class="filter-grid">
+            <select id="exp-period" class="select"><option value="today">Hoje</option><option value="7d">7 dias</option><option value="30d" selected>30 dias</option><option value="all">Tudo</option></select>
+            <select id="exp-account" class="select"><option value="">Todas contas</option></select>
+            <select id="exp-project" class="select"><option value="">Todos projetos</option></select>
+            <select id="exp-model" class="select"><option value="">Todos modelos</option></select>
+            <select id="exp-tier" class="select"><option value="">Todos tiers</option><option value="T1">T1</option><option value="T2">T2</option><option value="T3">T3</option><option value="T4">T4</option></select>
+            <select id="exp-pool" class="select"><option value="">Todos pools</option><option value="gemini">Gemini</option><option value="claude_gpt">Claude/GPT</option></select>
+            <select id="exp-arch" class="select"><option value="">Todos arq.</option><option value="code_edit">code_edit</option><option value="debug">debug</option><option value="refactor">refactor</option><option value="plan">plan</option><option value="research">research</option><option value="review">review</option><option value="ops">ops</option><option value="chat">chat</option></select>
+            <label style="display:flex;align-items:center;gap:5px;font-size:12px;"><input id="exp-errors" type="checkbox" /> Só erros</label>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>Data (SP)</th><th>Arq.</th><th>Modelo</th><th>Tier</th><th>% 5h</th><th>% Sem.</th><th>$/turno</th><th>Total</th><th>Nota</th></tr></thead>
+              <tbody id="explore-body"><tr><td colspan="9" class="meta-label">Carregando...</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- TAB 4: LONGO PRAZO -->
+      <section id="pane-longterm" class="tab-pane" role="tabpanel">
+        <section class="glass-card hover-glow card" aria-label="Análise de Longo Prazo">
+          <div class="row">
+            <span class="meta-label">Evolução de Custo, Economia &amp; Autonomia</span>
+            <div class="actions" style="display:flex;gap:4px;">
+              <button class="btn btn-xs lt-horizon" data-horizon="3m" type="button">3m</button>
+              <button class="btn btn-xs lt-horizon" data-horizon="6m" type="button">6m</button>
+              <button class="btn btn-xs btn-primary lt-horizon" data-horizon="12m" type="button">12m</button>
+              <button id="btn-run-rollup" class="btn btn-xs" type="button">Rollup 90d</button>
+            </div>
+          </div>
+          <div class="kpi-row">
+            <div class="kpi-mini"><div class="meta-label">Tarefas no Período</div><div id="lt-tasks" class="kpi-mini-val tabular-nums">0</div></div>
+            <div class="kpi-mini"><div class="meta-label">USD Equivalente</div><div id="lt-usd" class="kpi-mini-val tabular-nums">$0.00</div></div>
+            <div class="kpi-mini"><div class="meta-label">Economia Acumulada</div><div id="lt-savings" class="kpi-mini-val tabular-nums">$0.00</div></div>
+            <div class="kpi-mini"><div class="meta-label">Acerto de 1ª</div><div id="lt-fp" class="kpi-mini-val tabular-nums">100%</div></div>
+          </div>
+          <svg id="lt-chart-svg" viewBox="0 0 800 140" style="width:100%;height:140px;display:block;"></svg>
+          <div id="lt-rollup-status" class="status-line"></div>
+        </section>
+      </section>
+
+      <!-- TAB 5: CONTAS & CONFIG -->
+      <section id="pane-config" class="tab-pane" role="tabpanel">
+        <section class="glass-card hover-glow card" aria-label="Contas e Calibração">
+          <div class="row">
+            <span class="meta-label">Contas &amp; Calibração de Cota</span>
+            <button id="btn-open-qcal" class="btn btn-primary btn-xs" type="button">Calibração Rápida</button>
+          </div>
+          <div id="accounts-list" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+          <div class="filter-grid">
+            <select id="switch-target" class="select" aria-label="Conta alvo"></select>
+            <select id="exhaust-pool" class="select"><option value="gemini">Pool: Gemini</option><option value="claude_gpt">Pool: Claude/GPT</option></select>
+            <select id="exhaust-win" class="select"><option value="5h">Janela 5h</option><option value="weekly">Janela Semanal</option></select>
+            <button id="btn-exhaust" class="btn btn-accent btn-sm" type="button">Cota acabou → Trocar</button>
+            <input id="cal-pct" class="input tabular-nums" type="number" min="0" max="100" value="80" aria-label="Cota %" />
+            <button id="btn-cal" class="btn btn-sm" type="button">Calibrar</button>
+          </div>
+        </section>
+
+        <section class="glass-card hover-glow card" aria-label="Histórico de Calibrações">
+          <span class="meta-label">Histórico de Calibrações de Cota (EWMA por Intervalo)</span>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>Horário (SP)</th><th>Conta</th><th>Pool / Janela</th><th>Antes → Agora (Δ%)</th><th>Tarefas &amp; Modelos</th><th>$ Intervalo</th><th>EWMA</th></tr></thead>
+              <tbody id="cal-history-body"><tr><td colspan="7" class="meta-label">Nenhuma calibração registrada ainda.</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+
+        <div class="grid-2">
+          <section class="glass-card hover-glow card" aria-label="Matriz de Modelos">
+            <div class="row">
+              <span class="meta-label">Matriz de Modelos (T1–T4)</span>
+              <span id="matrix-ttl-badge" class="badge badge-ok">OK</span>
+            </div>
+            <div id="tiers-list" style="display:flex;flex-direction:column;gap:5px;font-size:12px;"></div>
+            <div class="actions" style="display:flex;flex-wrap:wrap;gap:6px;">
+              <button id="btn-refresh-models" class="btn btn-accent btn-sm" type="button">Pesquisar modelos novos</button>
+              <button id="btn-sync-prices" class="btn btn-sm" type="button">Sincronizar Preços</button>
+              <button id="btn-copy-refresh" class="btn btn-xs" type="button" style="display:none;">Copiar Prompt</button>
+            </div>
+            <div id="refresh-models-out" class="status-line"></div>
+          </section>
+
+          <section class="glass-card hover-glow card" aria-label="Configurações Gerais">
+            <span class="meta-label">Configurações Gerais</span>
+            <div class="row">
+              <label style="font-size:12px;"><input id="set-autoLaunchPopup" type="checkbox" /> Auto-launch Popup</label>
+              <label style="font-size:12px;"><input id="set-globalHotkeyEnabled" type="checkbox" /> Atalho Global</label>
+            </div>
+            <div class="filter-grid">
+              <input id="set-globalHotkey" class="input" type="text" placeholder="Ctrl+Alt+P" />
+              <select id="set-inlineFooterMode" class="select">
+                <option value="off">Rodapé: off</option>
+                <option value="alerts_only">Rodapé: alerts_only</option>
+                <option value="always">Rodapé: always</option>
+              </select>
+              <select id="set-lambdaProfile" class="select">
+                <option value="economic">λ Econômico</option>
+                <option value="balanced">λ Equilibrado</option>
+                <option value="max_quality">λ Qualidade</option>
+              </select>
+              <select id="set-proactiveNotificationMode" class="select">
+                <option value="off">Notif.: Desligada</option>
+                <option value="strong_mismatch">Notif.: Desalinhamento forte</option>
+                <option value="always">Notif.: Sempre</option>
+              </select>
+            </div>
+            <div class="row">
+              <button id="btn-save-settings" class="btn btn-primary btn-sm" type="button">Salvar Configurações</button>
+              <span id="settings-status" class="status-line"></span>
+            </div>
+          </section>
+        </div>
+
+        <!-- Dedicated Notifications Config Section -->
+        <section class="glass-card hover-glow card" aria-label="Configurações de Notificações">
+          <div class="row">
+            <div>
+              <span class="meta-label">Central &amp; Regras de Notificações (Cards estilo App)</span>
+              <div style="font-size:11.5px;color:var(--muted-fg);">Sincronizado automaticamente entre Dashboard, Side Panel e Popup.</div>
+            </div>
+            <div class="actions" style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button id="btn-notif-test" class="btn btn-accent btn-sm" type="button">Testar Notificação</button>
+              <button id="btn-save-notif" class="btn btn-primary btn-sm" type="button">Salvar Notificações</button>
+            </div>
+          </div>
+          <div class="notif-cfg-grid">
+            <label class="notif-toggle-row"><span><strong>Ativar notificações</strong><small>Liga/desliga todos os alertas</small></span><input id="ncfg-enabled" type="checkbox" /></label>
+            <label class="notif-toggle-row"><span><strong>Cards flutuantes (Toast)</strong><small>Mostra card no canto ao detectar alerta</small></span><input id="ncfg-showToastCards" type="checkbox" /></label>
+            <label class="notif-toggle-row"><span><strong>Som discreto</strong><small>Chime suave quando chegar novo card</small></span><input id="ncfg-soundEnabled" type="checkbox" /></label>
+            <label class="notif-toggle-row"><span><strong>Não Perturbe (Horário SP)</strong><small>Silencia toasts flutuantes no período</small></span><input id="ncfg-quietHoursEnabled" type="checkbox" /></label>
+          </div>
+          <div class="filter-grid">
+            <label style="font-size:11px;color:var(--muted-fg);">Duração Toast (s)<input id="ncfg-toastDurationSec" class="input tabular-nums" type="number" min="0" max="60" value="8" style="width:100%;margin-top:3px;" /></label>
+            <label style="font-size:11px;color:var(--muted-fg);">Silêncio Início (SP)<input id="ncfg-quietHoursStart" class="input tabular-nums" type="time" value="22:00" style="width:100%;margin-top:3px;" /></label>
+            <label style="font-size:11px;color:var(--muted-fg);">Silêncio Fim (SP)<input id="ncfg-quietHoursEnd" class="input tabular-nums" type="time" value="08:00" style="width:100%;margin-top:3px;" /></label>
+            <label style="font-size:11px;color:var(--muted-fg);">Aviso Cota 5h (%)<input id="ncfg-quota5hWarnPct" class="input tabular-nums" type="number" min="5" max="90" value="25" style="width:100%;margin-top:3px;" /></label>
+            <label style="font-size:11px;color:var(--muted-fg);">Crítico Cota 5h (%)<input id="ncfg-quota5hCriticalPct" class="input tabular-nums" type="number" min="1" max="50" value="10" style="width:100%;margin-top:3px;" /></label>
+            <label style="font-size:11px;color:var(--muted-fg);">Aviso Contexto (%)<input id="ncfg-contextWarnPct" class="input tabular-nums" type="number" min="30" max="100" value="75" style="width:100%;margin-top:3px;" /></label>
+          </div>
+          <span class="meta-label">Categorias de Alerta</span>
+          <div class="notif-cfg-grid">
+            <label class="notif-toggle-row"><span><strong>Modelo overkill / desalinhado</strong><small>Sugere modelo mais econômico ou adequado</small></span><input id="ncat-modelMismatch" type="checkbox" /></label>
+            <label class="notif-toggle-row"><span><strong>Cota 5h / Semanal baixa</strong><small>Dispara nos limiares configurados</small></span><input id="ncat-quotaLow" type="checkbox" /></label>
+            <label class="notif-toggle-row"><span><strong>Anomalia pós-esgotamento</strong><small>Uso detectado após cota 0%</small></span><input id="ncat-quotaAnomaly" type="checkbox" /></label>
+            <label class="notif-toggle-row"><span><strong>Contexto na zona /compact</strong><small>Avisa quando o chat chega no teto</small></span><input id="ncat-contextCompact" type="checkbox" /></label>
+            <label class="notif-toggle-row"><span><strong>Calibração desatualizada</strong><small>Lembra de registrar % restante</small></span><input id="ncat-calibrationStale" type="checkbox" /></label>
+            <label class="notif-toggle-row"><span><strong>Matriz de modelos vencida</strong><small>Avisa quando TTL de preços expira</small></span><input id="ncat-matrixExpired" type="checkbox" /></label>
+          </div>
+          <span id="notif-settings-status" class="status-line"></span>
+        </section>
+
+        <section class="glass-card hover-glow card" aria-label="Resumo Arquétipo x Modelo">
+          <span class="meta-label">Resumo Arquétipo × Modelo (Acerto 1ª · Cota 5h · $ eq.)</span>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>Arquétipo</th><th>Modelo</th><th>Tier</th><th>N</th><th>Acerto 1ª</th><th>Cota 5h / tarefa</th><th>$ eq. (API)</th></tr></thead>
+              <tbody id="archetype-body"><tr><td colspan="7" class="meta-label">Sem dados ainda.</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- TAB 6: METODOLOGIA -->
+      <section id="pane-methodology" class="tab-pane" role="tabpanel">
+        <div class="method-grid">
+          <section class="glass-card hover-glow card">
+            <span class="meta-label">1. Coleta de Telemetria</span>
+            <p style="font-size:12px;line-height:1.5;margin:4px 0 0;">
+              <strong>Turnos &amp; Tokens:</strong> Lidos localmente de <code>transcript.jsonl</code> a cada hook <code>Stop</code>, segmentados por <code>USER_INPUT</code> e precificados passo-a-passo.<br/>
+              <strong>Janela de Contexto:</strong> O breakdown e os arquivos pesados vêm de <code>context_report.py</code>.
+            </p>
+          </section>
+          <section class="glass-card hover-glow card">
+            <span class="meta-label">2. KPIs (O que são e comparado a quê)</span>
+            <p style="font-size:12px;line-height:1.5;margin:4px 0 0;">
+              <strong>Horas Ativas:</strong> Soma intervalos consecutivos até o corte de ociosidade.<br/>
+              <strong>Economia Acumulada ($ e % Cota):</strong> Custo do modelo baseline do pool menos custo real.<br/>
+              <strong>Acerto de 1ª:</strong> Tarefas com 0 erros de ferramenta e sem correção manual.
+            </p>
+          </section>
+          <section class="glass-card hover-glow card">
+            <span class="meta-label">3. Calibração de Cota (Ridge por Modelo + Anti-Ruído 1%)</span>
+            <p style="font-size:12px;line-height:1.5;margin:4px 0 0;">
+              Micro-quedas (ex: <code>20% → 19%</code>) são agrupadas em blocos (<code>≥3%</code>) para o EWMA do pool e depois refinadas com <strong>Regressão Ridge Não-Negativa por Modelo</strong>.
+            </p>
+          </section>
+          <section class="glass-card hover-glow card">
+            <span class="meta-label">4. Motor de Recomendação (Bandit + BwK)</span>
+            <p style="font-size:12px;line-height:1.5;margin:4px 0 0;">
+              Combina <strong>Beta LCB</strong> (incerteza por amostra), gate <code>N ≥ 3</code> e preço sombra dinâmico <strong>BwK</strong> que protege sua cota 5h quando ela cai abaixo de 50%, mostrando <code>% 5h / Tarefa</code>, <code>% / Acerto</code> e <code>Acertos (~h) / Ciclo</code>.
+            </p>
+          </section>
+        </div>
+      </section>
+    </div>
+
+    <!-- Notifications Drawer -->
+    <div id="notif-drawer-backdrop" class="notif-drawer-backdrop" role="dialog" aria-modal="true" aria-label="Central de Notificações">
+      <aside class="notif-drawer">
+        <div class="row">
+          <div>
+            <span class="meta-label">Central de Notificações</span>
+            <div id="notif-drawer-sub" style="font-size:11px;color:var(--muted-fg);">0 alertas ativos</div>
+          </div>
+          <button id="btn-notif-close" class="btn btn-xs" type="button">✕</button>
+        </div>
+        <div class="actions" style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="btn-notif-mark-all" class="btn btn-xs" type="button">Marcar todas lidas</button>
+          <button id="btn-notif-restore" class="btn btn-xs" type="button">Restaurar dispensadas</button>
+          <button id="btn-notif-go-cfg" class="btn btn-xs" type="button">Configurar</button>
+        </div>
+        <div id="notif-drawer-list" class="notif-drawer-list"></div>
+      </aside>
+    </div>
+
+    <!-- Floating Toast Cards -->
+    <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+    <!-- Quick Quota Calibration Modal -->
+    <div id="quick-cal-backdrop" class="quick-cal-backdrop" role="dialog" aria-modal="true" aria-label="Calibração Rápida de Cota">
+      <div class="quick-cal-modal">
+        <div class="row">
+          <span class="meta-label">Calibração Rápida de Cota</span>
+          <button id="btn-qcal-close" class="btn btn-xs" type="button">✕</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <select id="qcal-acc" class="select" aria-label="Conta"></select>
+          <select id="qcal-pool" class="select" aria-label="Pool"><option value="gemini">Pool: Gemini</option><option value="claude_gpt">Pool: Claude/GPT</option></select>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <select id="qcal-win" class="select" aria-label="Janela"><option value="5h">Janela 5h</option><option value="weekly">Janela Semanal</option></select>
+          <input id="qcal-pct" class="input tabular-nums" type="number" min="0" max="100" value="80" aria-label="% restante" />
+        </div>
+        <div class="row" style="justify-content:flex-end;gap:6px;">
+          <button id="btn-qcal-cancel" class="btn btn-sm" type="button">Cancelar</button>
+          <button id="btn-qcal-save" class="btn btn-primary btn-sm" type="button">Salvar Calibração</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Reviewable genai-prices Sync Modal -->
+    <dialog id="price-sync-modal" class="glass-card" style="max-width:560px;width:92%;padding:18px;color:var(--foreground);" aria-label="Prévia de Sincronização genai-prices">
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div class="row">
+          <span class="meta-label">Prévia de Sincronização (genai-prices)</span>
+          <span id="price-sync-summary" class="badge badge-subtle tabular-nums">—</span>
+        </div>
+        <div id="price-sync-diff-list" style="max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;font-size:12px;"></div>
+        <div class="row" style="justify-content:flex-end;gap:6px;">
+          <button id="btn-cancel-price-sync" class="btn btn-sm" type="button">Cancelar</button>
+          <button id="btn-confirm-price-sync" class="btn btn-primary btn-sm" type="button" disabled>Confirmar e Aplicar</button>
+        </div>
+      </div>
+    </dialog>`;
+  }
+
+  function mount(options) {
+    const surface = (options && options.surface) || 'aux';
+    const rootEl = (options && options.rootEl) || document.getElementById('pulse-app-root');
+    const onStateUpdate = options && typeof options.onStateUpdate === 'function' ? options.onStateUpdate : null;
+    if (!rootEl) return null;
+
+    rootEl.innerHTML = buildFullTemplate(surface);
+    const q = (sel) => rootEl.querySelector(sel);
+    const qa = (sel) => rootEl.querySelectorAll(sel);
+
+    let lastGlobal = null;
+    let lastChat = null;
+    let currentZoom = '7d';
+    let currentHorizon = '12m';
+    let exploreLoaded = false;
+    let longTermLoaded = false;
+    let lastRefreshPrompt = '';
+    let pendingPriceUpdates = [];
+    const seenToastIds = new Set();
+    let notifInitialized = false;
+
+    function switchTab(tab) {
+      qa('.nav-tab').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false'));
+      qa('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `pane-${tab}`));
+      if (tab === 'explore' && !exploreLoaded) loadExplorer();
+      if (tab === 'longterm' && !longTermLoaded) loadLongTerm();
+    }
+
+    qa('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+
+    function openQuickCal(accId, pool, win, pct) {
+      const backdrop = q('#quick-cal-backdrop');
+      const accSel = q('#qcal-acc');
+      accSel.innerHTML = '';
+      ((lastGlobal && lastGlobal.accounts) || [{ id: 'acc-1', label: 'Conta 1' }]).forEach((a) => {
+        const opt = document.createElement('option');
+        opt.value = a.id;
+        opt.textContent = a.label;
+        accSel.appendChild(opt);
+      });
+      if (accId) accSel.value = accId;
+      if (pool) q('#qcal-pool').value = pool;
+      if (win) q('#qcal-win').value = win;
+      if (pct !== undefined && pct !== null) q('#qcal-pct').value = String(pct);
+      backdrop.classList.add('open');
+    }
+    const closeQuickCal = () => q('#quick-cal-backdrop').classList.remove('open');
+
+    q('#btn-qcal-close').addEventListener('click', closeQuickCal);
+    q('#btn-qcal-cancel').addEventListener('click', closeQuickCal);
+    q('#quick-cal-backdrop').addEventListener('click', (e) => { if (e.target === q('#quick-cal-backdrop')) closeQuickCal(); });
+    q('#btn-open-qcal').addEventListener('click', () => openQuickCal(lastGlobal?.active_account_id || 'acc-1', 'gemini', '5h', 80));
+    q('#btn-qcal-save').addEventListener('click', async () => {
+      const pct = Math.max(0, Math.min(100, Number(q('#qcal-pct').value) || 0));
+      await apiPost('/api/quota/calibrate', {
+        account_id: q('#qcal-acc').value || lastGlobal?.active_account_id || 'acc-1',
+        pool: q('#qcal-pool').value || 'gemini',
+        window_type: q('#qcal-win').value || '5h',
+        remaining_fraction: pct / 100,
+        source: 'manual',
+      });
+      closeQuickCal();
+      refreshAll();
+    });
+
+    async function runNotifCardAction(item) {
+      if (item && item.id && !item.read) {
+        apiPost('/api/notifications/action', { action: 'mark_read', id: item.id }).catch(() => {});
+      }
+      const act = item && item.action;
+      if (!act) return;
+      q('#notif-drawer-backdrop').classList.remove('open');
+      if (act.type === 'calibrate') {
+        const p = act.payload || {};
+        openQuickCal(lastGlobal?.active_account_id || 'acc-1', p.pool || 'gemini', p.window_type || '5h', 80);
+      } else if (act.type === 'switch_tab') {
+        switchTab((act.payload && act.payload.tab) || 'now');
+      } else if (act.type === 'resolve_anomaly') {
+        switchTab('now');
+      }
+    }
+
+    function showToastCard(item, durationSec) {
+      const stack = q('#toast-stack');
+      if (!stack) return;
+      const card = document.createElement('div');
+      card.className = `toast-card sev-${esc(item.severity || 'info')}`;
+      card.innerHTML =
+        `<div class="notif-card-head"><span class="notif-card-title">${esc(item.title)}</span>` +
+        `<button class="btn btn-xs toast-close" type="button" aria-label="Fechar">✕</button></div>` +
+        `<div class="notif-card-body">${esc(item.body)}</div>` +
+        `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(item.timestamp))}</span>` +
+        `${item.action ? `<button class="btn btn-primary btn-xs toast-act" type="button">${esc(item.action.label || 'Abrir')}</button>` : ''}</div>`;
+      card.querySelector('.toast-close').addEventListener('click', () => {
+        card.remove();
+        apiPost('/api/notifications/action', { action: 'mark_read', id: item.id }).then(() => refreshAll()).catch(() => {});
+      });
+      const actBtn = card.querySelector('.toast-act');
+      if (actBtn) actBtn.addEventListener('click', () => { card.remove(); runNotifCardAction(item); });
+      stack.appendChild(card);
+      if (durationSec > 0) setTimeout(() => { if (card.parentNode) card.remove(); }, durationSec * 1000);
+    }
+
+    function renderNotifications(notif) {
+      const items = Array.isArray(notif.items) ? notif.items : [];
+      const unread = Number(notif.unread_count || 0);
+      const badge = q('#notif-bell-badge');
+      if (badge) {
+        badge.textContent = String(unread);
+        badge.classList.toggle('zero', unread <= 0);
+      }
+      const sub = q('#notif-drawer-sub');
+      if (sub) sub.textContent = `${items.length} alertas ativos · ${unread} não lidos${notif.quiet_active ? ' · Não Perturbe ativo' : ''}`;
+
+      const list = q('#notif-drawer-list');
+      if (list) {
+        list.innerHTML = items.length ? '' : '<div class="meta-label" style="padding:12px 0;">Nenhum alerta ativo no momento.</div>';
+        items.forEach((item) => {
+          const card = document.createElement('div');
+          card.className = `notif-card sev-${esc(item.severity || 'info')} ${item.read ? 'read' : 'unread'}`;
+          card.innerHTML =
+            `<div class="notif-card-head"><span class="notif-card-title">${esc(item.title)}</span>` +
+            `<button class="btn btn-xs notif-dismiss" type="button" title="Dispensar">✕</button></div>` +
+            `<div class="notif-card-body">${esc(item.body)}</div>` +
+            `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(item.timestamp))}</span>` +
+            `<div style="display:flex;gap:4px;">` +
+            `${!item.read ? '<button class="btn btn-xs notif-read" type="button">Lida</button>' : ''}` +
+            `${item.action ? `<button class="btn btn-primary btn-xs notif-act" type="button">${esc(item.action.label || 'Abrir')}</button>` : ''}` +
+            `</div></div>`;
+          card.querySelector('.notif-dismiss').addEventListener('click', async () => {
+            await apiPost('/api/notifications/action', { action: 'dismiss', id: item.id });
+            refreshAll();
+          });
+          const rBtn = card.querySelector('.notif-read');
+          if (rBtn) rBtn.addEventListener('click', async () => {
+            await apiPost('/api/notifications/action', { action: 'mark_read', id: item.id });
+            refreshAll();
+          });
+          const aBtn = card.querySelector('.notif-act');
+          if (aBtn) aBtn.addEventListener('click', () => runNotifCardAction(item));
+          list.appendChild(card);
+        });
+      }
+
+      const ncfg = notif.config || {};
+      const cats = ncfg.categories || {};
+      const thr = ncfg.thresholds || {};
+      const setChk = (id, v) => { const el = q(`#${id}`); if (el) el.checked = Boolean(v); };
+      const setVal = (id, v) => { const el = q(`#${id}`); if (el && v !== undefined && v !== null) el.value = String(v); };
+      setChk('ncfg-enabled', ncfg.enabled !== false);
+      setChk('ncfg-showToastCards', ncfg.showToastCards !== false);
+      setChk('ncfg-soundEnabled', Boolean(ncfg.soundEnabled));
+      setChk('ncfg-quietHoursEnabled', Boolean(ncfg.quietHoursEnabled));
+      setVal('ncfg-toastDurationSec', ncfg.toastDurationSec ?? 8);
+      setVal('ncfg-quietHoursStart', ncfg.quietHoursStart || '22:00');
+      setVal('ncfg-quietHoursEnd', ncfg.quietHoursEnd || '08:00');
+      setVal('ncfg-quota5hWarnPct', thr.quota5hWarnPct ?? 25);
+      setVal('ncfg-quota5hCriticalPct', thr.quota5hCriticalPct ?? 10);
+      setVal('ncfg-contextWarnPct', thr.contextWarnPct ?? 75);
+      setChk('ncat-modelMismatch', cats.modelMismatch !== false);
+      setChk('ncat-quotaLow', cats.quotaLow !== false);
+      setChk('ncat-quotaAnomaly', cats.quotaAnomaly !== false);
+      setChk('ncat-contextCompact', cats.contextCompact !== false);
+      setChk('ncat-calibrationStale', cats.calibrationStale !== false);
+      setChk('ncat-matrixExpired', Boolean(cats.matrixExpired));
+
+      const canToast = Boolean(notif.enabled) && Boolean(ncfg.showToastCards !== false) && !notif.quiet_active;
+      let newCount = 0;
+      items.forEach((item) => {
+        if (!item.read && !seenToastIds.has(item.id)) {
+          seenToastIds.add(item.id);
+          if (canToast && (notifInitialized || String(item.id).startsWith('test:') || item.severity === 'critical')) {
+            showToastCard(item, Number(ncfg.toastDurationSec ?? 8));
+            newCount += 1;
+          }
+        }
+      });
+      if (newCount > 0 && ncfg.soundEnabled) playNotifChime();
+      notifInitialized = true;
+    }
+
+    function renderRecommendation(rec, totalTasks) {
+      const progress = q('#bandit-progress-badge');
+      const isBandit = rec.mode === 'bandit';
+      progress.textContent = isBandit
+        ? `Bandit · ${Math.round((rec.confidence || 0) * 100)}%`
+        : `Prior · ${Math.min(25, totalTasks || 0)}/25 tarefas`;
+      progress.className = `badge tabular-nums ${isBandit ? 'badge-ok' : 'badge-subtle'}`;
+
+      q('#rec-model-name').textContent = rec.recommended_model_id || '—';
+      q('#rec-tier-badge').textContent = rec.recommended_tier || 'T2';
+      q('#rec-pool-badge').textContent = rec.recommended_pool === 'claude_gpt' ? 'Pool Claude/GPT' : 'Pool Gemini';
+      const mat = rec.maturity || 'learning';
+      const matEl = q('#rec-maturity-badge');
+      matEl.textContent = maturityLabel(mat);
+      matEl.className = `badge ${maturityClass(mat)}`;
+
+      const sav = Number(rec.estimated_savings_pct || 0);
+      const qTask = Number(rec.estimated_quota_5h_per_task_pct || 0);
+      const qSrc = rec.quota_is_estimated ? 'Est.' : 'Cal.';
+      const savEl = q('#rec-savings-badge');
+      savEl.textContent = sav > 0 ? `-${sav.toFixed(1)}% · ${qTask.toFixed(2)}%/tarefa (${qSrc})` : `${qTask.toFixed(2)}%/tarefa (${qSrc})`;
+      savEl.className = `badge tabular-nums ${sav > 0 ? 'badge-ok' : 'badge-subtle'}`;
+
+      q('#rec-evidence-text').textContent = rec.evidence_summary || 'Sem evidência suficiente ainda.';
+      const cs = q('#rec-cold-start');
+      if (rec.cold_start_candidate) {
+        cs.innerHTML = `<strong>Teste opcional (poucas amostras):</strong> <span class="badge badge-info">${esc(rec.cold_start_candidate)}</span> ${rec.cold_start_reason ? `— ${esc(rec.cold_start_reason)}` : ''}`;
+      } else {
+        cs.textContent = '';
+      }
+
+      const tbody = q('#bandit-ranking-body');
+      const ranks = rec.rankings || [];
+      tbody.innerHTML = ranks.length ? '' : '<tr><td colspan="10" class="meta-label">Sem dados suficientes.</td></tr>';
+      ranks.forEach((r, idx) => {
+        const tr = document.createElement('tr');
+        const qTaskPct = Number(r.quota_5h_per_task_pct ?? r.quota_5h_per_turn_pct ?? 0);
+        const qResPct = Number(r.quota_5h_per_resolved_task_pct ?? qTaskPct);
+        const cycTasks = Number(r.resolved_tasks_per_5h_cycle ?? 0);
+        const cycHrs = Number(r.autonomy_hours_per_5h_cycle ?? 0);
+        const usdTask = Number(r.avg_task_usd ?? r.avg_usd_per_turn ?? 0);
+        const srcTag = r.quota_is_estimated ? 'Est.' : 'Cal.';
+        tr.innerHTML =
+          `<td class="tabular-nums">#${idx + 1}</td>` +
+          `<td><strong>${esc(r.model_id)}</strong></td>` +
+          `<td><span class="badge badge-subtle">${esc(r.tier)}</span></td>` +
+          `<td>${r.pool === 'claude_gpt' ? 'Claude/GPT' : 'Gemini'}</td>` +
+          `<td class="tabular-nums">${r.samples}</td>` +
+          `<td class="tabular-nums">${Math.round((r.posterior_success_rate || 0) * 100)}%</td>` +
+          `<td class="tabular-nums"><strong>${qTaskPct.toFixed(2)}%</strong> <span class="meta-label">${srcTag}</span></td>` +
+          `<td class="tabular-nums">${qResPct.toFixed(2)}%</td>` +
+          `<td class="tabular-nums"><strong>~${Math.round(cycTasks)}</strong> <span class="meta-label">(${cycHrs.toFixed(1)}h)</span></td>` +
+          `<td class="tabular-nums">$${usdTask.toFixed(2)}</td>`;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function renderTimeline(blocks, events) {
+      const svg = q('#timeline-svg');
+      if (!svg) return;
+      const now = Date.now();
+      const spanMs = currentZoom === '24h' ? 86400000 : currentZoom === '30d' ? 30 * 86400000 : 7 * 86400000;
+      const startMs = now - spanMs;
+      const xOf = (iso) => {
+        const t = Date.parse(iso);
+        if (!Number.isFinite(t)) return 0;
+        return Math.max(0, Math.min(800, ((t - startMs) / spanMs) * 800));
+      };
+      let html = '<rect x="0" y="34" width="800" height="32" rx="10" fill="var(--card-muted)"></rect>';
+      (blocks || []).forEach((b) => {
+        const x1 = xOf(b.start);
+        const x2 = Math.max(x1 + 4, xOf(b.end));
+        html += `<rect x="${x1.toFixed(1)}" y="36" width="${(x2 - x1).toFixed(1)}" height="28" rx="6" fill="var(--primary)" opacity="0.82"><title>${esc(b.account_id)} · ${b.tasks} tarefas</title></rect>`;
+      });
+      (events || []).forEach((ev) => {
+        const x = xOf(ev.ts);
+        html += `<line x1="${x.toFixed(1)}" y1="22" x2="${x.toFixed(1)}" y2="78" stroke="var(--accent)" stroke-width="2" stroke-dasharray="3 2"></line>`;
+      });
+      svg.innerHTML = html;
+    }
+
+    function renderChatSection(chat, cfg) {
+      const budget = Number(cfg?.contextBudgetTokens) || 256_000;
+      const cr = chat?.contextReport || {};
+      const hasCr = cr && !cr.error && Number(cr.used_tokens || 0) > 0;
+      const lastT = chat?.last_task || null;
+      const used = hasCr ? Number(cr.used_tokens) : Number(lastT?.context_after_tokens || 0);
+      const maxWin = hasCr ? Number(cr.max_tokens || 1_000_000) : 1_000_000;
+      const pctBudget = Math.min(100, Math.round((used / Math.max(1, budget)) * 100));
+      const pctWin = Math.min(100, Math.round((used / Math.max(1, maxWin)) * 100));
+
+      q('#chat-ctx-ratio').textContent = `${fmtK(used)} / ${fmtK(maxWin)} (${pctWin}%)`;
+      q('#chat-ctx-sub').textContent = `Meta /compact: ${fmtK(Math.round(budget * 0.6))} · Teto: ${fmtK(budget)} (${pctBudget}%)`;
+      const bar = q('#chat-ctx-bar');
+      bar.style.width = `${pctBudget}%`;
+      bar.style.background = pctBudget >= 75 ? 'var(--status-danger)' : pctBudget >= 50 ? 'var(--status-warn)' : 'var(--primary)';
+
+      const dotGrid = q('#chat-dot-grid');
+      dotGrid.innerHTML = '';
+      const filled = Math.round((pctBudget / 100) * 100);
+      for (let i = 0; i < 100; i += 1) {
+        const cell = document.createElement('span');
+        cell.className = 'dot-cell';
+        if (i < filled) {
+          cell.style.background = i >= 75 ? 'var(--status-danger)' : i >= 50 ? 'var(--status-warn)' : 'var(--primary)';
+        }
+        dotGrid.appendChild(cell);
+      }
+
+      const totals = chat?.totals || {};
+      q('#chat-kpi-compactions').textContent = String(totals.compactions || 0);
+      q('#chat-kpi-cache').textContent = `${Math.round((Number(totals.cache_hit_ratio) || 0) * 100)}%`;
+      const savUsd = Number(totals.savings_usd || 0);
+      const savQ = Number(totals.savings_quota_pct_5h || 0);
+      q('#chat-kpi-savings').textContent = `$${savUsd.toFixed(2)}${savQ > 0 ? ` (~${savQ.toFixed(1)}%)` : ''}`;
+      q('#chat-conv-badge').textContent = chat?.conversation_id ? String(chat.conversation_id).slice(0, 8) : '—';
+
+      const bdBox = q('#context-breakdown-box');
+      const cats = Array.isArray(cr?.categories) ? cr.categories : [];
+      bdBox.innerHTML = cats.length
+        ? `<div class="meta-label" style="margin-top:4px;">Breakdown por Categoria</div>` +
+          cats.slice(0, 8).map((c) => `<div class="row" style="font-size:11px;"><span>${esc(c.name || c.label)}</span><span class="tabular-nums">${fmtK(c.tokens)}</span></div>`).join('')
+        : '';
+
+      const hfBox = q('#context-heavy-files');
+      const files = Array.isArray(cr?.top_files) ? cr.top_files : [];
+      hfBox.innerHTML = files.length
+        ? `<div class="meta-label" style="margin-top:4px;">Top Arquivos Pesados</div>` +
+          files.slice(0, 5).map((f) => `<div class="row" style="font-size:11px;"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:75%;">${esc(f.name || f.path)}</span><span class="tabular-nums">${fmtK(f.tokens)}</span></div>`).join('')
+        : '';
+
+      const tList = q('#chat-task-list');
+      const tasks = Array.isArray(chat?.tasks) ? chat.tasks.slice(-10).reverse() : [];
+      tList.innerHTML = tasks.length
+        ? tasks.map((t) => {
+            const q5 = Number(t.quota_pct_5h ?? t.quota_pct_delta ?? 0);
+            return `<div class="row" style="padding:6px 8px;border-radius:8px;background:var(--card-muted);font-size:11.5px;">
+              <span><strong>${esc(t.task_archetype)}</strong> · ${esc(t.model_id)}</span>
+              <span class="tabular-nums"><strong>${q5.toFixed(2)}%</strong> · $${(Number(t.usd_equivalent) || 0).toFixed(2)}</span>
+            </div>`;
+          }).join('')
+        : '<div class="meta-label">Nenhuma tarefa registrada ainda.</div>';
+    }
+
+    function renderGlobal(state) {
+      lastGlobal = state;
+      const k = state.kpis || {};
+      q('#kpi-hours').textContent = `${(Number(k.total_active_hours) || 0).toFixed(1)}h`;
+      q('#kpi-sessions').textContent = `${k.total_sessions || 0} sessões`;
+      q('#kpi-tasks').textContent = String(k.total_tasks || 0);
+      const aut = state.autonomy || {};
+      q('#kpi-autonomy').textContent = aut.avg_hours_per_cycle ? `Autonomia: ~${Number(aut.avg_hours_per_cycle).toFixed(1)}h/ciclo` : 'Autonomia: —';
+      const savQ = Number(k.total_savings_quota_pct_5h || 0);
+      q('#kpi-savings').textContent = `$${(Number(k.total_savings_usd) || 0).toFixed(2)}${savQ > 0 ? ` (~${savQ.toFixed(1)}%)` : ''}`;
+      q('#kpi-usd').textContent = `Total eq.: $${(Number(k.total_usd_equivalent) || 0).toFixed(2)}`;
+      q('#kpi-firstpass').textContent = `${Math.round((Number(k.first_pass_rate) || 0) * 100)}%`;
+      q('#kpi-cache').textContent = `Cache hit: ${Math.round((Number(k.avg_cache_hit_ratio) || 0) * 100)}%`;
+
+      const adv = state.live_advisory;
+      const advBanner = q('#live-advisory-banner');
+      if (adv && adv.message) {
+        advBanner.style.display = 'flex';
+        advBanner.className = `banner ${adv.should_notify ? 'banner-warn' : 'banner-ok'}`;
+        q('#live-advisory-text').textContent = adv.message;
+        q('#live-advisory-badge').textContent = adv.recommended_model_id ? `Melhor: ${adv.recommended_model_id}` : 'Alinhado';
+      } else {
+        advBanner.style.display = 'none';
+      }
+
+      const anom = state.pending_quota_anomaly;
+      const anomBanner = q('#quota-anomaly-banner');
+      if (anom) {
+        anomBanner.style.display = 'flex';
+        q('#quota-anomaly-text').textContent = anom.message || 'Atividade após cota 0%.';
+      } else {
+        anomBanner.style.display = 'none';
+      }
+
+      const activeAcc = state.active_account_id || 'acc-1';
+      q('#live-quota-acc').textContent = activeAcc;
+      const lqGrid = q('#live-quota-grid');
+      lqGrid.innerHTML = '';
+      Object.entries(state.live_quota || {}).forEach(([poolKey, info]) => {
+        const label = poolKey === 'gemini' ? 'Pool Gemini' : 'Pool Claude/GPT';
+        const r5 = info.estimated_remaining_5h_pct;
+        const rw = info.estimated_remaining_weekly_pct;
+        const card = document.createElement('div');
+        card.className = 'quota-clickable';
+        card.style.cssText = 'padding:10px;border:1px solid var(--border);border-radius:12px;background:var(--card-muted);display:flex;flex-direction:column;gap:6px;';
+        card.innerHTML =
+          `<div class="row"><strong style="font-size:12.5px;">${label}</strong><span class="badge badge-subtle tabular-nums">${r5 != null ? `${Number(r5).toFixed(0)}% 5h` : 'Sem calibração'}</span></div>` +
+          `<div class="progress-track"><div class="progress-fill" style="width:${Math.max(0, Math.min(100, Number(r5 ?? 100)))}%;background:${Number(r5 ?? 100) <= 15 ? 'var(--status-danger)' : Number(r5 ?? 100) <= 30 ? 'var(--status-warn)' : 'var(--primary)'};"></div></div>` +
+          `<div class="row meta-label tabular-nums"><span>Semanal: ${rw != null ? `${Number(rw).toFixed(0)}%` : '—'}</span><span>${esc(info.confidence_label || 'Estimado')}</span></div>`;
+        card.addEventListener('click', () => openQuickCal(activeAcc, poolKey, '5h', r5 != null ? Math.round(Number(r5)) : 80));
+        lqGrid.appendChild(card);
+      });
+
+      renderTimeline(state.timeline?.blocks || [], state.timeline?.events || []);
+
+      const guideGrid = q('#archetype-guide-grid');
+      guideGrid.innerHTML = '';
+      (state.archetype_guide || []).forEach((g) => {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'glass-card hover-glow';
+        card.style.cssText = 'text-align:left;padding:10px;cursor:pointer;display:flex;flex-direction:column;gap:4px;color:var(--foreground);';
+        card.innerHTML =
+          `<div class="row"><span class="meta-label">${esc(g.task_archetype)}</span><span class="badge ${maturityClass(g.maturity)}">${esc(g.recommended_tier)}</span></div>` +
+          `<strong style="font-size:12.5px;">${esc(g.recommended_model_id)}</strong>` +
+          `<div class="meta-label tabular-nums">${Number(g.estimated_quota_5h_per_task_pct || 0).toFixed(2)}%/tarefa · $${Number(g.estimated_task_usd || 0).toFixed(2)}</div>`;
+        card.addEventListener('click', () => {
+          q('#rec-archetype').value = g.task_archetype;
+          loadRecommendation();
+        });
+        guideGrid.appendChild(card);
+      });
+
+      renderRecommendation(state.recommendation || {}, Number(k.total_tasks) || 0);
+
+      // Accounts & calibration controls
+      const accList = q('#accounts-list');
+      const swSel = q('#switch-target');
+      const expAcc = q('#exp-account');
+      accList.innerHTML = '';
+      swSel.innerHTML = '';
+      const prevExpAcc = expAcc.value;
+      expAcc.innerHTML = '<option value="">Todas contas</option>';
+      (state.accounts || []).forEach((a) => {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = `btn btn-xs ${a.id === activeAcc ? 'btn-primary' : ''}`;
+        pill.textContent = `${a.label}${a.id === activeAcc ? ' (ativa)' : ''}`;
+        pill.addEventListener('click', async () => {
+          await apiPost('/api/accounts/switch', { target_account_id: a.id });
+          refreshAll();
+        });
+        accList.appendChild(pill);
+
+        const o1 = document.createElement('option');
+        o1.value = a.id;
+        o1.textContent = a.label;
+        swSel.appendChild(o1);
+
+        const o2 = document.createElement('option');
+        o2.value = a.id;
+        o2.textContent = a.label;
+        expAcc.appendChild(o2);
+      });
+      expAcc.value = prevExpAcc;
+
+      const calBody = q('#cal-history-body');
+      const calRows = state.calibration_history || [];
+      calBody.innerHTML = calRows.length
+        ? calRows.map((c) => `<tr>
+            <td class="tabular-nums">${esc(fmtSpDateTime(c.ts))}</td>
+            <td>${esc(c.account_id)}</td>
+            <td>${esc(c.pool)} / ${esc(c.window_type)}</td>
+            <td class="tabular-nums">${c.prev_pct != null ? `${c.prev_pct}% → ` : ''}${c.remaining_pct}%${c.delta_pct != null ? ` (Δ${c.delta_pct > 0 ? '-' : '+'}${Math.abs(c.delta_pct)}%)` : ''}</td>
+            <td>${c.interval_tasks || 0} tarefas ${c.models_summary ? `(${esc(c.models_summary)})` : ''}</td>
+            <td class="tabular-nums">$${Number(c.interval_usd || 0).toFixed(2)}</td>
+            <td class="tabular-nums">${c.ewma_pct_per_usd != null ? `${Number(c.ewma_pct_per_usd).toFixed(2)}%/USD` : '—'}</td>
+          </tr>`).join('')
+        : '<tr><td colspan="7" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>';
+
+      const health = state.model_matrix_health || {};
+      const daysOld = Number(health.days_old ?? health.days_since_verified ?? 0);
+      const ttlBadge = q('#matrix-ttl-badge');
+      const needsAtt = Boolean(health.needs_attention ?? health.ttl_expired);
+      ttlBadge.className = `badge ${needsAtt ? 'badge-warn' : 'badge-ok'}`;
+      ttlBadge.textContent = needsAtt ? `Atenção (${daysOld}d)` : `OK (${daysOld}d)`;
+
+      const tiersList = q('#tiers-list');
+      tiersList.innerHTML = '';
+      Object.entries(state.tiers || {}).forEach(([tier, info]) => {
+        const div = document.createElement('div');
+        div.className = 'row';
+        div.innerHTML = `<span><span class="badge badge-subtle">${esc(tier)}</span> ${esc(info.role || '')}</span><span class="tabular-nums">${esc(info.primary || '')}</span>`;
+        tiersList.appendChild(div);
+      });
+
+      const archBody = q('#archetype-body');
+      const archRows = state.archetype_matrix || [];
+      archBody.innerHTML = archRows.length
+        ? archRows.map((r) => {
+            const nT = Number(r.task_count) || 0;
+            const fpT = Number(r.first_pass_tasks ?? nT);
+            const fpPct = Math.round(Number(r.first_pass_rate ?? 1) * 100);
+            const qSrc = r.quota_is_estimated ? 'Est.' : 'Cal.';
+            return `<tr>
+              <td>${esc(r.task_archetype)}</td><td>${esc(r.model_id)}</td><td><span class="badge badge-subtle">${esc(r.tier)}</span></td>
+              <td class="tabular-nums">${nT}</td>
+              <td class="tabular-nums"><strong>${fpPct}%</strong> <span class="meta-label">(${fpT}/${nT})</span></td>
+              <td class="tabular-nums"><strong>${Number(r.avg_quota_5h_pct || 0).toFixed(2)}%</strong> <span class="meta-label">${qSrc}</span></td>
+              <td class="tabular-nums">$${(Number(r.avg_usd) || 0).toFixed(2)}</td>
+            </tr>`;
+          }).join('')
+        : '<tr><td colspan="7" class="meta-label">Sem dados ainda.</td></tr>';
+
+      const cfg = state.settings || {};
+      q('#set-autoLaunchPopup').checked = Boolean(cfg.autoLaunchPopup);
+      q('#set-globalHotkeyEnabled').checked = Boolean(cfg.globalHotkeyEnabled);
+      q('#set-globalHotkey').value = cfg.globalHotkey || 'Ctrl+Alt+P';
+      q('#set-inlineFooterMode').value = cfg.inlineFooterMode || 'alerts_only';
+      q('#set-lambdaProfile').value = cfg.lambdaProfile || 'balanced';
+      q('#set-proactiveNotificationMode').value = cfg.proactiveNotificationMode || 'strong_mismatch';
+
+      renderNotifications(state.notifications || {});
+      if (lastChat) renderChatSection(lastChat, cfg);
+      else if (state.latest_chat) renderChatSection(state.latest_chat, cfg);
+    }
+
+    async function loadRecommendation() {
+      const arch = q('#rec-archetype').value || 'code_edit';
+      const ctx = Number(q('#rec-ctx').value || 30000);
+      const rec = await apiGet(`/api/recommendation?taskArchetype=${encodeURIComponent(arch)}&contextTokens=${ctx}`);
+      renderRecommendation(rec, Number(lastGlobal?.kpis?.total_tasks || 0));
+    }
+
+    async function loadExplorer() {
+      exploreLoaded = true;
+      const res = await apiPost('/api/explore', {
+        period: q('#exp-period').value,
+        account_id: q('#exp-account').value,
+        project_name: q('#exp-project').value,
+        model_id: q('#exp-model').value,
+        tier: q('#exp-tier').value,
+        pool: q('#exp-pool').value,
+        task_archetype: q('#exp-arch').value,
+        errors_only: q('#exp-errors').checked,
+        limit: 60,
+      });
+      const rows = res.tasks || res.items || [];
+      q('#explore-summary').textContent = `${res.total_count ?? rows.length} tarefas`;
+      const tbody = q('#explore-body');
+      tbody.innerHTML = rows.length ? '' : '<tr><td colspan="9" class="meta-label">Nenhuma tarefa encontrada.</td></tr>';
+      rows.forEach((t) => {
+        const tr = document.createElement('tr');
+        const q5 = Number(t.quota_pct_5h ?? t.quota_pct_delta ?? 0);
+        const qw = Number(t.quota_pct_weekly ?? 0);
+        tr.innerHTML =
+          `<td class="tabular-nums">${esc(fmtSpDateTime(t.started_at || t.ended_at))}</td>` +
+          `<td>${esc(t.task_archetype)}</td><td>${esc(t.model_id)}</td>` +
+          `<td><span class="badge badge-subtle">${esc(t.tier)}</span></td>` +
+          `<td class="tabular-nums">${q5.toFixed(2)}%</td>` +
+          `<td class="tabular-nums">${qw.toFixed(2)}%</td>` +
+          `<td class="tabular-nums">$${Number(t.usd_per_turn || 0).toFixed(3)}</td>` +
+          `<td class="tabular-nums">$${Number(t.usd_equivalent || 0).toFixed(2)}</td>` +
+          `<td><button class="btn btn-xs fb-up" type="button">👍</button> <button class="btn btn-xs fb-dn" type="button">👎</button></td>`;
+        tr.querySelector('.fb-up').addEventListener('click', () => apiPost('/api/tasks/feedback', { task_id: t.id, rating: 1 }).then(() => loadExplorer()));
+        tr.querySelector('.fb-dn').addEventListener('click', () => apiPost('/api/tasks/feedback', { task_id: t.id, rating: -1 }).then(() => loadExplorer()));
+        tbody.appendChild(tr);
+      });
+    }
+
+    async function loadLongTerm() {
+      longTermLoaded = true;
+      const res = await apiGet(`/api/long-term?horizon=${encodeURIComponent(currentHorizon)}`);
+      const tot = res.totals || {};
+      q('#lt-tasks').textContent = String(tot.total_tasks || 0);
+      q('#lt-usd').textContent = `$${Number(tot.total_usd || 0).toFixed(2)}`;
+      q('#lt-savings').textContent = `$${Number(tot.total_savings_usd || 0).toFixed(2)}`;
+      q('#lt-fp').textContent = `${Math.round(Number(tot.first_pass_rate ?? 1) * 100)}%`;
+
+      const svg = q('#lt-chart-svg');
+      const series = res.monthly || res.series || [];
+      if (!series.length) {
+        svg.innerHTML = '<text x="16" y="70" fill="var(--muted-fg)" font-size="12">Sem dados mensais suficientes.</text>';
+        return;
+      }
+      const maxUsd = Math.max(1, ...series.map((s) => Number(s.usd_equivalent || s.usd || 0)));
+      const w = 760 / series.length;
+      svg.innerHTML = series
+        .map((s, i) => {
+          const val = Number(s.usd_equivalent || s.usd || 0);
+          const h = Math.max(4, (val / maxUsd) * 95);
+          const x = 20 + i * w;
+          const y = 115 - h;
+          return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(8, w - 8).toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="var(--primary)"></rect>` +
+            `<text x="${(x + 2).toFixed(1)}" y="132" fill="var(--muted-fg)" font-size="9">${esc(String(s.month || '').slice(2))}</text>`;
+        })
+        .join('');
+    }
+
+    async function refreshAll() {
+      try {
+        const [g, c] = await Promise.all([apiGet('/api/global'), apiGet('/api/chat')]);
+        lastChat = c;
+        renderGlobal(g);
+        if (onStateUpdate) onStateUpdate({ global: g, chat: c });
+      } catch {
+        // ignore transient refresh error
+      }
+    }
+
+    // Event bindings
+    q('#btn-refresh').addEventListener('click', refreshAll);
+    const popupBtn = q('#btn-popup');
+    if (popupBtn) popupBtn.addEventListener('click', () => apiPost('/api/popup/toggle', {}));
+
+    qa('.zoom-btn').forEach((b) => b.addEventListener('click', () => {
+      currentZoom = b.dataset.zoom;
+      qa('.zoom-btn').forEach((x) => x.classList.toggle('btn-primary', x === b));
+      if (lastGlobal) renderTimeline(lastGlobal.timeline?.blocks || [], lastGlobal.timeline?.events || []);
+    }));
+
+    qa('.lt-horizon').forEach((b) => b.addEventListener('click', () => {
+      currentHorizon = b.dataset.horizon;
+      qa('.lt-horizon').forEach((x) => x.classList.toggle('btn-primary', x === b));
+      loadLongTerm();
+    }));
+
+    q('#btn-run-rollup').addEventListener('click', async () => {
+      const res = await apiPost('/api/maintenance/rollup', { days: 90 });
+      q('#lt-rollup-status').textContent = `Rollup concluído (${res.archived_tasks ?? 0} tarefas arquivadas).`;
+      loadLongTerm();
+    });
+
+    q('#btn-run-rec').addEventListener('click', loadRecommendation);
+    q('#rec-archetype').addEventListener('change', loadRecommendation);
+    q('#rec-ctx').addEventListener('change', loadRecommendation);
+
+    qa('.exp-preset').forEach((btn) => btn.addEventListener('click', () => {
+      qa('.exp-preset').forEach((b) => b.classList.toggle('active', b === btn));
+      q('#exp-period').value = btn.dataset.period;
+      loadExplorer();
+    }));
+    ['#exp-period', '#exp-account', '#exp-project', '#exp-model', '#exp-tier', '#exp-pool', '#exp-arch', '#exp-errors']
+      .forEach((id) => q(id).addEventListener('change', loadExplorer));
+
+    q('#btn-exhaust').addEventListener('click', async () => {
+      await apiPost('/api/accounts/switch', {
+        target_account_id: q('#switch-target').value,
+        exhausted_window: q('#exhaust-win').value,
+        pool: q('#exhaust-pool').value,
+      });
+      refreshAll();
+    });
+
+    q('#btn-cal').addEventListener('click', async () => {
+      const pct = Math.max(0, Math.min(100, Number(q('#cal-pct').value) || 0));
+      await apiPost('/api/quota/calibrate', {
+        account_id: lastGlobal?.active_account_id || 'acc-1',
+        pool: q('#exhaust-pool').value,
+        window_type: q('#exhaust-win').value,
+        remaining_fraction: pct / 100,
+        source: 'manual',
+      });
+      refreshAll();
+    });
+
+    q('#btn-anomaly-switch').addEventListener('click', async () => {
+      const a = lastGlobal?.pending_quota_anomaly;
+      if (!a) return;
+      await apiPost('/api/quota/resolve-anomaly', {
+        resolution: 'switch_account',
+        account_id: a.account_id,
+        pool: a.pool,
+        window_type: a.window_type,
+      });
+      refreshAll();
+    });
+    q('#btn-anomaly-reset').addEventListener('click', async () => {
+      const a = lastGlobal?.pending_quota_anomaly;
+      if (!a) return;
+      await apiPost('/api/quota/resolve-anomaly', {
+        resolution: 'early_reset',
+        account_id: a.account_id,
+        pool: a.pool,
+        window_type: a.window_type,
+      });
+      refreshAll();
+    });
+
+    q('#btn-refresh-models').addEventListener('click', async () => {
+      const res = await apiPost('/api/models/refresh', {});
+      lastRefreshPrompt = res.fallbackPrompt || '';
+      q('#refresh-models-out').textContent = res.started ? 'Atualização iniciada.' : 'Use o botão Copiar Prompt para rodar --refresh-models manualmente.';
+      q('#btn-copy-refresh').style.display = lastRefreshPrompt ? 'inline-flex' : 'none';
+    });
+    q('#btn-copy-refresh').addEventListener('click', () => {
+      if (lastRefreshPrompt && navigator.clipboard) navigator.clipboard.writeText(lastRefreshPrompt);
+    });
+
+    const priceModal = q('#price-sync-modal');
+    q('#btn-sync-prices').addEventListener('click', async () => {
+      const res = await apiPost('/api/pricing/sync-preview', {});
+      pendingPriceUpdates = res.updates || [];
+      q('#price-sync-summary').textContent = `${pendingPriceUpdates.length} alterações`;
+      q('#price-sync-diff-list').innerHTML = pendingPriceUpdates.length
+        ? pendingPriceUpdates.map((u) => `<div><strong>${esc(u.model_id)}</strong>: in $${u.input_per_1m} · out $${u.output_per_1m}</div>`).join('')
+        : '<div class="meta-label">Preços já estão sincronizados.</div>';
+      q('#btn-confirm-price-sync').disabled = !pendingPriceUpdates.length;
+      if (typeof priceModal.showModal === 'function') priceModal.showModal();
+    });
+    q('#btn-cancel-price-sync').addEventListener('click', () => priceModal.close());
+    q('#btn-confirm-price-sync').addEventListener('click', async () => {
+      await apiPost('/api/pricing/sync-apply', { updates: pendingPriceUpdates });
+      priceModal.close();
+      refreshAll();
+    });
+
+    q('#btn-save-settings').addEventListener('click', async () => {
+      await apiPost('/api/settings', {
+        autoLaunchPopup: q('#set-autoLaunchPopup').checked,
+        globalHotkeyEnabled: q('#set-globalHotkeyEnabled').checked,
+        globalHotkey: q('#set-globalHotkey').value.trim() || 'Ctrl+Alt+P',
+        inlineFooterMode: q('#set-inlineFooterMode').value,
+        lambdaProfile: q('#set-lambdaProfile').value,
+        proactiveNotificationMode: q('#set-proactiveNotificationMode').value,
+      });
+      q('#settings-status').textContent = 'Salvo.';
+      setTimeout(() => { q('#settings-status').textContent = ''; }, 2000);
+      refreshAll();
+    });
+
+    // Notification drawer & config bindings
+    const notifBackdrop = q('#notif-drawer-backdrop');
+    q('#btn-notif-bell').addEventListener('click', () => notifBackdrop.classList.add('open'));
+    q('#btn-notif-close').addEventListener('click', () => notifBackdrop.classList.remove('open'));
+    notifBackdrop.addEventListener('click', (e) => { if (e.target === notifBackdrop) notifBackdrop.classList.remove('open'); });
+    q('#btn-notif-go-cfg').addEventListener('click', () => { notifBackdrop.classList.remove('open'); switchTab('config'); });
+    q('#btn-notif-mark-all').addEventListener('click', async () => {
+      const ids = (lastGlobal?.notifications?.items || []).map((x) => x.id);
+      await apiPost('/api/notifications/action', { action: 'mark_all_read', ids });
+      refreshAll();
+    });
+    q('#btn-notif-restore').addEventListener('click', async () => {
+      await apiPost('/api/notifications/action', { action: 'clear_dismissed' });
+      refreshAll();
+    });
+    q('#btn-notif-test').addEventListener('click', async () => {
+      await apiPost('/api/notifications/action', { action: 'test' });
+      refreshAll();
+    });
+    q('#btn-save-notif').addEventListener('click', async () => {
+      await apiPost('/api/settings', {
+        notifications: {
+          enabled: q('#ncfg-enabled').checked,
+          showToastCards: q('#ncfg-showToastCards').checked,
+          soundEnabled: q('#ncfg-soundEnabled').checked,
+          quietHoursEnabled: q('#ncfg-quietHoursEnabled').checked,
+          toastDurationSec: Math.max(0, Math.min(60, Number(q('#ncfg-toastDurationSec').value) || 0)),
+          quietHoursStart: q('#ncfg-quietHoursStart').value || '22:00',
+          quietHoursEnd: q('#ncfg-quietHoursEnd').value || '08:00',
+          categories: {
+            modelMismatch: q('#ncat-modelMismatch').checked,
+            quotaLow: q('#ncat-quotaLow').checked,
+            quotaAnomaly: q('#ncat-quotaAnomaly').checked,
+            contextCompact: q('#ncat-contextCompact').checked,
+            calibrationStale: q('#ncat-calibrationStale').checked,
+            matrixExpired: q('#ncat-matrixExpired').checked,
+          },
+          thresholds: {
+            quota5hWarnPct: Math.max(5, Math.min(90, Number(q('#ncfg-quota5hWarnPct').value) || 25)),
+            quota5hCriticalPct: Math.max(1, Math.min(50, Number(q('#ncfg-quota5hCriticalPct').value) || 10)),
+            contextWarnPct: Math.max(30, Math.min(100, Number(q('#ncfg-contextWarnPct').value) || 75)),
+          },
+        },
+      });
+      q('#notif-settings-status').textContent = 'Configurações de notificações salvas.';
+      setTimeout(() => { q('#notif-settings-status').textContent = ''; }, 2200);
+      refreshAll();
+    });
+
+    // Instant cross-surface SSE sync
+    try {
+      const es = new EventSource('/api/events');
+      es.addEventListener('sync', () => refreshAll());
+    } catch {
+      // Fallback polling if SSE unavailable
+    }
+    window.addEventListener('focus', () => refreshAll());
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshAll(); });
+    setInterval(() => { if (document.visibilityState === 'visible') refreshAll(); }, 15000);
+
+    refreshAll();
+    return {
+      refreshAll,
+      openQuickCal,
+      openNotifications: () => notifBackdrop.classList.add('open'),
+      switchTab,
+      getState: () => ({ global: lastGlobal, chat: lastChat }),
+    };
+  }
+
+  window.AgyPulseApp = { mount, apiGet, apiPost, esc, fmtK, fmtSpDateTime };
+})();

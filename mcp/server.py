@@ -483,6 +483,18 @@ def app_get_sync_version(
     return paths.get_sync_stamp(db_path=db_path, settings_path=settings_path)
 
 
+def app_notification_action(
+    action: str,
+    id: str = "",
+    ids: list[str] | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.handle_notification_action(
+        {"action": action, "id": id, "ids": ids or []},
+        settings_path=settings_path,
+    )
+
+
 def app_start_model_refresh(project_id: str = "") -> dict[str, Any]:
     """Return the copyable --refresh-models prompt without auto-spawning background chats."""
     _ = project_id
@@ -604,6 +616,11 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "title": "App Get Sync Version",
         "meta": APP_ONLY_META,
         "handler": app_get_sync_version,
+    },
+    "app_notification_action": {
+        "title": "App Notification Action",
+        "meta": APP_ONLY_META,
+        "handler": app_notification_action,
     },
 }
 
@@ -789,6 +806,14 @@ def build_fastmcp_server() -> Any:
     @server.tool(name="app_get_sync_version", meta=APP_ONLY_META)
     def _tool_app_get_sync_version() -> dict[str, Any]:
         return app_get_sync_version()
+
+    @server.tool(name="app_notification_action", meta=APP_ONLY_META)
+    def _tool_app_notification_action(
+        action: str,
+        id: str = "",
+        ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        return app_notification_action(action=action, id=id, ids=ids)
 
     @server.tool(name="app_resolve_quota_anomaly", meta=APP_ONLY_META)
     def _tool_app_resolve_quota_anomaly(

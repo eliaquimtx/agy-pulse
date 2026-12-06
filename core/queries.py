@@ -10,7 +10,7 @@ _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
-from core import accounts, bandit, db, intent, pricing, quota, settings, transcript
+from core import accounts, bandit, db, intent, notifications, pricing, quota, settings, transcript
 
 
 def _infer_pool(model_id: str) -> str:
@@ -487,7 +487,7 @@ def get_global_state(
                 }
             )
 
-        return {
+        global_payload: dict[str, object] = {
             "kpis": kpis,
             "accounts": acc_list,
             "active_account_id": active_acc_id,
@@ -514,6 +514,12 @@ def get_global_state(
             "models": matrix.get("models", {}),
             "settings": cfg,
         }
+        global_payload["notifications"] = notifications.build_notifications(
+            global_payload,
+            settings=cfg,
+            settings_path=settings_path,
+        )
+        return global_payload
     finally:
         conn.close()
 
@@ -624,6 +630,13 @@ def handle_update_settings(
 ) -> dict[str, object]:
     updated = settings.save_settings(payload, settings_path)
     return {"settings": updated}
+
+
+def handle_notification_action(
+    payload: dict[str, object],
+    settings_path: Path | None = None,
+) -> dict[str, object]:
+    return notifications.handle_notification_action(payload, settings_path=settings_path)
 
 
 def handle_accounts_list(db_path: Path | None = None) -> dict[str, object]:
@@ -1239,6 +1252,8 @@ def main(argv: list[str] | None = None) -> int:
             out = handle_resolve_quota_anomaly(payload)
         elif cmd == "task-feedback":
             out = handle_task_feedback(payload)
+        elif cmd == "notification-action":
+            out = handle_notification_action(payload)
         else:
             raise ValueError(f"Unknown command: {cmd}")
     except Exception as exc:

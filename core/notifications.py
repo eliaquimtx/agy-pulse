@@ -1,0 +1,424 @@
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from core.paths import get_notification_state_path
+from core.settings import DEFAULT_NOTIFICATION_SETTINGS, load_settings
+
+_SP_TZ = timezone(timedelta(hours=-3))
+_SEVERITY_ORDER = {"critical": 0, "warning": 1, "info": 2, "success": 3}
+
+
+def _now_utc_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_hhmm(value: str, fallback: tuple[int, int]) -> int:
+    try:
+        h_str, m_str = str(value).strip().split(":")
+        h, m = int(h_str), int(m_str)
+        if 0 <= h <= 23 and 0 <= m <= 59:
+            return h * 60 + m
+    except (ValueError, AttributeError):
+        pass
+    return fallback[0] * 60 + fallback[1]
+
+
+def is_quiet_hours_active(cfg: dict[str, Any], now: datetime | None = None) -> bool:
+    if not bool(cfg.get("quietHoursEnabled", False)):
+        return False
+    ref = (now or datetime.now(timezone.utc)).astimezone(_SP_TZ)
+    cur_min = ref.hour * 60 + ref.minute
+    start_min = _parse_hhmm(str(cfg.get("quietHoursStart") or "22:00"), (22, 0))
+    end_min = _parse_hhmm(str(cfg.get("quietHoursEnd") or "08:00"), (8, 0))
+    if start_min == end_min:
+        return False
+    if start_min < end_min:
+        return start_min <= cur_min < end_min
+    return cur_min >= start_min or cur_min < end_min
+
+
+def load_notification_state(settings_path: Path | None = None) -> dict[str, Any]:
+    path = get_notification_state_path(settings_path)
+    default_state: dict[str, Any] = {
+        "dismissed": [],
+        "read": [],
+        "custom": [],
+    }
+    if not path.exists():
+        return default_state
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return default_state
+        return {
+            "dismissed": [str(x) for x in raw.get("dismissed", []) if x][-200:],
+            "read": [str(x) for x in raw.get("read", []) if x][-200:],
+            "custom": [x for x in raw.get("custom", []) if isinstance(x, dict)][-20:],
+        }
+    except (OSError, json.JSONDecodeError):
+        return default_state
+
+
+def save_notification_state(
+    state: dict[str, Any],
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    path = get_notification_state_path(settings_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "dismissed": [str(x) for x in state.get("dismissed", []) if x][-200:],
+        "read": [str(x) for x in state.get("read", []) if x][-200:],
+        "custom": [x for x in state.get("custom", []) if isinstance(x, dict)][-20:],
+        "updatedAt": _now_utc_iso(),
+    }
+    fd, tmp_name = tempfile.mkstemp(prefix=".notif-", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return payload
+
+
+def _extract_notif_config(settings: dict[str, Any]) -> dict[str, Any]:
+    raw = settings.get("notifications")
+    base = json.loads(json.dumps(DEFAULT_NOTIFICATION_SETTINGS))
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(v, dict) and isinstance(base.get(k), dict):
+                base[k].update(v)
+            else:
+                base[k] = v
+    return base
+
+
+def build_notifications(
+    global_state: dict[str, Any],
+    settings: dict[str, Any] | None = None,
+    settings_path: Path | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Generate structured app-grade notification cards from current telemetry state."""
+    cfg_all = settings if settings is not None else load_settings(settings_path)
+    notif_cfg = _extract_notif_config(cfg_all)
+    enabled = bool(notif_cfg.get("enabled", True))
+    cats = notif_cfg.get("categories") or {}
+    thr = notif_cfg.get("thresholds") or {}
+    quiet_active = is_quiet_hours_active(notif_cfg, now=now)
+
+    persisted = load_notification_state(settings_path)
+    dismissed = set(persisted.get("dismissed", []))
+    read_ids = set(persisted.get("read", []))
+
+    now_dt = now or datetime.now(timezone.utc)
+    now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    items: list[dict[str, Any]] = []
+
+    if enabled:
+        # 1. Custom / test notifications
+        for custom in persisted.get("custom", []):
+            cid = str(custom.get("id") or "")
+            if not cid or cid in dismissed:
+                continue
+            items.append(
+                {
+                    "id": cid,
+                    "category": str(custom.get("category") or "info"),
+                    "severity": str(custom.get("severity") or "info"),
+                    "title": str(custom.get("title") or "Notificação Agy Pulse"),
+                    "body": str(custom.get("body") or ""),
+                    "timestamp": str(custom.get("timestamp") or now_iso),
+                    "read": cid in read_ids,
+                    "action": custom.get("action"),
+                }
+            )
+
+        # 2. Quota post-exhaustion anomaly
+        anomaly = global_state.get("pending_quota_anomaly") or global_state.get("quota_anomaly")
+        if cats.get("quotaAnomaly", True) and isinstance(anomaly, dict):
+            acc_id = str(anomaly.get("account_id") or global_state.get("active_account_id") or "acc-1")
+            pool = str(anomaly.get("pool") or "gemini")
+            win = str(anomaly.get("window_type") or "5h")
+            aid = f"anomaly:{acc_id}:{pool}:{win}"
+            if aid not in dismissed:
+                items.append(
+                    {
+                        "id": aid,
+                        "category": "quotaAnomaly",
+                        "severity": "critical",
+                        "title": f"Anomalia pós-esgotamento ({pool.upper()} {win})",
+                        "body": str(anomaly.get("message") or "Nova tarefa executada após cota zerada. Confirme se houve troca de conta ou reset antecipado."),
+                        "timestamp": str(anomaly.get("detected_at") or now_iso),
+                        "read": aid in read_ids,
+                        "action": {
+                            "type": "resolve_anomaly",
+                            "label": "Resolver Anomalia",
+                            "payload": {"account_id": acc_id, "pool": pool, "window_type": win},
+                        },
+                    }
+                )
+
+        # 3. Quota low / critical (5h & weekly) + stale calibration
+        quota_5h_warn = float(thr.get("quota5hWarnPct", 25))
+        quota_5h_crit = float(thr.get("quota5hCriticalPct", 10))
+        quota_wk_warn = float(thr.get("quotaWeeklyWarnPct", 20))
+        stale_hours = float(thr.get("calibrationStaleHours", 12))
+
+        active_acc = str(global_state.get("active_account_id") or "acc-1")
+        live_quota = global_state.get("live_quota")
+        if isinstance(live_quota, dict):
+            for pool_key, q in live_quota.items():
+                if not isinstance(q, dict):
+                    continue
+                pool_label = "Gemini" if pool_key == "gemini" else "Claude/GPT"
+                rem_5h = q.get("estimated_remaining_5h_pct")
+                rem_wk = q.get("estimated_remaining_weekly_pct")
+                if cats.get("quotaLow", True) and rem_5h is not None:
+                    rem_val = float(rem_5h)
+                    if rem_val <= quota_5h_crit:
+                        nid = f"quota-5h-crit:{active_acc}:{pool_key}:{int(rem_val // 2)}"
+                        if nid not in dismissed:
+                            items.append(
+                                {
+                                    "id": nid,
+                                    "category": "quotaLow",
+                                    "severity": "critical",
+                                    "title": f"Cota 5h crítica: {pool_label} em {rem_val:.0f}%",
+                                    "body": f"Pool {pool_label} atingiu nível crítico (≤ {quota_5h_crit:.0f}%). Considere reduzir para T2/T3 ou trocar de conta.",
+                                    "timestamp": str(q.get("last_calibrated_at") or now_iso),
+                                    "read": nid in read_ids,
+                                    "action": {
+                                        "type": "calibrate",
+                                        "label": "Calibrar Cota",
+                                        "payload": {"pool": pool_key, "window_type": "5h"},
+                                    },
+                                }
+                            )
+                    elif rem_val <= quota_5h_warn:
+                        nid = f"quota-5h-warn:{active_acc}:{pool_key}:{int(rem_val // 5)}"
+                        if nid not in dismissed:
+                            items.append(
+                                {
+                                    "id": nid,
+                                    "category": "quotaLow",
+                                    "severity": "warning",
+                                    "title": f"Cota 5h baixa: {pool_label} em {rem_val:.0f}%",
+                                    "body": f"Pool {pool_label} está abaixo de {quota_5h_warn:.0f}%. O Bandit/BwK já aumenta automaticamente a proteção de cota.",
+                                    "timestamp": str(q.get("last_calibrated_at") or now_iso),
+                                    "read": nid in read_ids,
+                                    "action": {
+                                        "type": "switch_tab",
+                                        "label": "Ver Recomendações",
+                                        "payload": {"tab": "rec"},
+                                    },
+                                }
+                            )
+                if cats.get("quotaLow", True) and rem_wk is not None:
+                    wk_val = float(rem_wk)
+                    if wk_val <= quota_wk_warn:
+                        nid = f"quota-wk-warn:{active_acc}:{pool_key}:{int(wk_val // 5)}"
+                        if nid not in dismissed:
+                            items.append(
+                                {
+                                    "id": nid,
+                                    "category": "quotaLow",
+                                    "severity": "warning",
+                                    "title": f"Cota semanal baixa: {pool_label} em {wk_val:.0f}%",
+                                    "body": f"Restante semanal estimado do pool {pool_label} abaixo de {quota_wk_warn:.0f}%.",
+                                    "timestamp": str(q.get("last_calibrated_at") or now_iso),
+                                    "read": nid in read_ids,
+                                    "action": {
+                                        "type": "calibrate",
+                                        "label": "Calibrar Semanal",
+                                        "payload": {"pool": pool_key, "window_type": "weekly"},
+                                    },
+                                }
+                            )
+
+                # Calibration staleness check
+                if cats.get("calibrationStale", True) and stale_hours > 0:
+                    last_cal = q.get("last_calibrated_at")
+                    if last_cal:
+                        try:
+                            cal_dt = datetime.fromisoformat(str(last_cal).replace("Z", "+00:00"))
+                            age_h = (now_dt - cal_dt).total_seconds() / 3600.0
+                            if age_h >= stale_hours:
+                                nid = f"cal-stale:{active_acc}:{pool_key}:{str(last_cal)[:10]}"
+                                if nid not in dismissed:
+                                    items.append(
+                                        {
+                                            "id": nid,
+                                            "category": "calibrationStale",
+                                            "severity": "info",
+                                            "title": f"Calibração de {pool_label} há {age_h:.0f}h",
+                                            "body": f"Registre a % restante atual de {pool_label} para manter o modelo de queima Ridge preciso.",
+                                            "timestamp": str(last_cal),
+                                            "read": nid in read_ids,
+                                            "action": {
+                                                "type": "calibrate",
+                                                "label": "Calibrar Agora",
+                                                "payload": {"pool": pool_key, "window_type": "5h"},
+                                            },
+                                        }
+                                    )
+                        except ValueError:
+                            pass
+
+        # 4. Live advisory (model mismatch / overkill / underpowered)
+        advisory = global_state.get("live_advisory")
+        if cats.get("modelMismatch", True) and isinstance(advisory, dict) and advisory.get("should_notify"):
+            sev_raw = str(advisory.get("severity") or "info")
+            sev = "warning" if sev_raw in ("overkill", "underpowered", "warning") else "info"
+            conv = str(advisory.get("conversation_id") or "live")[:12]
+            rec_m = str(advisory.get("recommended_model_id") or "")
+            nid = f"advisory:{conv}:{sev_raw}:{rec_m}"
+            if nid not in dismissed:
+                title = (
+                    f"Sugestão de modelo: {rec_m}"
+                    if rec_m
+                    else "Alerta de alinhamento de modelo"
+                )
+                items.append(
+                    {
+                        "id": nid,
+                        "category": "modelMismatch",
+                        "severity": sev,
+                        "title": title,
+                        "body": str(advisory.get("message") or ""),
+                        "timestamp": str(advisory.get("updated_at") or now_iso),
+                        "read": nid in read_ids,
+                        "action": {
+                            "type": "switch_tab",
+                            "label": "Abrir Recomendações",
+                            "payload": {"tab": "rec"},
+                        },
+                    }
+                )
+
+        # 5. Context window /compact threshold
+        latest_chat = global_state.get("latest_chat")
+        if cats.get("contextCompact", True) and isinstance(latest_chat, dict):
+            last_task = latest_chat.get("last_task")
+            ctx_tokens = int((last_task or {}).get("context_after_tokens") or 0) if isinstance(last_task, dict) else 0
+            budget = max(1, int(cfg_all.get("contextBudgetTokens") or 256_000))
+            ctx_pct = (ctx_tokens / budget) * 100.0
+            warn_pct = float(thr.get("contextWarnPct", 75))
+            if ctx_pct >= warn_pct:
+                conv_id = str(latest_chat.get("conversation_id") or "chat")[:12]
+                bucket = int(ctx_pct // 10) * 10
+                nid = f"context-compact:{conv_id}:{bucket}"
+                if nid not in dismissed:
+                    items.append(
+                        {
+                            "id": nid,
+                            "category": "contextCompact",
+                            "severity": "warning" if ctx_pct < 95 else "critical",
+                            "title": f"Contexto em {round(ctx_tokens / 1000)}k ({ctx_pct:.0f}% do teto)",
+                            "body": "Janela próxima do teto operacional. Use /compact ou abra um Novo Chat para evitar queima extra de cota.",
+                            "timestamp": str((last_task or {}).get("ended_at") or now_iso),
+                            "read": nid in read_ids,
+                            "action": {
+                                "type": "switch_tab",
+                                "label": "Ver Janela",
+                                "payload": {"tab": "now"},
+                            },
+                        }
+                    )
+
+        # 6. Model matrix TTL expired
+        mmh = global_state.get("model_matrix_health")
+        if cats.get("matrixExpired", False) and isinstance(mmh, dict) and mmh.get("ttl_expired"):
+            nid = f"matrix-ttl:{mmh.get('days_old', 0)}"
+            if nid not in dismissed:
+                items.append(
+                    {
+                        "id": nid,
+                        "category": "matrixExpired",
+                        "severity": "info",
+                        "title": f"Matriz de modelos com {mmh.get('days_old', '?')} dias",
+                        "body": "A matriz local de preços/tiers passou do TTL. Você pode atualizar manualmente quando desejar.",
+                        "timestamp": now_iso,
+                        "read": nid in read_ids,
+                        "action": {
+                            "type": "switch_tab",
+                            "label": "Configurações",
+                            "payload": {"tab": "config"},
+                        },
+                    }
+                )
+
+    items.sort(key=lambda x: (_SEVERITY_ORDER.get(str(x.get("severity")), 9), str(x.get("timestamp") or "")))
+    unread_count = sum(1 for x in items if not x.get("read"))
+
+    return {
+        "enabled": enabled,
+        "quiet_active": quiet_active,
+        "unread_count": unread_count,
+        "total_count": len(items),
+        "dismissed_count": len(dismissed),
+        "items": items,
+        "config": notif_cfg,
+    }
+
+
+def handle_notification_action(
+    payload: dict[str, Any],
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    action = str(payload.get("action") or "").strip().lower()
+    notif_id = str(payload.get("id") or "").strip()
+    state = load_notification_state(settings_path)
+
+    if action == "dismiss" and notif_id:
+        if notif_id not in state["dismissed"]:
+            state["dismissed"].append(notif_id)
+        if notif_id not in state["read"]:
+            state["read"].append(notif_id)
+        state["custom"] = [c for c in state["custom"] if str(c.get("id")) != notif_id]
+    elif action == "mark_read" and notif_id:
+        if notif_id not in state["read"]:
+            state["read"].append(notif_id)
+    elif action == "mark_all_read":
+        ids = payload.get("ids") or []
+        for i in ids:
+            sid = str(i).strip()
+            if sid and sid not in state["read"]:
+                state["read"].append(sid)
+    elif action == "clear_dismissed":
+        state["dismissed"] = []
+    elif action == "test":
+        ts = _now_utc_iso()
+        tid = f"test:{int(datetime.now(timezone.utc).timestamp() * 1000)}"
+        state["custom"].append(
+            {
+                "id": tid,
+                "category": "info",
+                "severity": "success",
+                "title": "Notificação de Teste — Agy Pulse",
+                "body": "Os cards de notificação estão ativos e sincronizados entre Dashboard, Side Panel e Popup.",
+                "timestamp": ts,
+                "action": {
+                    "type": "switch_tab",
+                    "label": "Abrir Config",
+                    "payload": {"tab": "config"},
+                },
+            }
+        )
+    else:
+        return {"ok": False, "error": f"unknown_action:{action}"}
+
+    saved = save_notification_state(state, settings_path=settings_path)
+    return {"ok": True, "action": action, "state": saved}

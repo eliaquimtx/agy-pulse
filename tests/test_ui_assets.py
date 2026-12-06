@@ -48,6 +48,8 @@ class TestUiAssets(unittest.TestCase):
 
     def test_hud_html_contains_all_required_controls(self) -> None:
         html = (UI_DIR / "hud.html").read_text(encoding="utf-8")
+        shared_js = (UI_DIR / "pulse_app.js").read_text(encoding="utf-8")
+        bundle = html + "\n" + shared_js
         for control in (
             "inlineFooterMode",
             "autoLaunchPopup",
@@ -59,13 +61,19 @@ class TestUiAssets(unittest.TestCase):
             "/api/accounts/switch",
             "/api/quota/calibrate",
             "/api/settings",
+            "/api/notifications/action",
             "exhausted_window",
             "set_mode",
+            "Compacto",
+            "Essencial",
+            "Completo",
         ):
-            self.assertIn(control, html, f"ui/hud.html missing control/wiring: {control}")
+            self.assertIn(control, bundle, f"ui/hud.html+pulse_app.js missing control/wiring: {control}")
 
     def test_aux_html_contains_context_and_popup_cta(self) -> None:
         html = (UI_DIR / "aux_pane.html").read_text(encoding="utf-8")
+        shared_js = (UI_DIR / "pulse_app.js").read_text(encoding="utf-8")
+        bundle = html + "\n" + shared_js
         for marker in (
             "/api/chat",
             "/api/global",
@@ -74,6 +82,7 @@ class TestUiAssets(unittest.TestCase):
             "/api/quota/calibrate",
             "/api/settings",
             "/api/models/refresh",
+            "/api/notifications/action",
             "dot-grid",
             "contextReport",
             "Abrir/Fixar Popup",
@@ -83,7 +92,7 @@ class TestUiAssets(unittest.TestCase):
             "bandit-progress-badge",
             "set-inlineFooterMode",
         ):
-            self.assertIn(marker, html, f"ui/aux_pane.html missing marker: {marker}")
+            self.assertIn(marker, bundle, f"ui/aux_pane.html+pulse_app.js missing marker: {marker}")
 
 
 if __name__ == "__main__":

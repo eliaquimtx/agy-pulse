@@ -33,6 +33,12 @@ def get_runtime_state_path() -> Path:
     return get_data_dir() / "runtime_state.json"
 
 
+def get_notification_state_path(settings_path: Path | None = None) -> Path:
+    if settings_path is not None:
+        return settings_path.parent / "notification_state.json"
+    return get_data_dir() / "notification_state.json"
+
+
 def get_sync_stamp(
     db_path: Path | None = None,
     settings_path: Path | None = None,
@@ -41,11 +47,13 @@ def get_sync_stamp(
     resolved_db = db_path or get_db_path()
     resolved_settings = settings_path or get_settings_path()
     advisory_path = resolved_db.parent / "live_advisory.json"
+    notif_path = get_notification_state_path(resolved_settings)
     watched = [
         resolved_db,
         Path(f"{resolved_db}-wal"),
         resolved_settings,
         advisory_path,
+        notif_path,
     ]
     parts: list[str] = []
     for p in watched:

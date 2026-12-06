@@ -475,6 +475,14 @@ def app_toggle_popup(runtime_state_path: Path | None = None) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
+def app_get_sync_version(
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    """Return lightweight (<1ms) cross-process sync fingerprint for live Dashboard refresh."""
+    return paths.get_sync_stamp(db_path=db_path, settings_path=settings_path)
+
+
 def app_start_model_refresh(project_id: str = "") -> dict[str, Any]:
     """Return the copyable --refresh-models prompt without auto-spawning background chats."""
     _ = project_id
@@ -591,6 +599,11 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "title": "App Record Task Feedback",
         "meta": APP_ONLY_META,
         "handler": app_task_feedback,
+    },
+    "app_get_sync_version": {
+        "title": "App Get Sync Version",
+        "meta": APP_ONLY_META,
+        "handler": app_get_sync_version,
     },
 }
 
@@ -772,6 +785,10 @@ def build_fastmcp_server() -> Any:
     @server.tool(name="app_long_term_analytics", meta=APP_ONLY_META)
     def _tool_app_long_term_analytics(horizon: str = "12m") -> dict[str, Any]:
         return app_long_term_analytics(horizon=horizon)
+
+    @server.tool(name="app_get_sync_version", meta=APP_ONLY_META)
+    def _tool_app_get_sync_version() -> dict[str, Any]:
+        return app_get_sync_version()
 
     @server.tool(name="app_resolve_quota_anomaly", meta=APP_ONLY_META)
     def _tool_app_resolve_quota_anomaly(

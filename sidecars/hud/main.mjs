@@ -443,24 +443,44 @@ export async function startLoopbackServer(options = {}) {
         sendJson(res, 200, await handlers.global());
         return;
       }
+      if (method === 'GET' && pathname === '/api/events') {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.write(`event: sync\ndata: ${JSON.stringify({ reason: 'connected', version: currentSyncStamp() })}\n\n`);
+        sseClients.add(res);
+        req.on('close', () => { sseClients.delete(res); });
+        return;
+      }
       if (method === 'GET' && pathname === '/api/accounts') {
         sendJson(res, 200, await handlers.accountsList());
         return;
       }
       if (method === 'POST' && pathname === '/api/accounts/switch') {
-        sendJson(res, 200, await handlers.switchAccount(await readJsonBody(req)));
+        const out = await handlers.switchAccount(await readJsonBody(req));
+        sendJson(res, 200, out);
+        broadcastSync('accounts_switch');
         return;
       }
       if (method === 'POST' && pathname === '/api/accounts/upsert') {
-        sendJson(res, 200, await handlers.upsertAccount(await readJsonBody(req)));
+        const out = await handlers.upsertAccount(await readJsonBody(req));
+        sendJson(res, 200, out);
+        broadcastSync('accounts_upsert');
         return;
       }
       if (method === 'POST' && pathname === '/api/quota/calibrate') {
-        sendJson(res, 200, await handlers.calibrateQuota(await readJsonBody(req)));
+        const out = await handlers.calibrateQuota(await readJsonBody(req));
+        sendJson(res, 200, out);
+        broadcastSync('quota_calibrate');
         return;
       }
       if (method === 'POST' && pathname === '/api/settings') {
-        sendJson(res, 200, await handlers.updateSettings(await readJsonBody(req)));
+        const out = await handlers.updateSettings(await readJsonBody(req));
+        sendJson(res, 200, out);
+        broadcastSync('settings_update');
         return;
       }
       if (method === 'POST' && pathname === '/api/popup/toggle') {
@@ -515,11 +535,15 @@ export async function startLoopbackServer(options = {}) {
         return;
       }
       if (method === 'POST' && pathname === '/api/quota/resolve-anomaly') {
-        sendJson(res, 200, await handlers.resolveQuotaAnomaly(await readJsonBody(req)));
+        const out = await handlers.resolveQuotaAnomaly(await readJsonBody(req));
+        sendJson(res, 200, out);
+        broadcastSync('quota_anomaly');
         return;
       }
       if (method === 'POST' && pathname === '/api/tasks/feedback') {
-        sendJson(res, 200, await handlers.taskFeedback(await readJsonBody(req)));
+        const out = await handlers.taskFeedback(await readJsonBody(req));
+        sendJson(res, 200, out);
+        broadcastSync('task_feedback');
         return;
       }
       if (method === 'POST' && pathname === '/api/pricing/sync-preview') {
@@ -527,11 +551,15 @@ export async function startLoopbackServer(options = {}) {
         return;
       }
       if (method === 'POST' && pathname === '/api/pricing/sync-apply') {
-        sendJson(res, 200, await handlers.applyPriceSync(await readJsonBody(req)));
+        const out = await handlers.applyPriceSync(await readJsonBody(req));
+        sendJson(res, 200, out);
+        broadcastSync('pricing_sync');
         return;
       }
       if (method === 'POST' && pathname === '/api/maintenance/rollup') {
-        sendJson(res, 200, await handlers.runRollup(await readJsonBody(req)));
+        const out = await handlers.runRollup(await readJsonBody(req));
+        sendJson(res, 200, out);
+        broadcastSync('rollup');
         return;
       }
 
@@ -540,6 +568,38 @@ export async function startLoopbackServer(options = {}) {
       sendJson(res, 500, { error: 'internal_error', message: err.message });
     }
   });
+
+  const sseClients = new Set();
+  const effectiveDbPath = dbPath || join(GEMINI_DIR, 'antigravity', 'plugin_data', 'agy-pulse', 'telemetry.db');
+  const effectiveSettingsPath = settingsPath || join(GEMINI_DIR, 'antigravity', 'plugin_data', 'agy-pulse', 'settings.json');
+  const effectiveAdvisoryPath = join(dirname(effectiveDbPath), 'live_advisory.json');
+  const currentSyncStamp = () => [
+    fileStamp(effectiveDbPath),
+    fileStamp(`${effectiveDbPath}-wal`),
+    fileStamp(effectiveSettingsPath),
+    fileStamp(effectiveAdvisoryPath),
+  ].join('|');
+  let lastWatchedStamp = currentSyncStamp();
+  const broadcastSync = (reason) => {
+    lastWatchedStamp = currentSyncStamp();
+    if (!sseClients.size) return;
+    const msg = `event: sync\ndata: ${JSON.stringify({ reason, version: lastWatchedStamp })}\n\n`;
+    for (const client of sseClients) {
+      try {
+        client.write(msg);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  };
+  const syncWatchTimer = setInterval(() => {
+    const nextStamp = currentSyncStamp();
+    if (nextStamp !== lastWatchedStamp) {
+      lastWatchedStamp = nextStamp;
+      broadcastSync('fs_change');
+    }
+  }, 350);
+  if (typeof syncWatchTimer.unref === 'function') syncWatchTimer.unref();
 
   await new Promise((resolvePromise, reject) => {
     server.once('error', reject);
@@ -587,6 +647,15 @@ export async function startLoopbackServer(options = {}) {
     url: boundUrl,
     handlers,
     async close() {
+      clearInterval(syncWatchTimer);
+      for (const client of sseClients) {
+        try {
+          client.end();
+        } catch {
+          // ignore
+        }
+      }
+      sseClients.clear();
       if (popupChild && popupChild.exitCode === null) {
         try {
           popupChild.kill();

@@ -98,6 +98,15 @@ class TestMcpServer(unittest.TestCase):
         self.assertEqual(rec["tier"], "T1")
         self.assertTrue(rec["recommended_model"])
 
+    def test_app_get_sync_version_changes_after_settings_mutation(self) -> None:
+        v1 = self.srv.app_get_sync_version(db_path=self.db_path, settings_path=self.settings_path)["version"]
+        self.srv.app_update_settings(
+            patch={"inlineFooterMode": "always"},
+            settings_path=self.settings_path,
+        )
+        v2 = self.srv.app_get_sync_version(db_path=self.db_path, settings_path=self.settings_path)["version"]
+        self.assertNotEqual(v1, v2)
+
 
 if __name__ == "__main__":
     unittest.main()

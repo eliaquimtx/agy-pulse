@@ -459,8 +459,24 @@
         setTimeout(() => { document.getElementById('cfg-status').textContent = ''; }, 2200);
       });
 
+      let syncTimer = null;
+      const scheduleRefresh = () => {
+        if (syncTimer) clearTimeout(syncTimer);
+        syncTimer = setTimeout(() => { syncTimer = null; refresh(); }, 80);
+      };
+      try {
+        const es = new EventSource('/api/events');
+        es.addEventListener('sync', scheduleRefresh);
+      } catch {
+        // Fallback to interval only
+      }
+      window.addEventListener('focus', scheduleRefresh);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') scheduleRefresh();
+      });
+
       refresh();
-      setInterval(refresh, 5000);
+      setInterval(refresh, 15000);
     })();
   </script>
 </body>

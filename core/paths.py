@@ -31,3 +31,27 @@ def get_runtime_state_path() -> Path:
     if override:
         return Path(override).expanduser()
     return get_data_dir() / "runtime_state.json"
+
+
+def get_sync_stamp(
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, str]:
+    """Compute a fast (<1ms) filesystem fingerprint across shared runtime files."""
+    resolved_db = db_path or get_db_path()
+    resolved_settings = settings_path or get_settings_path()
+    advisory_path = resolved_db.parent / "live_advisory.json"
+    watched = [
+        resolved_db,
+        Path(f"{resolved_db}-wal"),
+        resolved_settings,
+        advisory_path,
+    ]
+    parts: list[str] = []
+    for p in watched:
+        try:
+            st = p.stat()
+            parts.append(f"{st.st_mtime_ns}:{st.st_size}")
+        except OSError:
+            parts.append("-")
+    return {"version": "|".join(parts)}

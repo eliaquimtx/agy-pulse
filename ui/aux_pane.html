@@ -688,8 +688,23 @@
             // ignore
           }
         }
+        let syncTimer = null;
+        const scheduleLoad = () => {
+          if (syncTimer) clearTimeout(syncTimer);
+          syncTimer = setTimeout(() => { syncTimer = null; load().catch(() => {}); }, 80);
+        };
+        try {
+          const es = new EventSource('/api/events');
+          es.addEventListener('sync', scheduleLoad);
+        } catch {
+          // Fallback to interval only
+        }
+        window.addEventListener('focus', scheduleLoad);
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') scheduleLoad();
+        });
         load().catch(() => {});
-        setInterval(() => load().catch(() => {}), 5000);
+        setInterval(() => load().catch(() => {}), 15000);
       })();
     })();
   </script>

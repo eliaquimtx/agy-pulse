@@ -1257,6 +1257,27 @@
         setTimeout(() => { document.getElementById('settings-status').textContent = ''; }, 2000);
       });
 
+      let lastSyncVersion = '';
+      let syncBusy = false;
+      async function checkSync() {
+        if (syncBusy || document.visibilityState === 'hidden') return;
+        syncBusy = true;
+        try {
+          const v = await callTool('app_get_sync_version', {});
+          const next = v && v.version ? String(v.version) : '';
+          if (next && lastSyncVersion && next !== lastSyncVersion) {
+            lastSyncVersion = next;
+            await loadDashboard();
+          } else if (next && !lastSyncVersion) {
+            lastSyncVersion = next;
+          }
+        } catch {
+          // ignore transient RPC errors
+        } finally {
+          syncBusy = false;
+        }
+      }
+
       (async function init() {
         try {
           const initRes = await callRpc('ui/initialize', {
@@ -1267,6 +1288,12 @@
           if (initRes && initRes.hostContext && initRes.hostContext.theme) applyTheme(initRes.hostContext.theme);
           sendNotification('ui/notifications/initialized', {});
           await loadDashboard();
+          await checkSync();
+          window.addEventListener('focus', () => { checkSync(); });
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') checkSync();
+          });
+          setInterval(() => { checkSync(); }, 1500);
         } catch {
           // Running outside MCP App host
         }

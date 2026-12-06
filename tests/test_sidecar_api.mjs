@@ -116,4 +116,21 @@ test('sidecar loopback API serves global state and persists mutations', async (t
   const refreshData = await refreshRes.json();
   assert.equal(refreshData.started, false, 'must never auto-spawn a background conversation');
   assert.ok(typeof refreshData.fallbackPrompt === 'string' && refreshData.fallbackPrompt.includes('refresh-models'));
+
+  // 7. Verify SSE /api/events broadcasts sync immediately on mutation
+  const sseAc = new AbortController();
+  const sseRes = await fetch(`${srv.url}/api/events`, { signal: sseAc.signal });
+  assert.equal(sseRes.status, 200);
+  const reader = sseRes.body.getReader();
+  const dec = new TextDecoder();
+  const first = await reader.read();
+  assert.ok(dec.decode(first.value).includes('event: sync'));
+  await fetch(`${srv.url}/api/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ inlineFooterMode: 'alerts_only' }),
+  });
+  const second = await reader.read();
+  assert.ok(dec.decode(second.value).includes('settings_update'));
+  sseAc.abort();
 });

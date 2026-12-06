@@ -78,6 +78,18 @@ class TestDbAndSettings(unittest.TestCase):
             self.assertEqual(count, 50)
             conn.close()
 
+    def test_fresh_schema_includes_task_category_and_no_idle_sessionstart_hook(self) -> None:
+        import json
+
+        self.assertIn("task_category", db._MIGRATION_V1_SQL)
+        hooks_path = Path(__file__).resolve().parents[1] / "hooks.json"
+        hooks_cfg = json.loads(hooks_path.read_text(encoding="utf-8"))
+        telemetry_hooks = hooks_cfg.get("agy-pulse-telemetry", {})
+        self.assertNotIn("SessionStart", telemetry_hooks)
+        self.assertIn("PreInvocation", telemetry_hooks)
+        self.assertIn("PostInvocation", telemetry_hooks)
+        self.assertIn("Stop", telemetry_hooks)
+
 
 if __name__ == "__main__":
     unittest.main()

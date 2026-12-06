@@ -46,8 +46,7 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
         return {}
 
     db_path = paths.get_db_path()
-    if not db_path.exists():
-        db.init_db(db_path)
+    db.init_db(db_path)
 
     cfg = settings.load_settings()
     conn = db.connect(db_path)

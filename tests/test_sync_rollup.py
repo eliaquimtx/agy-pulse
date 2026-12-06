@@ -188,6 +188,73 @@ class TestSyncAndRollup(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_run_90d_rollup_prunes_auxiliary_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "telemetry.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                old_ts = "2026-07-01T10:00:00Z"
+                new_ts = "2026-12-01T10:00:00Z"
+                cutoff = "2026-09-05T00:00:00Z"
+
+                conn.execute(
+                    "INSERT INTO prediction_runs(created_at, conversation_id, task_seq) VALUES (?, 'c-old', 1)",
+                    (old_ts,),
+                )
+                conn.execute(
+                    "INSERT INTO prediction_runs(created_at, conversation_id, task_seq) VALUES (?, 'c-new', 1)",
+                    (new_ts,),
+                )
+                conn.execute(
+                    "INSERT INTO task_refined_labels(conversation_id, task_seq, refined_category, refined_archetype, updated_at) "
+                    "VALUES ('c-old', 1, 'debug', 'debug', ?)",
+                    (old_ts,),
+                )
+                conn.execute(
+                    "INSERT INTO task_refined_labels(conversation_id, task_seq, refined_category, refined_archetype, updated_at) "
+                    "VALUES ('c-new', 1, 'debug', 'debug', ?)",
+                    (new_ts,),
+                )
+                conn.execute(
+                    "INSERT INTO checklist_steps(conversation_id, root_task_seq, title, normalized_title, first_seen_at, last_updated_at) "
+                    "VALUES ('c-old', 1, 'Old', 'old', ?, ?)",
+                    (old_ts, old_ts),
+                )
+                conn.execute(
+                    "INSERT INTO checklist_steps(conversation_id, root_task_seq, title, normalized_title, first_seen_at, last_updated_at) "
+                    "VALUES ('c-new', 1, 'New', 'new', ?, ?)",
+                    (new_ts, new_ts),
+                )
+                conn.execute(
+                    "INSERT INTO hierarchical_feedback(scope_level, conversation_id, root_task_seq, checklist_step_id, rating, updated_at) "
+                    "VALUES ('task', 'c-old', 1, 0, 1, ?)",
+                    (old_ts,),
+                )
+                conn.execute(
+                    "INSERT INTO hierarchical_feedback(scope_level, conversation_id, root_task_seq, checklist_step_id, rating, updated_at) "
+                    "VALUES ('task', 'c-new', 1, 0, 1, ?)",
+                    (new_ts,),
+                )
+                conn.commit()
+
+                res = db.run_90d_rollup(conn, cutoff)
+                self.assertEqual(res.get("pruned_prediction_runs"), 1)
+                self.assertEqual(res.get("pruned_refined_labels"), 1)
+                self.assertEqual(res.get("pruned_checklist_steps"), 1)
+                self.assertEqual(res.get("pruned_hierarchical_feedback"), 1)
+
+                for tbl in (
+                    "prediction_runs",
+                    "task_refined_labels",
+                    "checklist_steps",
+                    "hierarchical_feedback",
+                ):
+                    rows = conn.execute(f"SELECT conversation_id FROM {tbl}").fetchall()
+                    self.assertEqual([r["conversation_id"] for r in rows], ["c-new"], f"table={tbl}")
+            finally:
+                conn.close()
+
     def test_handle_apply_price_sync_ignores_untrusted_payload_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             src_matrix = (

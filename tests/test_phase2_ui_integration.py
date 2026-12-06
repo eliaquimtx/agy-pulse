@@ -71,37 +71,33 @@ class TestPhase2UiIntegration(unittest.TestCase):
         self,
     ) -> None:
         dash_html = (_UI_DIR / "dashboard.html").read_text(encoding="utf-8")
+        pulse_js = (_UI_DIR / "pulse_app.js").read_text(encoding="utf-8")
         hud_html = (_UI_DIR / "hud.html").read_text(encoding="utf-8")
         aux_html = (_UI_DIR / "aux_pane.html").read_text(encoding="utf-8")
 
-        for name, html in (
+        for name, content in (
             ("dashboard.html", dash_html),
+            ("pulse_app.js", pulse_js),
             ("hud.html", hud_html),
             ("aux_pane.html", aux_html),
         ):
             self.assertIsNone(
-                _EXTERNAL_URL_RE.search(html),
+                _EXTERNAL_URL_RE.search(content),
                 f"{name} must not load external scripts or stylesheets",
             )
-            self.assertIn(
-                "bandit-evidence",
-                html,
-                f"{name} must include a Bandit evidence container",
-            )
 
-        # Dedicated recommendations hub, live quota, and genai-prices modal
-        self.assertIn("recommendations-hub", dash_html)
-        self.assertIn("live-quota-grid", dash_html)
-        self.assertIn("bandit-ranking-body", dash_html)
-        self.assertIn("Sincronizar Preços", dash_html)
-        self.assertIn("price-sync-modal", dash_html)
-        self.assertIn("app_preview_price_sync", dash_html)
-        self.assertIn("app_apply_price_sync", dash_html)
+        # Unified containers rendered by pulse_app.js (inlined in dashboard.html, loaded by aux_pane.html)
+        for name, content in (("dashboard.html", dash_html), ("pulse_app.js", pulse_js)):
+            self.assertIn("bandit-evidence", content, f"{name} missing bandit-evidence")
+            self.assertIn("recommendations-hub", content, f"{name} missing recommendations-hub")
+            self.assertIn("live-quota-grid", content, f"{name} missing live-quota-grid")
+            self.assertIn("price-sync-modal", content, f"{name} missing price-sync-modal")
+            self.assertIn("app_preview_price_sync", content, f"{name} missing app_preview_price_sync")
+            self.assertIn("app_apply_price_sync", content, f"{name} missing app_apply_price_sync")
 
-        self.assertIn("recommendations-hub", aux_html)
-        self.assertIn("live-quota-grid", aux_html)
-        self.assertIn("panel-rec", hud_html)
-        self.assertIn("hud-live-quota", hud_html)
+        self.assertIn("pulse_app.js", aux_html)
+        self.assertIn("bandit-evidence", hud_html)
+        self.assertIn("ess-quotas", hud_html)
 
 
 if __name__ == "__main__":

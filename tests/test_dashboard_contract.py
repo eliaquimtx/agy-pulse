@@ -27,28 +27,29 @@ class TestDashboardContract(unittest.TestCase):
             "ui/dashboard.html must not reference external http(s) scripts or stylesheets",
         )
 
-        # Laudei tokens inline (single-file CSP default-src 'none')
+        # Pulse UI System tokens inline (single-file CSP default-src 'none')
         for token in (
-            "#fcfcfc",
-            "#0f1419",
-            "#2A9D8F",
-            "#34d1bf",
-            "#C59D5F",
-            "#d4ad6f",
-            "#1a2332",
-            ".glass-card",
-            ".hover-glow",
+            "#F3F5F8",
+            "#111318",
+            "#1D5BD6",
+            "#6FA0FF",
+            ".p-panel",
+            ".p-nav-indicator",
+            "prefers-reduced-motion",
             "tabular-nums",
-            "gradient-text",
         ):
-            self.assertIn(token, html, f"ui/dashboard.html missing Laudei token: {token}")
+            self.assertIn(token, html, f"ui/dashboard.html missing Pulse UI token: {token}")
 
-        # MCP App JSON-RPC handshake + hostContext.theme + app_* tools
+        # Zero legacy Laudei clutter classes
+        for legacy in (".glass-card", ".hover-glow", "gradient-text", "#2A9D8F"):
+            self.assertNotIn(legacy, html, f"ui/dashboard.html still contains legacy token: {legacy}")
+
+        # MCP App JSON-RPC handshake + hostContext.theme + app_* tools + legacy tab migration + Modo Avancado
         for marker in (
             "ui/initialize",
             "ui/notifications/initialized",
             "hostContext",
-            'data-theme',
+            "data-theme",
             "tools/call",
             "app_get_dashboard",
             "app_switch_account",
@@ -56,14 +57,13 @@ class TestDashboardContract(unittest.TestCase):
             "app_update_settings",
             "app_toggle_popup",
             "app_start_model_refresh",
-            "ttl_expired",
-            "days_old",
-            "patch:",
-            "latest_chat",
-            "chat-dot-grid",
-            "chat-task-list",
+            "app_preview_price_sync",
+            "app_apply_price_sync",
+            "TAB_MIGRATION",
+            "Modo Avançado",
+            "Como calculamos?",
         ):
-            self.assertIn(marker, html, f"ui/dashboard.html missing MCP App wiring: {marker}")
+            self.assertIn(marker, html, f"ui/dashboard.html missing MCP App / Pulse UI wiring: {marker}")
 
     def test_logo_svg_is_valid_square_svg(self) -> None:
         self.assertTrue(LOGO_PATH.exists(), "assets/logo.svg must exist")

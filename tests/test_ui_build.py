@@ -1,5 +1,10 @@
+import re
+import subprocess
 from pathlib import Path
 from scripts import build_ui
+
+ROOT = Path(__file__).resolve().parents[1]
+INLINE_SCRIPT_RE = re.compile(r"<script(?:\s[^>]*)?>(.*?)</script>", re.DOTALL | re.IGNORECASE)
 
 
 def test_build_ui_generates_self_contained_outputs_and_check_passes(tmp_path: Path):
@@ -19,3 +24,24 @@ def test_build_ui_generates_self_contained_outputs_and_check_passes(tmp_path: Pa
     assert (tmp_path / "ui" / "dashboard.html").stat().st_size < 1024 * 1024
     assert ".pulse-ui" in (tmp_path / "ui" / "dashboard.html").read_text(encoding="utf-8")
     assert build_ui.build_ui(root=tmp_path, check=True)["in_sync"] is True
+
+
+def test_real_repo_ui_is_in_sync_and_inline_scripts_pass_node_check(tmp_path: Path):
+    res = build_ui.build_ui(root=ROOT, check=True)
+    assert res["in_sync"] is True, f"ui/src is out of sync with compiled ui/: {res}"
+
+    for name in ("dashboard.html", "aux_pane.html", "hud.html"):
+        html = (ROOT / "ui" / name).read_text(encoding="utf-8")
+        for idx, match in enumerate(INLINE_SCRIPT_RE.finditer(html)):
+            code = match.group(1).strip()
+            if not code:
+                continue
+            tmp_js = tmp_path / f"{name}.{idx}.js"
+            tmp_js.write_text(code, encoding="utf-8")
+            proc = subprocess.run(
+                ["node", "--check", str(tmp_js)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc.returncode == 0, f"{name} inline script #{idx} failed node --check: {proc.stderr}"

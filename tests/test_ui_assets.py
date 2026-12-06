@@ -14,26 +14,26 @@ EXTERNAL_TAG_RE = re.compile(
 
 
 class TestUiAssets(unittest.TestCase):
-    def test_tokens_css_defines_laudei_palette_and_utilities(self) -> None:
+    def test_tokens_css_defines_pulse_ui_palette_and_utilities(self) -> None:
         tokens_path = UI_DIR / "tokens.css"
         self.assertTrue(tokens_path.exists(), "ui/tokens.css must exist")
         css = tokens_path.read_text(encoding="utf-8")
 
         for token in (
-            "#fcfcfc",
-            "#0f1419",
-            "#2A9D8F",
-            "#34d1bf",
-            "#C59D5F",
-            "#d4ad6f",
-            "#1a2332",
-            "[data-theme=\"dark\"]",
-            ".glass-card",
-            ".hover-glow",
+            "#F3F5F8",
+            "#111318",
+            "#1D5BD6",
+            "#6FA0FF",
+            '[data-theme="dark"]',
+            ".p-panel",
+            ".p-nav-indicator",
+            "prefers-reduced-motion",
             "tabular-nums",
-            "gradient-text",
         ):
-            self.assertIn(token, css, f"Missing Laudei token/class: {token}")
+            self.assertIn(token, css, f"Missing Pulse UI token/class: {token}")
+
+        for legacy in (".glass-card", ".hover-glow", "gradient-text", "#2A9D8F"):
+            self.assertNotIn(legacy, css, f"Legacy Laudei token/class must be removed: {legacy}")
 
     def test_hud_and_aux_have_no_external_scripts_or_links(self) -> None:
         for name in ("hud.html", "aux_pane.html"):
@@ -62,11 +62,12 @@ class TestUiAssets(unittest.TestCase):
             "/api/quota/calibrate",
             "/api/settings",
             "/api/notifications/action",
-            "exhausted_window",
+            "/api/accounts/exhaust",
             "set_mode",
             "Compacto",
             "Essencial",
             "Completo",
+            "ess-quotas",
         ):
             self.assertIn(control, bundle, f"ui/hud.html+pulse_app.js missing control/wiring: {control}")
 
@@ -75,6 +76,8 @@ class TestUiAssets(unittest.TestCase):
         shared_js = (UI_DIR / "pulse_app.js").read_text(encoding="utf-8")
         bundle = html + "\n" + shared_js
         for marker in (
+            "pulse_app.js",
+            "aux-root",
             "/api/chat",
             "/api/global",
             "/api/popup/toggle",
@@ -83,18 +86,9 @@ class TestUiAssets(unittest.TestCase):
             "/api/settings",
             "/api/models/refresh",
             "/api/notifications/action",
-            "dot-grid",
-            "contextReport",
-            "Abrir/Fixar Popup",
-            "timeline-svg",
-            "archetype-body",
-            "matrix-ttl-badge",
-            "bandit-progress-badge",
-            "set-inlineFooterMode",
-            "pane-accounts",
-            "pane-settings",
-            "formatChatCell",
-            "formatAgentsCell",
+            "hdr-hud-btn",
+            "launchHud",
+            "Modo Avançado",
         ):
             self.assertIn(marker, bundle, f"ui/aux_pane.html+pulse_app.js missing marker: {marker}")
 
@@ -102,10 +96,9 @@ class TestUiAssets(unittest.TestCase):
         dash = (UI_DIR / "dashboard.html").read_text(encoding="utf-8")
         js = (UI_DIR / "pulse_app.js").read_text(encoding="utf-8")
         for label, src in (("dashboard.html", dash), ("pulse_app.js", js)):
-            self.assertIn('data-tab="accounts"', src, f"{label} missing accounts tab")
-            self.assertIn('data-tab="settings"', src, f"{label} missing settings tab")
-            self.assertIn('id="pane-accounts"', src, f"{label} missing pane-accounts")
-            self.assertIn('id="pane-settings"', src, f"{label} missing pane-settings")
+            for tab in ("hoje", "planejar", "historico", "contas", "ajustes"):
+                self.assertIn(f"id: '{tab}'", src, f"{label} missing tab id: {tab}")
+            self.assertIn("TAB_MIGRATION", src, f"{label} missing legacy TAB_MIGRATION map")
             self.assertNotIn('id="pane-config"', src, f"{label} still has legacy merged pane-config")
 
 

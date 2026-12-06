@@ -198,6 +198,7 @@
 
     async function req(path, options) {
       const res = await fetch(path, {
+        cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
         ...options,
       });
@@ -235,13 +236,15 @@
       if (typeof EventSource === 'function' && onSyncEvent) {
         try {
           eventSource = new EventSource('/api/events');
-          eventSource.onmessage = (ev) => {
+          const handleSync = (ev) => {
             try {
               onSyncEvent(JSON.parse(ev.data || '{}'));
             } catch (_) {
               onSyncEvent({ type: 'sync' });
             }
           };
+          eventSource.addEventListener('sync', handleSync);
+          eventSource.onmessage = handleSync;
         } catch (_) {}
       }
       if (onHostTheme && window.matchMedia) {
@@ -298,7 +301,8 @@
       testLlmRefiner: (payload) =>
         req('/api/predict/test-refiner', { method: 'POST', body: JSON.stringify(payload || {}) }),
       refineHistory: () => req('/api/predict/refine-history', { method: 'POST', body: '{}' }),
-      restartPlugin: () => req('/api/plugin/restart', { method: 'POST', body: '{}' }),
+      restartPlugin: (opts) =>
+        req('/api/plugin/restart', { method: 'POST', body: JSON.stringify(opts || { hard: true }) }),
     };
     httpApi.getState = httpApi.getGlobal;
     httpApi.launchHud = httpApi.togglePopup;

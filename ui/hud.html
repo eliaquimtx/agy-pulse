@@ -100,6 +100,7 @@
         <div class="p-panel p-panel-compact p-stack-sm">
           <button type="button" class="p-btn p-btn-warn p-btn-sm" id="ess-exhaust-btn">Cota acabou → Trocar conta</button>
           <button type="button" class="p-btn p-btn-sm" id="ess-refresh-btn">Atualizar agora</button>
+          <button type="button" class="p-btn p-btn-sm" id="ess-restart-btn">↻ Reiniciar sidecar e recarregar UI</button>
         </div>
       </div>
     </div>
@@ -196,6 +197,48 @@
 
       var refBtn = document.getElementById('ess-refresh-btn');
       if (refBtn) refBtn.addEventListener('click', loadState);
+
+      function waitAndReloadHud() {
+        var deadline = Date.now() + 6500;
+        var go = function () {
+          var next = new URLSearchParams(window.location.search || '');
+          next.set('mode', currentMode);
+          next.set('v', String(Date.now()));
+          window.location.replace((window.location.pathname || '/hud') + '?' + next.toString());
+        };
+        (function poll() {
+          setTimeout(function () {
+            fetch('/api/accounts', { cache: 'no-store' }).then(function (r) {
+              if (r && r.ok) { go(); return; }
+              if (Date.now() < deadline) poll(); else go();
+            }).catch(function () {
+              if (Date.now() < deadline) poll(); else go();
+            });
+          }, 300);
+        })();
+      }
+
+      var restartBtn = document.getElementById('ess-restart-btn');
+      if (restartBtn && App.apiPost) {
+        restartBtn.addEventListener('click', function () {
+          restartBtn.disabled = true;
+          restartBtn.textContent = 'Reiniciando…';
+          App.apiPost('/api/plugin/restart', { hard: true }).catch(function () {}).finally(waitAndReloadHud);
+        });
+      }
+
+      try {
+        if (typeof EventSource === 'function') {
+          var es = new EventSource('/api/events');
+          es.addEventListener('sync', function (ev) {
+            try {
+              var msg = JSON.parse(ev.data || '{}');
+              if (msg && msg.reason === 'plugin_reload') { waitAndReloadHud(); return; }
+            } catch (_) {}
+            loadState();
+          });
+        }
+      } catch (_) {}
 
       function renderState(state) {
         if (!state) return;

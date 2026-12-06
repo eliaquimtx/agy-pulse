@@ -366,6 +366,7 @@
 
     async function req(path, options) {
       const res = await fetch(path, {
+        cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
         ...options,
       });
@@ -403,13 +404,15 @@
       if (typeof EventSource === 'function' && onSyncEvent) {
         try {
           eventSource = new EventSource('/api/events');
-          eventSource.onmessage = (ev) => {
+          const handleSync = (ev) => {
             try {
               onSyncEvent(JSON.parse(ev.data || '{}'));
             } catch (_) {
               onSyncEvent({ type: 'sync' });
             }
           };
+          eventSource.addEventListener('sync', handleSync);
+          eventSource.onmessage = handleSync;
         } catch (_) {}
       }
       if (onHostTheme && window.matchMedia) {
@@ -466,7 +469,8 @@
       testLlmRefiner: (payload) =>
         req('/api/predict/test-refiner', { method: 'POST', body: JSON.stringify(payload || {}) }),
       refineHistory: () => req('/api/predict/refine-history', { method: 'POST', body: '{}' }),
-      restartPlugin: () => req('/api/plugin/restart', { method: 'POST', body: '{}' }),
+      restartPlugin: (opts) =>
+        req('/api/plugin/restart', { method: 'POST', body: JSON.stringify(opts || { hard: true }) }),
     };
     httpApi.getState = httpApi.getGlobal;
     httpApi.launchHud = httpApi.togglePopup;
@@ -3779,7 +3783,7 @@
       '        <span class="p-alert-count tabular is-zero" id="hdr-alerts-count">0</span>' +
       '      </button>' +
       '      <button type="button" class="p-btn p-btn-sm" id="hdr-refresh-btn" title="Atualizar dados">Atualizar</button>' +
-      '      <button type="button" class="p-btn p-btn-sm sp-hide-narrow" id="hdr-restart-btn" title="Recarregar módulos Python do plugin">Reiniciar</button>' +
+      '      <button type="button" class="p-btn p-btn-sm" id="hdr-restart-btn" title="Recarrega módulos Python, reinicia o sidecar e atualiza a interface sem desativar o plugin">↻ Reiniciar</button>' +
       '      <button type="button" class="p-btn p-btn-primary p-btn-sm" id="hdr-hud-btn">Popup HUD</button>' +
       '    </div>' +
       '  </header>' +
@@ -3961,24 +3965,66 @@
       });
     }
 
+    function hardReloadSurface() {
+      var base = window.location.pathname || '/aux';
+      var nextParams = new URLSearchParams(window.location.search || '');
+      nextParams.set('v', String(Date.now()));
+      window.location.replace(base + '?' + nextParams.toString());
+    }
+
+    function waitForSidecarAndReload() {
+      var deadline = Date.now() + 6500;
+      (function poll() {
+        setTimeout(function () {
+          fetch('/api/accounts', { cache: 'no-store' }).then(function (r) {
+            if (r && r.ok) {
+              hardReloadSurface();
+              return;
+            }
+            if (Date.now() < deadline) poll();
+            else hardReloadSurface();
+          }).catch(function () {
+            if (Date.now() < deadline) poll();
+            else hardReloadSurface();
+          });
+        }, 300);
+      })();
+    }
+
     var alertsBtn = rootEl.querySelector('#hdr-alerts-btn');
     if (alertsBtn) alertsBtn.addEventListener('click', ctx.openAlertsDrawer);
     var howBtn = rootEl.querySelector('#hdr-how-btn');
     if (howBtn) howBtn.addEventListener('click', ctx.openHowModal);
     var refBtn = rootEl.querySelector('#hdr-refresh-btn');
-    if (refBtn) refBtn.addEventListener('click', refresh);
+    if (refBtn) {
+      refBtn.addEventListener('click', function () {
+        refresh();
+        var cur = TABS.filter(function (t) { return t.id === activeTab; })[0];
+        if (cur && cur.view && cur.view.loadData) cur.view.loadData(ctx);
+      });
+    }
     var restartBtn = rootEl.querySelector('#hdr-restart-btn');
     if (restartBtn) {
       restartBtn.addEventListener('click', function () {
         if (!transport.restartPlugin) return;
         restartBtn.disabled = true;
+        restartBtn.textContent = 'Reiniciando…';
+        if (transport.mode === 'http') {
+          transport.restartPlugin({ hard: true }).catch(function () {}).finally(function () {
+            waitForSidecarAndReload();
+          });
+          return;
+        }
         transport.restartPlugin().then(function () {
           ctx.showToast({ title: 'Plugin recarregado', body: 'Módulos Python atualizados em memória.', tone: 'ok' });
+          var cur = TABS.filter(function (t) { return t.id === activeTab; })[0];
+          if (cur && cur.view && cur.view.loadData) cur.view.loadData(ctx);
           return refresh();
         }).catch(function () {
           ctx.showToast({ title: 'Falha ao reiniciar', body: 'Verifique se o servidor está ativo.', tone: 'warn' });
         }).finally(function () {
           restartBtn.disabled = false;
+          restartBtn.textContent = '↻ Reiniciar';
         });
       });
     }
@@ -4006,9 +4052,17 @@
         applyTheme(pref);
       }
     };
-    var onSyncEvent = function () {
+    var onSyncEvent = function (ev) {
+      if (transport.mode === 'http' && ev && ev.reason === 'plugin_reload') {
+        waitForSidecarAndReload();
+        return;
+      }
       refresh();
     };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') refresh();
+    });
 
     applyTheme('auto');
     if (typeof window.requestAnimationFrame === 'function') {

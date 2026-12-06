@@ -592,12 +592,12 @@ def evaluate_step_advisory(
     ):
         if spillover_hint:
             orchestrator_hint = (
-                "Sugestão Cross-Pool: use Orchestrator (Claude Opus/Sonnet + Gemini Hydrogen) "
-                "para aliviar o pool congestionado mantendo planejamento forte."
+                "Neste chat (vários passos restantes): use Orchestrator Cross-Pool "
+                "(Claude Opus/Sonnet + Gemini Hydrogen) para aliviar o pool congestionado mantendo planejamento forte."
             )
         else:
             orchestrator_hint = (
-                "Sugestão Orchestrator: com vários passos restantes sob pressão de cota, "
+                "Neste chat (vários passos restantes sob pressão de cota): "
                 "use Orchestrator (Neon High + Hydrogen Low) para reduzir queima ~25-40%."
             )
 

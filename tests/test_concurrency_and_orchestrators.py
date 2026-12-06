@@ -411,6 +411,41 @@ class TestPhaseCCompositeArmsAndPareto(unittest.TestCase):
         hist = res["history"]
         self.assertTrue(any((h.get("chat") or {}).get("conversation_id") == "conv-alpha-11112222" for h in hist))
 
+    def test_workspace_isolation_prevents_combining_distinct_projects(self) -> None:
+        now_str = "2026-12-06T15:00:00Z"
+        for cid, proj, title, model, cat in [
+            ("c-plugin-1", "agy-pulse", "Plugin Dev", "gemini-4-neon-medium", "backend_logic"),
+            ("c-agendas-2", "AramAgendas", "Agendas Sync", "gemini-4-neon-medium", "ui_frontend"),
+            ("c-termos-3", "AramTermos", "Revisão Termos", "gemini-4-neon-high", "review"),
+        ]:
+            self.conn.execute(
+                "INSERT INTO sessions(conversation_id, project_name, repo_name, chat_title, is_subagent, last_active_at) VALUES (?,?,?,?,0,?)",
+                (cid, proj, proj, title, "2026-12-06T14:58:00Z"),
+            )
+            self.conn.execute(
+                """
+                INSERT INTO tasks(
+                    conversation_id, task_seq, account_id, model_id, tier,
+                    task_archetype, task_category, started_at, ended_at, usd_equivalent
+                ) VALUES (?,1,'acc-1',?,'T2','code_edit',?,?,?,0.30)
+                """,
+                (cid, model, cat, "2026-12-06T14:52:00Z", "2026-12-06T14:58:00Z"),
+            )
+        self.conn.execute(
+            "INSERT INTO quota_snapshots(account_id, pool, window_type, remaining_fraction, ts, source) VALUES ('acc-1','gemini','5h',0.20,'2026-12-06T14:40:00Z','manual')"
+        )
+        self.conn.execute(
+            "INSERT INTO quota_snapshots(account_id, pool, window_type, remaining_fraction, ts, source) VALUES ('acc-1','claude_gpt','5h',0.90,'2026-12-06T14:40:00Z','manual')"
+        )
+        self.conn.commit()
+
+        conc = quota.compute_pool_concurrency(self.conn, "acc-1", now_iso=now_str)
+        iso = conc["workspace_isolation"]
+        self.assertEqual(iso["distinct_project_count"], 3)
+        self.assertFalse(iso["can_combine_in_orchestrator"])
+        self.assertIn("não combinar em um mesmo Orquestrador", iso["isolation_note"])
+        self.assertIn("mantendo cada projeto em seu próprio chat", conc["spillover_hint"])
+
 
 if __name__ == "__main__":
     unittest.main()

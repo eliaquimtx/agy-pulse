@@ -1930,6 +1930,7 @@ def compute_pool_concurrency(
                 t.conversation_id,
                 COALESCE(s.is_subagent, 0) AS is_subagent,
                 COALESCE(NULLIF(s.chat_title, ''), NULLIF(s.repo_name, ''), NULLIF(s.project_name, ''), '') AS chat_name,
+                COALESCE(NULLIF(s.repo_name, ''), NULLIF(s.project_name, ''), '') AS project_scope,
                 t.model_id,
                 t.tier,
                 COALESCE(NULLIF(t.task_category, ''), t.task_archetype, 'chat') AS cat_key,
@@ -1969,6 +1970,7 @@ def compute_pool_concurrency(
             "conversation_id": cid,
             "is_subagent": bool(int(r["is_subagent"] or 0)),
             "chat_label": str(r["chat_name"] or "").strip() or f"Chat {cid[:8]}",
+            "project_scope": str(r["project_scope"] or "").strip() or "Workspace avulso",
             "chat_short_id": cid[:8],
             "model_id": mid,
             "tier": str(r["tier"] or "unknown"),
@@ -1979,6 +1981,55 @@ def compute_pool_concurrency(
             "last_usd": float(r["usd_equivalent"] or 0.0),
             "context_tokens": int(r["context_after_tokens"] or 0),
         }
+
+    # Supplement with recent step-level activity (catches active chats after account switch or mid-turn)
+    if _has_steps_pricing_cols(conn):
+        try:
+            step_convs = conn.execute(
+                """
+                SELECT
+                    sr.conversation_id,
+                    COALESCE(s.is_subagent, 0) AS is_subagent,
+                    COALESCE(NULLIF(s.chat_title, ''), NULLIF(s.repo_name, ''), NULLIF(s.project_name, ''), '') AS chat_name,
+                    COALESCE(NULLIF(s.repo_name, ''), NULLIF(s.project_name, ''), '') AS project_scope,
+                    sr.model_id,
+                    sr.pool,
+                    MAX(sr.ts) AS last_ts,
+                    SUM(COALESCE(sr.step_usd, 0.0)) AS recent_usd
+                FROM steps_rollup sr
+                LEFT JOIN sessions s ON s.conversation_id = sr.conversation_id
+                WHERE sr.account_id = ?
+                  AND sr.ts >= ?
+                  AND sr.ts <= ?
+                GROUP BY sr.conversation_id
+                ORDER BY last_ts DESC
+                """,
+                (account_id, cutoff_recent, now_str),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            step_convs = []
+        for sr in step_convs:
+            cid = str(sr["conversation_id"] or "")
+            if not cid or cid in latest_by_conv:
+                continue
+            mid = str(sr["model_id"] or "")
+            low = mid.lower()
+            pool = str(sr["pool"] or "") or ("claude_gpt" if ("claude" in low or "gpt" in low) else "gemini")
+            latest_by_conv[cid] = {
+                "conversation_id": cid,
+                "is_subagent": bool(int(sr["is_subagent"] or 0)),
+                "chat_label": str(sr["chat_name"] or "").strip() or f"Chat {cid[:8]}",
+                "project_scope": str(sr["project_scope"] or "").strip() or "Workspace avulso",
+                "chat_short_id": cid[:8],
+                "model_id": mid,
+                "tier": "T2" if "medium" in low or "low" in low else ("T1" if "high" in low or "opus" in low else "T3"),
+                "pool": pool,
+                "category": "code_edit",
+                "in_flight": False,
+                "last_ts": str(sr["last_ts"] or ""),
+                "last_usd": float(sr["recent_usd"] or 0.0),
+                "context_tokens": 0,
+            }
 
     # Build per-pool concurrency & pacing telemetry
     pools_out: dict[str, dict[str, object]] = {}
@@ -2085,7 +2136,7 @@ def compute_pool_concurrency(
                     action = (
                         "Manter (prioritário)"
                         if tier in ("T1", "T2")
-                        else "Manter / Orchestrator"
+                        else "Manter T3 (prioritário)"
                     )
                     action_tone = "ok"
                 elif tier in ("T1", "T2"):
@@ -2128,6 +2179,54 @@ def compute_pool_concurrency(
             "active_chats": chat_items,
         }
 
+    # Analyze workspace isolation across active primary chats
+    all_primaries = [
+        c for c in latest_by_conv.values() if not c["is_subagent"]
+    ]
+    proj_counts: dict[str, int] = {}
+    proj_display: dict[str, str] = {}
+    for ch in all_primaries:
+        raw_scope = str(ch.get("project_scope") or "").strip()
+        if raw_scope and raw_scope != "Workspace avulso":
+            p_key = raw_scope.lower()
+            proj_counts[p_key] = proj_counts.get(p_key, 0) + 1
+            proj_display.setdefault(p_key, raw_scope)
+        else:
+            # Chats without a known project/repo are treated as distinct isolated workspaces
+            u_key = f"chat:{ch['chat_short_id']}"
+            proj_counts[u_key] = 1
+            proj_display[u_key] = str(ch.get("chat_label") or f"Chat {ch['chat_short_id']}")
+
+    distinct_projects = [proj_display[k] for k in sorted(proj_counts.keys())]
+    same_project_clusters = [
+        {"project": proj_display[k], "count": cnt}
+        for k, cnt in sorted(proj_counts.items())
+        if cnt >= 2
+    ]
+    can_combine_in_orchestrator = bool(same_project_clusters)
+    isolation_note: str | None = None
+    if len(all_primaries) >= 2:
+        if not same_project_clusters:
+            proj_list_txt = ", ".join(distinct_projects[:4])
+            if len(distinct_projects) > 4:
+                proj_list_txt += f" +{len(distinct_projects) - 4}"
+            isolation_note = (
+                f"Projetos independentes ({proj_list_txt}): não combinar em um mesmo Orquestrador — "
+                "gerencie a cota por chat (ajustando tier ou distribuindo entre pools)."
+            )
+        else:
+            cl_txt = ", ".join(f"{c['project']} ({c['count']})" for c in same_project_clusters[:3])
+            isolation_note = (
+                f"Mesmo projeto com múltiplos chats ({cl_txt}): podem ser coordenados se forem etapas da mesma entrega."
+            )
+    workspace_isolation: dict[str, object] = {
+        "distinct_project_count": len(distinct_projects),
+        "distinct_projects": distinct_projects,
+        "same_project_clusters": same_project_clusters,
+        "can_combine_in_orchestrator": can_combine_in_orchestrator,
+        "isolation_note": isolation_note,
+    }
+
     # Cross-pool spillover hint
     gem = pools_out["gemini"]
     cla = pools_out["claude_gpt"]
@@ -2141,10 +2240,17 @@ def compute_pool_concurrency(
     cla_free = cla["rem_5h_pct"] is None or float(cla["rem_5h_pct"]) >= 50.0
     gem_free = gem["rem_5h_pct"] is None or float(gem["rem_5h_pct"]) >= 50.0
     if gem_pressured and cla_free and not cla_pressured:
-        spillover_hint = (
-            "Pool Gemini sob pressão concorrente enquanto Claude/GPT tem folga: "
-            "considere mover tarefas críticas para Claude ou usar Orchestrator Cross-Pool."
-        )
+        if len(all_primaries) >= 2 and not can_combine_in_orchestrator:
+            proj_txt = ", ".join(distinct_projects[:3])
+            spillover_hint = (
+                f"Pool Gemini sob pressão com projetos independentes ({proj_txt}): "
+                "mova 1 dos chats para Claude/GPT (folga), mantendo cada projeto em seu próprio chat."
+            )
+        else:
+            spillover_hint = (
+                "Pool Gemini sob pressão enquanto Claude/GPT tem folga: "
+                "considere mover tarefas críticas para Claude ou usar Orchestrator Cross-Pool neste chat."
+            )
     elif cla_pressured and gem_free and not gem_pressured:
         spillover_hint = (
             "Pool Claude/GPT sob pressão enquanto Gemini tem folga: "
@@ -2158,5 +2264,6 @@ def compute_pool_concurrency(
         "total_active_primary": int(gem["active_primary_count"]) + int(cla["active_primary_count"]),
         "total_active_workers": int(gem["active_worker_count"]) + int(cla["active_worker_count"]),
         "pools": pools_out,
+        "workspace_isolation": workspace_isolation,
         "spillover_hint": spillover_hint,
     }

@@ -302,6 +302,7 @@
             <span id="pool-conc-badge" class="badge badge-subtle">Calmo</span>
           </div>
           <div id="pool-conc-grid" class="quota-grid" style="margin-top:6px;"></div>
+          <div id="pool-conc-isolation" class="meta-label" style="display:none;margin-top:6px;padding:5px 8px;border-radius:6px;background:rgba(148,163,184,0.12);color:var(--fg);"></div>
           <div id="pool-conc-spillover" class="meta-label" style="display:none;margin-top:6px;padding:5px 8px;border-radius:6px;background:rgba(59,130,246,0.12);color:var(--fg);"></div>
         </section>
 
@@ -1509,8 +1510,11 @@
             const rhoTxt = p.rho_conc != null ? ` · ρ=${Number(p.rho_conc).toFixed(2)}×` : '';
             const chatsHtml = (p.active_chats || []).slice(0, 4).map((ch) => {
               const aCls = ch.action_tone === 'warn' ? 'badge-warn' : (ch.action_tone === 'ok' ? 'badge-ok' : 'badge-subtle');
+              const projTag = ch.project_scope && ch.project_scope !== 'Workspace avulso' && ch.project_scope !== ch.chat_label
+                ? ` <span class="meta-label">[${esc(ch.project_scope)}]</span>`
+                : '';
               return `<div class="row" style="font-size:10.5px;margin-top:4px;gap:4px;">
-                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:55%;" title="${esc(ch.chat_label)} (${esc(ch.model_id)})">${ch.in_flight ? '● ' : ''}${esc(ch.chat_label)}</span>
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:58%;" title="${esc(ch.chat_label)} · ${esc(ch.project_scope || '')} (${esc(ch.model_id)})">${ch.in_flight ? '● ' : ''}${esc(ch.chat_label)}${projTag}</span>
                 <span class="badge ${aCls}" style="font-size:9.5px;padding:1px 5px;white-space:nowrap;">${esc(ch.recommended_action)}</span>
               </div>`;
             }).join('');
@@ -1524,6 +1528,16 @@
             </div>`;
           }).join('');
 
+          const isoEl = q('#pool-conc-isolation');
+          const isoNote = conc.workspace_isolation && conc.workspace_isolation.isolation_note;
+          if (isoEl) {
+            if (isoNote) {
+              isoEl.style.display = '';
+              isoEl.textContent = `⊘ ${isoNote}`;
+            } else {
+              isoEl.style.display = 'none';
+            }
+          }
           const spEl = q('#pool-conc-spillover');
           if (conc.spillover_hint) {
             spEl.style.display = '';

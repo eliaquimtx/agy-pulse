@@ -12,6 +12,8 @@ DEFAULT_NOTIFICATION_SETTINGS: dict[str, object] = {
     "showToastCards": True,
     "toastDurationSec": 8,
     "soundEnabled": False,
+    "soundPreset": "chime",
+    "soundVolume": 0.5,
     "quietHoursEnabled": False,
     "quietHoursStart": "22:00",
     "quietHoursEnd": "08:00",

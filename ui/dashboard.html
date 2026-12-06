@@ -618,6 +618,20 @@
           <label class="notif-toggle-row"><span><strong>Não Perturbe (Horário SP)</strong><small>Silencia toasts flutuantes no período</small></span><input id="ncfg-quietHoursEnabled" type="checkbox" /></label>
         </div>
         <div class="filter-grid">
+          <label style="font-size:11px;color:var(--muted-fg);">Timbre do Som
+            <select id="ncfg-soundPreset" class="select" style="width:100%;margin-top:3px;">
+              <option value="chime">Chime suave</option>
+              <option value="ping">Ping cristalino</option>
+              <option value="double">Toque duplo</option>
+              <option value="alert">Alerta grave</option>
+            </select>
+          </label>
+          <label style="font-size:11px;color:var(--muted-fg);">Volume (<span id="ncfg-soundVolume-lbl">50%</span>)
+            <div style="display:flex;gap:5px;align-items:center;margin-top:3px;">
+              <input id="ncfg-soundVolume" type="range" min="10" max="100" step="5" value="50" style="flex:1;" />
+              <button id="btn-notif-play-sound" class="btn btn-xs" type="button" title="Ouvir som">🔊</button>
+            </div>
+          </label>
           <label style="font-size:11px;color:var(--muted-fg);">Duração Toast (s, 0=fixo)<input id="ncfg-toastDurationSec" class="input tabular-nums" type="number" min="0" max="60" value="8" style="width:100%;margin-top:3px;" /></label>
           <label style="font-size:11px;color:var(--muted-fg);">Silêncio Início (SP)<input id="ncfg-quietHoursStart" class="input tabular-nums" type="time" value="22:00" style="width:100%;margin-top:3px;" /></label>
           <label style="font-size:11px;color:var(--muted-fg);">Silêncio Fim (SP)<input id="ncfg-quietHoursEnd" class="input tabular-nums" type="time" value="08:00" style="width:100%;margin-top:3px;" /></label>
@@ -700,9 +714,14 @@
         </div>
         <button id="btn-notif-close" class="btn btn-xs" type="button">✕</button>
       </div>
+      <div class="preset-bar" style="gap:6px;">
+        <button id="btn-notif-tab-active" class="preset-btn active" type="button">Ativas (0)</button>
+        <button id="btn-notif-tab-history" class="preset-btn" type="button">Histórico (0)</button>
+      </div>
       <div class="actions">
         <button id="btn-notif-mark-all" class="btn btn-xs" type="button">Marcar todas lidas</button>
         <button id="btn-notif-restore" class="btn btn-xs" type="button">Restaurar dispensadas</button>
+        <button id="btn-notif-clear-hist" class="btn btn-xs" type="button" style="display:none;">Limpar histórico</button>
         <button id="btn-notif-go-cfg" class="btn btn-xs" type="button">Configurar</button>
       </div>
       <div id="notif-drawer-list" class="notif-drawer-list"></div>
@@ -1638,30 +1657,132 @@
         await callTool('app_update_settings', { patch: { themeMode: next } });
       });
 
-      // --- App-Style Notifications Center + Toast Cards + Dedicated Config ---
+      // --- App-Style Notifications Center + History + Optimistic UI + Sound + Auto-save Config ---
       const seenToastIds = new Set();
+      const optimisticDismissed = new Set();
+      const optimisticRead = new Set();
       let notifInitialized = false;
-      function playNotifChime() {
+      let notifDrawerTab = 'active';
+      let notifCfgLockUntil = 0;
+      let notifSaveTimer = null;
+
+      function playNotifSound(preset, volume) {
         try {
           const Ctx = window.AudioContext || window.webkitAudioContext;
           if (!Ctx) return;
           const ctx = new Ctx();
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(660, ctx.currentTime);
-          osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12);
-          gain.gain.setValueAtTime(0.06, ctx.currentTime);
-          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.24);
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start();
-          osc.stop(ctx.currentTime + 0.25);
+          const vol = Math.max(0.01, Math.min(0.25, (Number(volume ?? 0.5) || 0.5) * 0.18));
+          const tone = (freq1, freq2, start, dur, type) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = type || 'sine';
+            osc.frequency.setValueAtTime(freq1, ctx.currentTime + start);
+            if (freq2 && freq2 !== freq1) osc.frequency.exponentialRampToValueAtTime(freq2, ctx.currentTime + start + dur * 0.6);
+            gain.gain.setValueAtTime(vol, ctx.currentTime + start);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + start + dur);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(ctx.currentTime + start);
+            osc.stop(ctx.currentTime + start + dur + 0.02);
+          };
+          if (preset === 'ping') {
+            tone(1046, 1318, 0, 0.22, 'sine');
+          } else if (preset === 'double') {
+            tone(740, 740, 0, 0.11, 'triangle');
+            tone(988, 988, 0.14, 0.16, 'triangle');
+          } else if (preset === 'alert') {
+            tone(440, 330, 0, 0.16, 'sawtooth');
+            tone(330, 262, 0.18, 0.2, 'sawtooth');
+          } else {
+            tone(660, 880, 0, 0.24, 'sine');
+          }
         } catch { /* ignore audio block */ }
+      }
+
+      function applyOptimisticBadgeDelta() {
+        const items = ((lastState && lastState.notifications && lastState.notifications.items) || []).filter((x) => !optimisticDismissed.has(x.id));
+        const unread = items.filter((x) => !x.read && !optimisticRead.has(x.id)).length;
+        const badge = document.getElementById('notif-bell-badge');
+        if (badge) {
+          badge.textContent = String(unread);
+          badge.classList.toggle('zero', unread <= 0);
+        }
+        const tAct = document.getElementById('btn-notif-tab-active');
+        if (tAct) tAct.textContent = `Ativas (${items.length})`;
+        const sub = document.getElementById('notif-drawer-sub');
+        if (sub) sub.textContent = `${items.length} alertas ativos · ${unread} não lidos`;
+      }
+
+      function renderNotifDrawerBody() {
+        const notif = (lastState && lastState.notifications) || {};
+        const list = document.getElementById('notif-drawer-list');
+        if (!list) return;
+        const isHist = notifDrawerTab === 'history';
+        const clrBtn = document.getElementById('btn-notif-clear-hist');
+        if (clrBtn) clrBtn.style.display = isHist ? 'inline-flex' : 'none';
+
+        if (isHist) {
+          const hist = Array.isArray(notif.history) ? notif.history : [];
+          list.innerHTML = hist.length ? '' : '<div class="meta-label" style="padding:12px 0;">Nenhuma notificação registrada no histórico ainda.</div>';
+          hist.forEach((h) => {
+            const st = optimisticDismissed.has(h.id) ? 'dismissed' : optimisticRead.has(h.id) ? 'read' : (h.status || 'active');
+            const stLbl = st === 'dismissed' ? 'Dispensada' : st === 'read' ? 'Lida' : 'Ativa';
+            const stCls = st === 'dismissed' ? 'badge-subtle' : st === 'read' ? 'badge-info' : 'badge-ok';
+            const card = document.createElement('div');
+            card.className = `notif-card sev-${esc(h.severity || 'info')} ${st === 'active' ? 'unread' : 'read'}`;
+            card.innerHTML =
+              `<div class="notif-card-head"><span class="notif-card-title">${esc(h.title)}</span><span class="badge ${stCls}">${stLbl}</span></div>` +
+              `<div class="notif-card-body">${esc(h.body)}</div>` +
+              `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(h.sent_at || h.timestamp))}</span></div>`;
+            list.appendChild(card);
+          });
+          return;
+        }
+
+        const items = (Array.isArray(notif.items) ? notif.items : []).filter((x) => !optimisticDismissed.has(x.id));
+        list.innerHTML = items.length ? '' : '<div class="meta-label" style="padding:12px 0;">Nenhum alerta ativo no momento.</div>';
+        items.forEach((item) => {
+          const isRead = Boolean(item.read) || optimisticRead.has(item.id);
+          const card = document.createElement('div');
+          card.className = `notif-card sev-${esc(item.severity || 'info')} ${isRead ? 'read' : 'unread'}`;
+          card.innerHTML =
+            `<div class="notif-card-head"><span class="notif-card-title">${esc(item.title)}</span>` +
+            `<button class="btn btn-xs notif-dismiss" type="button" title="Dispensar">✕</button></div>` +
+            `<div class="notif-card-body">${esc(item.body)}</div>` +
+            `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(item.timestamp))}</span>` +
+            `<div style="display:flex;gap:4px;">` +
+            `${!isRead ? '<button class="btn btn-xs notif-read" type="button">Lida</button>' : ''}` +
+            `${item.action ? `<button class="btn btn-primary btn-xs notif-act" type="button">${esc(item.action.label || 'Abrir')}</button>` : ''}` +
+            `</div></div>`;
+          card.querySelector('.notif-dismiss').addEventListener('click', () => {
+            optimisticDismissed.add(item.id);
+            optimisticRead.add(item.id);
+            card.remove();
+            applyOptimisticBadgeDelta();
+            if (!list.children.length) list.innerHTML = '<div class="meta-label" style="padding:12px 0;">Nenhum alerta ativo no momento.</div>';
+            callTool('app_notification_action', { action: 'dismiss', id: item.id }).catch(() => {});
+          });
+          const rBtn = card.querySelector('.notif-read');
+          if (rBtn) {
+            rBtn.addEventListener('click', () => {
+              optimisticRead.add(item.id);
+              card.classList.remove('unread');
+              card.classList.add('read');
+              rBtn.remove();
+              applyOptimisticBadgeDelta();
+              callTool('app_notification_action', { action: 'mark_read', id: item.id }).catch(() => {});
+            });
+          }
+          const aBtn = card.querySelector('.notif-act');
+          if (aBtn) aBtn.addEventListener('click', () => runNotifCardAction(item));
+          list.appendChild(card);
+        });
       }
 
       async function runNotifCardAction(item) {
         if (item && item.id && !item.read) {
+          optimisticRead.add(item.id);
+          applyOptimisticBadgeDelta();
           callTool('app_notification_action', { action: 'mark_read', id: item.id }).catch(() => {});
         }
         const act = item && item.action;
@@ -1692,8 +1813,10 @@
           `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(item.timestamp))}</span>` +
           `${item.action ? `<button class="btn btn-primary btn-xs toast-act" type="button">${esc(item.action.label || 'Abrir')}</button>` : ''}</div>`;
         card.querySelector('.toast-close').addEventListener('click', () => {
+          optimisticRead.add(item.id);
           card.remove();
-          callTool('app_notification_action', { action: 'mark_read', id: item.id }).then(() => loadDashboard()).catch(() => {});
+          applyOptimisticBadgeDelta();
+          callTool('app_notification_action', { action: 'mark_read', id: item.id }).catch(() => {});
         });
         const actBtn = card.querySelector('.toast-act');
         if (actBtn) {
@@ -1706,8 +1829,9 @@
       }
 
       function renderNotifications(notif) {
-        const items = Array.isArray(notif.items) ? notif.items : [];
-        const unread = Number(notif.unread_count || 0);
+        const items = (Array.isArray(notif.items) ? notif.items : []).filter((x) => !optimisticDismissed.has(x.id));
+        const hist = Array.isArray(notif.history) ? notif.history : [];
+        const unread = items.filter((x) => !x.read && !optimisticRead.has(x.id)).length;
         const badge = document.getElementById('notif-bell-badge');
         if (badge) {
           badge.textContent = String(unread);
@@ -1717,66 +1841,48 @@
         if (sub) {
           sub.textContent = `${items.length} alertas ativos · ${unread} não lidos${notif.quiet_active ? ' · Não Perturbe ativo' : ''}`;
         }
-        const list = document.getElementById('notif-drawer-list');
-        if (list) {
-          list.innerHTML = items.length ? '' : '<div class="meta-label" style="padding:12px 0;">Nenhum alerta ativo no momento.</div>';
-          items.forEach((item) => {
-            const card = document.createElement('div');
-            card.className = `notif-card sev-${esc(item.severity || 'info')} ${item.read ? 'read' : 'unread'}`;
-            card.innerHTML =
-              `<div class="notif-card-head"><span class="notif-card-title">${esc(item.title)}</span>` +
-              `<button class="btn btn-xs notif-dismiss" type="button" title="Dispensar">✕</button></div>` +
-              `<div class="notif-card-body">${esc(item.body)}</div>` +
-              `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(item.timestamp))}</span>` +
-              `<div style="display:flex;gap:4px;">` +
-              `${!item.read ? '<button class="btn btn-xs notif-read" type="button">Lida</button>' : ''}` +
-              `${item.action ? `<button class="btn btn-primary btn-xs notif-act" type="button">${esc(item.action.label || 'Abrir')}</button>` : ''}` +
-              `</div></div>`;
-            card.querySelector('.notif-dismiss').addEventListener('click', async () => {
-              await callTool('app_notification_action', { action: 'dismiss', id: item.id });
-              loadDashboard();
-            });
-            const rBtn = card.querySelector('.notif-read');
-            if (rBtn) {
-              rBtn.addEventListener('click', async () => {
-                await callTool('app_notification_action', { action: 'mark_read', id: item.id });
-                loadDashboard();
-              });
-            }
-            const aBtn = card.querySelector('.notif-act');
-            if (aBtn) aBtn.addEventListener('click', () => runNotifCardAction(item));
-            list.appendChild(card);
-          });
-        }
+        const tAct = document.getElementById('btn-notif-tab-active');
+        const tHist = document.getElementById('btn-notif-tab-history');
+        if (tAct) tAct.textContent = `Ativas (${items.length})`;
+        if (tHist) tHist.textContent = `Histórico (${hist.length})`;
 
-        // Populate dedicated notification config inputs
+        renderNotifDrawerBody();
+
+        // Populate dedicated notification config inputs ONLY when user is not actively editing
         const ncfg = notif.config || {};
-        const cats = ncfg.categories || {};
-        const thr = ncfg.thresholds || {};
-        const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
-        const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null) el.value = String(v); };
-        setChk('ncfg-enabled', ncfg.enabled !== false);
-        setChk('ncfg-showToastCards', ncfg.showToastCards !== false);
-        setChk('ncfg-soundEnabled', Boolean(ncfg.soundEnabled));
-        setChk('ncfg-quietHoursEnabled', Boolean(ncfg.quietHoursEnabled));
-        setVal('ncfg-toastDurationSec', ncfg.toastDurationSec ?? 8);
-        setVal('ncfg-quietHoursStart', ncfg.quietHoursStart || '22:00');
-        setVal('ncfg-quietHoursEnd', ncfg.quietHoursEnd || '08:00');
-        setVal('ncfg-quota5hWarnPct', thr.quota5hWarnPct ?? 25);
-        setVal('ncfg-quota5hCriticalPct', thr.quota5hCriticalPct ?? 10);
-        setVal('ncfg-contextWarnPct', thr.contextWarnPct ?? 75);
-        setChk('ncat-modelMismatch', cats.modelMismatch !== false);
-        setChk('ncat-quotaLow', cats.quotaLow !== false);
-        setChk('ncat-quotaAnomaly', cats.quotaAnomaly !== false);
-        setChk('ncat-contextCompact', cats.contextCompact !== false);
-        setChk('ncat-calibrationStale', cats.calibrationStale !== false);
-        setChk('ncat-matrixExpired', Boolean(cats.matrixExpired));
+        if (Date.now() > notifCfgLockUntil) {
+          const cats = ncfg.categories || {};
+          const thr = ncfg.thresholds || {};
+          const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+          const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null) el.value = String(v); };
+          setChk('ncfg-enabled', ncfg.enabled !== false);
+          setChk('ncfg-showToastCards', ncfg.showToastCards !== false);
+          setChk('ncfg-soundEnabled', Boolean(ncfg.soundEnabled));
+          setChk('ncfg-quietHoursEnabled', Boolean(ncfg.quietHoursEnabled));
+          setVal('ncfg-soundPreset', ncfg.soundPreset || 'chime');
+          const volPct = Math.round(Number(ncfg.soundVolume ?? 0.5) * 100);
+          setVal('ncfg-soundVolume', volPct);
+          const vLbl = document.getElementById('ncfg-soundVolume-lbl');
+          if (vLbl) vLbl.textContent = `${volPct}%`;
+          setVal('ncfg-toastDurationSec', ncfg.toastDurationSec ?? 8);
+          setVal('ncfg-quietHoursStart', ncfg.quietHoursStart || '22:00');
+          setVal('ncfg-quietHoursEnd', ncfg.quietHoursEnd || '08:00');
+          setVal('ncfg-quota5hWarnPct', thr.quota5hWarnPct ?? 25);
+          setVal('ncfg-quota5hCriticalPct', thr.quota5hCriticalPct ?? 10);
+          setVal('ncfg-contextWarnPct', thr.contextWarnPct ?? 75);
+          setChk('ncat-modelMismatch', cats.modelMismatch !== false);
+          setChk('ncat-quotaLow', cats.quotaLow !== false);
+          setChk('ncat-quotaAnomaly', cats.quotaAnomaly !== false);
+          setChk('ncat-contextCompact', cats.contextCompact !== false);
+          setChk('ncat-calibrationStale', cats.calibrationStale !== false);
+          setChk('ncat-matrixExpired', Boolean(cats.matrixExpired));
+        }
 
         // Toast cards for newly arrived unread items
         const canToast = Boolean(notif.enabled) && Boolean(ncfg.showToastCards !== false) && !notif.quiet_active;
         let newToastCount = 0;
         items.forEach((item) => {
-          if (!item.read && !seenToastIds.has(item.id)) {
+          if (!item.read && !optimisticRead.has(item.id) && !seenToastIds.has(item.id)) {
             seenToastIds.add(item.id);
             if (canToast && (notifInitialized || String(item.id).startsWith('test:') || item.severity === 'critical')) {
               showToastCard(item, Number(ncfg.toastDurationSec ?? 8));
@@ -1784,39 +1890,21 @@
             }
           }
         });
-        if (newToastCount > 0 && ncfg.soundEnabled) playNotifChime();
+        if (newToastCount > 0 && ncfg.soundEnabled) playNotifSound(ncfg.soundPreset || 'chime', ncfg.soundVolume ?? 0.5);
         notifInitialized = true;
       }
 
-      const notifBackdrop = document.getElementById('notif-drawer-backdrop');
-      document.getElementById('btn-notif-bell').addEventListener('click', () => notifBackdrop.classList.add('open'));
-      document.getElementById('btn-notif-close').addEventListener('click', () => notifBackdrop.classList.remove('open'));
-      notifBackdrop.addEventListener('click', (e) => { if (e.target === notifBackdrop) notifBackdrop.classList.remove('open'); });
-      document.getElementById('btn-notif-go-cfg').addEventListener('click', () => {
-        notifBackdrop.classList.remove('open');
-        const btn = document.querySelector('.nav-tab[data-tab="config"]');
-        if (btn) btn.click();
-      });
-      document.getElementById('btn-notif-mark-all').addEventListener('click', async () => {
-        const ids = ((lastState && lastState.notifications && lastState.notifications.items) || []).map((x) => x.id);
-        await callTool('app_notification_action', { action: 'mark_all_read', ids });
-        loadDashboard();
-      });
-      document.getElementById('btn-notif-restore').addEventListener('click', async () => {
-        await callTool('app_notification_action', { action: 'clear_dismissed' });
-        loadDashboard();
-      });
-      document.getElementById('btn-notif-test').addEventListener('click', async () => {
-        await callTool('app_notification_action', { action: 'test' });
-        loadDashboard();
-      });
-      document.getElementById('btn-save-notif').addEventListener('click', async () => {
+      async function saveNotifConfig(silent) {
+        notifCfgLockUntil = Date.now() + 2500;
+        const vol = Math.max(0.1, Math.min(1.0, (Number(document.getElementById('ncfg-soundVolume').value) || 50) / 100));
         await callTool('app_update_settings', {
           patch: {
             notifications: {
               enabled: document.getElementById('ncfg-enabled').checked,
               showToastCards: document.getElementById('ncfg-showToastCards').checked,
               soundEnabled: document.getElementById('ncfg-soundEnabled').checked,
+              soundPreset: document.getElementById('ncfg-soundPreset').value || 'chime',
+              soundVolume: vol,
               quietHoursEnabled: document.getElementById('ncfg-quietHoursEnabled').checked,
               toastDurationSec: Math.max(0, Math.min(60, Number(document.getElementById('ncfg-toastDurationSec').value) || 0)),
               quietHoursStart: document.getElementById('ncfg-quietHoursStart').value || '22:00',
@@ -1837,9 +1925,78 @@
             },
           },
         });
-        document.getElementById('notif-settings-status').textContent = 'Configurações de notificações salvas.';
-        setTimeout(() => { document.getElementById('notif-settings-status').textContent = ''; }, 2200);
+        const st = document.getElementById('notif-settings-status');
+        if (st) {
+          st.textContent = silent ? 'Salvo automaticamente.' : 'Configurações de notificações salvas.';
+          setTimeout(() => { st.textContent = ''; }, 2000);
+        }
+      }
+
+      const notifBackdrop = document.getElementById('notif-drawer-backdrop');
+      document.getElementById('btn-notif-bell').addEventListener('click', () => notifBackdrop.classList.add('open'));
+      document.getElementById('btn-notif-close').addEventListener('click', () => notifBackdrop.classList.remove('open'));
+      notifBackdrop.addEventListener('click', (e) => { if (e.target === notifBackdrop) notifBackdrop.classList.remove('open'); });
+      document.getElementById('btn-notif-tab-active').addEventListener('click', () => {
+        notifDrawerTab = 'active';
+        document.getElementById('btn-notif-tab-active').classList.add('active');
+        document.getElementById('btn-notif-tab-history').classList.remove('active');
+        renderNotifDrawerBody();
+      });
+      document.getElementById('btn-notif-tab-history').addEventListener('click', () => {
+        notifDrawerTab = 'history';
+        document.getElementById('btn-notif-tab-history').classList.add('active');
+        document.getElementById('btn-notif-tab-active').classList.remove('active');
+        renderNotifDrawerBody();
+      });
+      document.getElementById('btn-notif-go-cfg').addEventListener('click', () => {
+        notifBackdrop.classList.remove('open');
+        const btn = document.querySelector('.nav-tab[data-tab="config"]');
+        if (btn) btn.click();
+      });
+      document.getElementById('btn-notif-mark-all').addEventListener('click', () => {
+        const ids = ((lastState && lastState.notifications && lastState.notifications.items) || []).map((x) => x.id);
+        ids.forEach((id) => optimisticRead.add(id));
+        renderNotifDrawerBody();
+        applyOptimisticBadgeDelta();
+        callTool('app_notification_action', { action: 'mark_all_read', ids }).catch(() => {});
+      });
+      document.getElementById('btn-notif-restore').addEventListener('click', async () => {
+        optimisticDismissed.clear();
+        await callTool('app_notification_action', { action: 'clear_dismissed' });
         loadDashboard();
+      });
+      document.getElementById('btn-notif-clear-hist').addEventListener('click', async () => {
+        await callTool('app_notification_action', { action: 'clear_history' });
+        loadDashboard();
+      });
+      document.getElementById('btn-notif-test').addEventListener('click', async () => {
+        await callTool('app_notification_action', { action: 'test' });
+        loadDashboard();
+      });
+      document.getElementById('btn-notif-play-sound').addEventListener('click', () => {
+        const preset = document.getElementById('ncfg-soundPreset').value || 'chime';
+        const vol = (Number(document.getElementById('ncfg-soundVolume').value) || 50) / 100;
+        playNotifSound(preset, vol);
+      });
+      document.getElementById('ncfg-soundVolume').addEventListener('input', (e) => {
+        const vLbl = document.getElementById('ncfg-soundVolume-lbl');
+        if (vLbl) vLbl.textContent = `${e.target.value}%`;
+      });
+      document.getElementById('btn-save-notif').addEventListener('click', () => saveNotifConfig(false));
+      [
+        'ncfg-enabled', 'ncfg-showToastCards', 'ncfg-soundEnabled', 'ncfg-quietHoursEnabled',
+        'ncfg-soundPreset', 'ncfg-soundVolume', 'ncfg-toastDurationSec', 'ncfg-quietHoursStart',
+        'ncfg-quietHoursEnd', 'ncfg-quota5hWarnPct', 'ncfg-quota5hCriticalPct', 'ncfg-contextWarnPct',
+        'ncat-modelMismatch', 'ncat-quotaLow', 'ncat-quotaAnomaly', 'ncat-contextCompact',
+        'ncat-calibrationStale', 'ncat-matrixExpired',
+      ].forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener('change', () => {
+          notifCfgLockUntil = Date.now() + 2500;
+          clearTimeout(notifSaveTimer);
+          notifSaveTimer = setTimeout(() => saveNotifConfig(true).catch(() => {}), 200);
+        });
       });
 
       let lastSyncVersion = '';

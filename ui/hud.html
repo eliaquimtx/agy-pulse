@@ -499,11 +499,21 @@
           card.innerHTML =
             `<div class="notif-card-head"><span class="notif-card-title">${esc(item.title)}</span><button class="btn btn-xs n-dis" type="button">✕</button></div>` +
             `<div class="notif-card-body">${esc(item.body)}</div>` +
-            `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(item.timestamp))}</span></div>`;
-          card.querySelector('.n-dis').addEventListener('click', async () => {
-            await apiPost('/api/notifications/action', { action: 'dismiss', id: item.id });
-            app.refreshAll();
+            `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(item.timestamp))}</span>` +
+            `${!item.read ? '<button class="btn btn-xs n-read" type="button">Lida</button>' : ''}</div>`;
+          card.querySelector('.n-dis').addEventListener('click', () => {
+            card.remove();
+            apiPost('/api/notifications/action', { action: 'dismiss', id: item.id }).catch(() => {});
           });
+          const rb = card.querySelector('.n-read');
+          if (rb) {
+            rb.addEventListener('click', () => {
+              card.classList.remove('unread');
+              card.classList.add('read');
+              rb.remove();
+              apiPost('/api/notifications/action', { action: 'mark_read', id: item.id }).catch(() => {});
+            });
+          }
           nList.appendChild(card);
         });
 

@@ -49,6 +49,7 @@ def load_notification_state(settings_path: Path | None = None) -> dict[str, Any]
         "dismissed": [],
         "read": [],
         "custom": [],
+        "history": [],
     }
     if not path.exists():
         return default_state
@@ -60,6 +61,7 @@ def load_notification_state(settings_path: Path | None = None) -> dict[str, Any]
             "dismissed": [str(x) for x in raw.get("dismissed", []) if x][-200:],
             "read": [str(x) for x in raw.get("read", []) if x][-200:],
             "custom": [x for x in raw.get("custom", []) if isinstance(x, dict)][-20:],
+            "history": [x for x in raw.get("history", []) if isinstance(x, dict)][-150:],
         }
     except (OSError, json.JSONDecodeError):
         return default_state
@@ -75,6 +77,7 @@ def save_notification_state(
         "dismissed": [str(x) for x in state.get("dismissed", []) if x][-200:],
         "read": [str(x) for x in state.get("read", []) if x][-200:],
         "custom": [x for x in state.get("custom", []) if isinstance(x, dict)][-20:],
+        "history": [x for x in state.get("history", []) if isinstance(x, dict)][-150:],
         "updatedAt": _now_utc_iso(),
     }
     fd, tmp_name = tempfile.mkstemp(prefix=".notif-", suffix=".tmp", dir=str(path.parent))
@@ -386,6 +389,43 @@ def build_notifications(
     items.sort(key=lambda x: (_SEVERITY_ORDER.get(str(x.get("severity")), 9), str(x.get("timestamp") or "")))
     unread_count = sum(1 for x in items if not x.get("read"))
 
+    # Persist newly seen notifications into chronological history (without churn when unchanged)
+    history: list[dict[str, Any]] = list(persisted.get("history", []))
+    by_hist_id = {str(h.get("id")): h for h in history if isinstance(h, dict) and h.get("id")}
+    history_changed = False
+    for it in items:
+        iid = str(it.get("id") or "")
+        if not iid:
+            continue
+        if iid not in by_hist_id:
+            rec = {
+                "id": iid,
+                "category": it.get("category", "info"),
+                "severity": it.get("severity", "info"),
+                "title": it.get("title", ""),
+                "body": it.get("body", ""),
+                "timestamp": it.get("timestamp", now_iso),
+                "sent_at": now_iso,
+                "status": "read" if it.get("read") else "active",
+            }
+            history.append(rec)
+            by_hist_id[iid] = rec
+            history_changed = True
+    if history_changed:
+        persisted["history"] = history[-150:]
+        try:
+            save_notification_state(persisted, settings_path=settings_path)
+        except OSError:
+            pass
+
+    history_out = list(reversed(history[-150:]))
+    for h in history_out:
+        hid = str(h.get("id") or "")
+        if hid in dismissed:
+            h["status"] = "dismissed"
+        elif hid in read_ids:
+            h["status"] = "read"
+
     return {
         "enabled": enabled,
         "quiet_active": quiet_active,
@@ -393,6 +433,8 @@ def build_notifications(
         "total_count": len(items),
         "dismissed_count": len(dismissed),
         "items": items,
+        "history": history_out,
+        "history_count": len(history_out),
         "config": notif_cfg,
     }
 
@@ -404,6 +446,7 @@ def handle_notification_action(
     action = str(payload.get("action") or "").strip().lower()
     notif_id = str(payload.get("id") or "").strip()
     state = load_notification_state(settings_path)
+    now_iso = _now_utc_iso()
 
     if action == "dismiss" and notif_id:
         if notif_id not in state["dismissed"]:
@@ -411,33 +454,57 @@ def handle_notification_action(
         if notif_id not in state["read"]:
             state["read"].append(notif_id)
         state["custom"] = [c for c in state["custom"] if str(c.get("id")) != notif_id]
+        for h in state["history"]:
+            if str(h.get("id")) == notif_id:
+                h["status"] = "dismissed"
+                h["dismissed_at"] = now_iso
     elif action == "mark_read" and notif_id:
         if notif_id not in state["read"]:
             state["read"].append(notif_id)
+        for h in state["history"]:
+            if str(h.get("id")) == notif_id and h.get("status") != "dismissed":
+                h["status"] = "read"
     elif action == "mark_all_read":
         ids = payload.get("ids") or []
         for i in ids:
             sid = str(i).strip()
             if sid and sid not in state["read"]:
                 state["read"].append(sid)
+        read_set = set(state["read"])
+        for h in state["history"]:
+            if str(h.get("id")) in read_set and h.get("status") != "dismissed":
+                h["status"] = "read"
     elif action == "clear_dismissed":
         state["dismissed"] = []
+    elif action == "clear_history":
+        state["history"] = []
     elif action == "test":
-        ts = _now_utc_iso()
+        ts = now_iso
         tid = f"test:{int(datetime.now(timezone.utc).timestamp() * 1000)}"
-        state["custom"].append(
+        item = {
+            "id": tid,
+            "category": "info",
+            "severity": "success",
+            "title": "Notificação de Teste — Agy Pulse",
+            "body": "Os cards de notificação estão ativos e sincronizados entre Dashboard, Side Panel e Popup.",
+            "timestamp": ts,
+            "action": {
+                "type": "switch_tab",
+                "label": "Abrir Config",
+                "payload": {"tab": "config"},
+            },
+        }
+        state["custom"].append(item)
+        state["history"].append(
             {
                 "id": tid,
                 "category": "info",
                 "severity": "success",
-                "title": "Notificação de Teste — Agy Pulse",
-                "body": "Os cards de notificação estão ativos e sincronizados entre Dashboard, Side Panel e Popup.",
+                "title": item["title"],
+                "body": item["body"],
                 "timestamp": ts,
-                "action": {
-                    "type": "switch_tab",
-                    "label": "Abrir Config",
-                    "payload": {"tab": "config"},
-                },
+                "sent_at": ts,
+                "status": "active",
             }
         )
     else:

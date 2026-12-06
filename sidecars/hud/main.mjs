@@ -450,7 +450,9 @@ export async function startLoopbackServer(options = {}) {
         return;
       }
       if (method === 'GET' && pathname === '/api/global') {
-        sendJson(res, 200, await handlers.global());
+        const out = await handlers.global();
+        lastWatchedStamp = currentSyncStamp();
+        sendJson(res, 200, out);
         return;
       }
       if (method === 'GET' && pathname === '/api/events') {

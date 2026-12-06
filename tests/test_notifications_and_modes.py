@@ -79,6 +79,26 @@ class TestNotificationsAndPopupModes(unittest.TestCase):
             notifications.handle_notification_action({"action": "test"}, settings_path=cfg_path)
             out4 = notifications.build_notifications(fake_global, settings=cfg, settings_path=cfg_path, now=now)
             self.assertTrue(any(str(i["id"]).startswith("test:") for i in out4["items"]))
+            self.assertGreaterEqual(len(out4["history"]), 2)
+            # Dismissed item remains in history with status='dismissed'
+            hist_first = next((h for h in out4["history"] if h["id"] == first_id), None)
+            self.assertIsNotNone(hist_first)
+            self.assertEqual(hist_first["status"], "dismissed")
+
+            notifications.handle_notification_action({"action": "clear_history"}, settings_path=cfg_path)
+            state_after = notifications.load_notification_state(cfg_path)
+            self.assertEqual(state_after["history"], [])
+
+            # Sound preset & volume persist across save/load
+            saved_cfg = settings.save_settings(
+                {"notifications": {"soundEnabled": True, "soundPreset": "double", "soundVolume": 0.75}},
+                cfg_path,
+            )
+            reloaded = settings.load_settings(cfg_path)
+            self.assertEqual(reloaded["notifications"]["soundPreset"], "double")
+            self.assertAlmostEqual(float(reloaded["notifications"]["soundVolume"]), 0.75, places=2)
+            self.assertTrue(reloaded["notifications"]["soundEnabled"])
+            _ = saved_cfg
 
     def test_quiet_hours_sao_paulo_overnight(self) -> None:
         cfg = {"quietHoursEnabled": True, "quietHoursStart": "22:00", "quietHoursEnd": "08:00"}

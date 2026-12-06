@@ -6,7 +6,7 @@ import random
 import sqlite3
 from datetime import datetime, timezone
 
-from core import pricing, quota
+from core import pricing, quota, taxonomy
 
 LAMBDA_PROFILES: dict[str, float] = {
     "economic": 0.60,
@@ -513,7 +513,330 @@ def update_bandit_state(
         ],
     )
     conn.commit()
+    _update_hierarchy_state(
+        conn,
+        parsed_rows=parsed_rows,
+        checklist_ratings=checklist_ratings,
+        prompt_ratings=prompt_ratings,
+        latest_ts=latest_ts,
+        matrix=matrix,
+        gamma=gamma,
+        now_iso=now_iso,
+    )
     return len(arms)
+
+
+_HIER_SHRINKAGE_KAPPA = 6.0
+
+
+def _update_hierarchy_state(
+    conn: sqlite3.Connection,
+    parsed_rows: list[tuple[dict[str, object], datetime | None]],
+    checklist_ratings: dict[int, int],
+    prompt_ratings: dict[tuple[str, int], int],
+    latest_ts: datetime | None,
+    matrix: dict[str, object],
+    gamma: float,
+    now_iso: str,
+) -> int:
+    """Populate bandit_hierarchy_state across L1 (task_category), L2 (step_category), and L3 (archetype)."""
+    from core import transcript as _tr_mod
+
+    # Ensure checklist_steps.step_category and tasks.task_category are populated lazily if missing
+    uncat_steps = conn.execute(
+        "SELECT COUNT(*) AS c FROM checklist_steps WHERE COALESCE(step_category, '') = ''"
+    ).fetchone()
+    uncat_tasks = conn.execute(
+        "SELECT COUNT(*) AS c FROM tasks WHERE COALESCE(task_category, '') = ''"
+    ).fetchone()
+    if (uncat_steps and int(uncat_steps["c"]) > 0) or (uncat_tasks and int(uncat_tasks["c"]) > 0):
+        _tr_mod.backfill_taxonomy_categories(conn, force=False)
+
+    # Load step_category map for checklist_steps and task_category map for tasks
+    step_cat_by_id: dict[int, str] = {
+        int(r["id"]): str(r["step_category"] or "backend_logic")
+        for r in conn.execute("SELECT id, step_category FROM checklist_steps").fetchall()
+    }
+    task_cat_by_key: dict[tuple[str, int], str] = {}
+    for r in conn.execute(
+        "SELECT conversation_id, task_seq, task_category FROM tasks WHERE COALESCE(task_category, '') != ''"
+    ).fetchall():
+        task_cat_by_key[(str(r["conversation_id"]), int(r["task_seq"]))] = str(r["task_category"])
+
+    active_acc_row = conn.execute("SELECT id FROM accounts WHERE is_active = 1 LIMIT 1").fetchone()
+    active_acc_id = str(active_acc_row["id"]) if active_acc_row else "acc-1"
+
+    hier: dict[tuple[str, str, str, str], dict[str, float | int | str]] = {}
+
+    def _accumulate(
+        scope_level: str,
+        scope_key: str,
+        context_bucket: str,
+        model_id: str,
+        tier: str,
+        success: float,
+        obs_weight: float,
+        cost_usd: float,
+        quota_5h_pct: float,
+        is_direct_vote: bool,
+        is_inherited_vote: bool,
+        steps_in_unit: float = 1.0,
+        turns_in_unit: float = 1.0,
+    ) -> None:
+        key = (scope_level, scope_key, context_bucket, model_id)
+        st = hier.get(key)
+        if st is None:
+            hier[key] = {
+                "tier": tier,
+                "alpha": 1.0 + success * obs_weight,
+                "beta": 1.0 + (1.0 - success) * obs_weight,
+                "n_samples": 1,
+                "n_direct_votes": 1 if is_direct_vote else 0,
+                "n_inherited_votes": 1 if is_inherited_vote else 0,
+                "ewma_cost_usd": cost_usd,
+                "ewma_quota_5h_pct": quota_5h_pct,
+                "avg_steps_per_unit": steps_in_unit,
+                "avg_turns_per_unit": turns_in_unit,
+            }
+        else:
+            st["alpha"] = 1.0 + (float(st["alpha"]) - 1.0) * gamma + success * obs_weight
+            st["beta"] = 1.0 + (float(st["beta"]) - 1.0) * gamma + (1.0 - success) * obs_weight
+            st["n_samples"] = int(st["n_samples"]) + 1
+            if is_direct_vote:
+                st["n_direct_votes"] = int(st["n_direct_votes"]) + 1
+            if is_inherited_vote:
+                st["n_inherited_votes"] = int(st["n_inherited_votes"]) + 1
+            st["ewma_cost_usd"] = gamma * float(st["ewma_cost_usd"]) + (1.0 - gamma) * cost_usd
+            st["ewma_quota_5h_pct"] = gamma * float(st["ewma_quota_5h_pct"]) + (1.0 - gamma) * quota_5h_pct
+            n_cur = int(st["n_samples"])
+            st["avg_steps_per_unit"] = (
+                (float(st["avg_steps_per_unit"]) * (n_cur - 1) + steps_in_unit) / n_cur
+            )
+            st["avg_turns_per_unit"] = (
+                (float(st["avg_turns_per_unit"]) * (n_cur - 1) + turns_in_unit) / n_cur
+            )
+
+    # Accumulators for L2 (checklist step units) and L1 (whole root task units)
+    step_units: dict[tuple[str, int, int], list[tuple[dict[str, object], datetime | None, float, str, float, float]]] = {}
+    root_units: dict[tuple[str, int], list[tuple[dict[str, object], datetime | None, float, str, float, float]]] = {}
+
+    for item, ts in parsed_rows:
+        model_id = str(item.get("model_id") or "").strip().lower()
+        if not model_id:
+            continue
+        archetype = str(item.get("task_archetype") or "chat").strip().lower() or "chat"
+        bucket = context_bucket_for_tokens(int(item.get("context_after_tokens") or 0))
+        spec = pricing.resolve_model(model_id, matrix)
+        tier = str(item.get("tier") or "").strip().upper()
+        if tier not in ("T1", "T2", "T3", "T4"):
+            tier = spec.tier if spec.tier in ("T1", "T2", "T3", "T4") else "unknown"
+
+        eff_rating, rating_src = resolve_effective_rating(item, checklist_ratings, prompt_ratings)
+        success, _ = compute_task_reward(
+            item,
+            max_cost_ref=1.0,
+            lam=0.0,
+            effective_rating=eff_rating,
+            rating_source=rating_src,
+        )
+        raw_cost = max(
+            0.0,
+            float(item.get("usd_equivalent") or 0.0)
+            + float(item.get("subagent_usd_equivalent") or 0.0),
+        )
+        q_info = quota.estimate_task_quota_deltas(conn, active_acc_id, spec.pool, raw_cost, model_id=model_id)
+        q_pct = float(q_info.get("pct_5h") or 0.0)
+
+        age_days = 0.0
+        if latest_ts is not None and ts is not None:
+            age_days = max(0.0, (latest_ts - ts).total_seconds() / 86400.0)
+        time_weight = 0.5 ** (age_days / _HALF_LIFE_DAYS)
+        vote_mult = 1.0 if rating_src == "direct" else (0.65 if rating_src in ("checklist", "prompt") else 0.85)
+        obs_w = time_weight * vote_mult
+        turns = max(1, int(item.get("inference_calls") or 1))
+
+        # Level 3: archetype (both context-specific bucket and 'all')
+        for bkt in (bucket, "all"):
+            _accumulate(
+                "archetype",
+                archetype,
+                bkt,
+                model_id,
+                tier,
+                success,
+                obs_w,
+                raw_cost,
+                q_pct,
+                is_direct_vote=(rating_src == "direct"),
+                is_inherited_vote=(rating_src in ("checklist", "prompt")),
+                steps_in_unit=1.0,
+                turns_in_unit=float(turns),
+            )
+
+        conv_id = str(item.get("conversation_id") or "")
+        tseq = int(item.get("task_seq") or 0)
+        rseq = int(item.get("root_task_seq") or 0) or tseq
+        cs_id = item.get("checklist_step_id")
+        if cs_id is not None:
+            step_units.setdefault((conv_id, rseq, int(cs_id)), []).append(
+                (item, ts, success, rating_src, raw_cost, q_pct)
+            )
+        root_units.setdefault((conv_id, rseq), []).append(
+            (item, ts, success, rating_src, raw_cost, q_pct)
+        )
+
+    # Level 2: checklist step categories (aggregated per checklist step unit)
+    for (conv_id, rseq, cs_id), entries in sorted(
+        step_units.items(),
+        key=lambda kv: max((e[1] for e in kv[1] if e[1] is not None), default=datetime.min.replace(tzinfo=timezone.utc)),
+    ):
+        step_cat = step_cat_by_id.get(cs_id, "backend_logic")
+        usd_by_model: dict[str, float] = {}
+        total_usd = 0.0
+        total_q = 0.0
+        latest_unit_ts: datetime | None = None
+        for it, ts, _s, _rsrc, r_usd, r_q in entries:
+            mid = str(it.get("model_id") or "").strip().lower()
+            usd_by_model[mid] = usd_by_model.get(mid, 0.0) + max(0.0001, r_usd)
+            total_usd += r_usd
+            total_q += r_q
+            if ts is not None and (latest_unit_ts is None or ts > latest_unit_ts):
+                latest_unit_ts = ts
+        dom_model = max(usd_by_model.items(), key=lambda kv: kv[1])[0]
+        spec = pricing.resolve_model(dom_model, matrix)
+        tier = spec.tier if spec.tier in ("T1", "T2", "T3", "T4") else "unknown"
+
+        direct_step_rating = checklist_ratings.get(cs_id)
+        inherited_prompt_rating = prompt_ratings.get((conv_id, rseq))
+        if direct_step_rating in (1, -1):
+            unit_success = 0.96 if direct_step_rating > 0 else 0.04
+            vote_mult = 1.0
+            is_dir, is_inh = True, False
+        elif inherited_prompt_rating in (1, -1):
+            unit_success = 0.90 if inherited_prompt_rating > 0 else 0.10
+            vote_mult = 0.65
+            is_dir, is_inh = False, True
+        else:
+            unit_success = sum(e[2] for e in entries) / max(1, len(entries))
+            vote_mult = 0.85
+            is_dir, is_inh = False, False
+
+        age_days = 0.0
+        if latest_ts is not None and latest_unit_ts is not None:
+            age_days = max(0.0, (latest_ts - latest_unit_ts).total_seconds() / 86400.0)
+        obs_w = (0.5 ** (age_days / _HALF_LIFE_DAYS)) * vote_mult
+
+        _accumulate(
+            "step_category",
+            step_cat,
+            "all",
+            dom_model,
+            tier,
+            unit_success,
+            obs_w,
+            total_usd,
+            total_q,
+            is_direct_vote=is_dir,
+            is_inherited_vote=is_inh,
+            steps_in_unit=1.0,
+            turns_in_unit=float(len(entries)),
+        )
+
+    # Level 1: whole root task categories (aggregated per (conversation_id, root_task_seq))
+    for (conv_id, rseq), entries in sorted(
+        root_units.items(),
+        key=lambda kv: max((e[1] for e in kv[1] if e[1] is not None), default=datetime.min.replace(tzinfo=timezone.utc)),
+    ):
+        first_item = entries[0][0]
+        t_cat = task_cat_by_key.get((conv_id, int(first_item.get("task_seq") or rseq)), "")
+        if not t_cat:
+            t_cat = taxonomy.classify_task_category(
+                str(first_item.get("prompt_preview") or ""),
+                archetypes=[str(e[0].get("task_archetype") or "") for e in entries],
+            )
+        usd_by_model = {}
+        total_usd = 0.0
+        total_q = 0.0
+        distinct_steps: set[int] = set()
+        latest_unit_ts = None
+        for it, ts, _s, _rsrc, r_usd, r_q in entries:
+            mid = str(it.get("model_id") or "").strip().lower()
+            usd_by_model[mid] = usd_by_model.get(mid, 0.0) + max(0.0001, r_usd)
+            total_usd += r_usd
+            total_q += r_q
+            if it.get("checklist_step_id") is not None:
+                distinct_steps.add(int(it["checklist_step_id"]))
+            if ts is not None and (latest_unit_ts is None or ts > latest_unit_ts):
+                latest_unit_ts = ts
+        dom_model = max(usd_by_model.items(), key=lambda kv: kv[1])[0]
+        spec = pricing.resolve_model(dom_model, matrix)
+        tier = spec.tier if spec.tier in ("T1", "T2", "T3", "T4") else "unknown"
+
+        direct_prompt_rating = prompt_ratings.get((conv_id, rseq))
+        if direct_prompt_rating in (1, -1):
+            unit_success = 0.96 if direct_prompt_rating > 0 else 0.04
+            vote_mult = 1.0
+            is_dir = True
+        else:
+            unit_success = sum(e[2] for e in entries) / max(1, len(entries))
+            vote_mult = 0.85
+            is_dir = False
+
+        age_days = 0.0
+        if latest_ts is not None and latest_unit_ts is not None:
+            age_days = max(0.0, (latest_ts - latest_unit_ts).total_seconds() / 86400.0)
+        obs_w = (0.5 ** (age_days / _HALF_LIFE_DAYS)) * vote_mult
+
+        _accumulate(
+            "task_category",
+            t_cat,
+            "all",
+            dom_model,
+            tier,
+            unit_success,
+            obs_w,
+            total_usd,
+            total_q,
+            is_direct_vote=is_dir,
+            is_inherited_vote=False,
+            steps_in_unit=float(max(1, len(distinct_steps))),
+            turns_in_unit=float(len(entries)),
+        )
+
+    conn.execute("DELETE FROM bandit_hierarchy_state")
+    conn.executemany(
+        """
+        INSERT INTO bandit_hierarchy_state(
+            scope_level, scope_key, context_bucket, tier, model_id,
+            alpha, beta, n_samples, n_direct_votes, n_inherited_votes,
+            ewma_cost_usd, ewma_quota_5h_pct, avg_steps_per_unit, avg_turns_per_unit,
+            updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                sl,
+                sk,
+                cb,
+                str(st["tier"]),
+                mid,
+                round(float(st["alpha"]), 6),
+                round(float(st["beta"]), 6),
+                int(st["n_samples"]),
+                int(st["n_direct_votes"]),
+                int(st["n_inherited_votes"]),
+                round(float(st["ewma_cost_usd"]), 6),
+                round(float(st["ewma_quota_5h_pct"]), 4),
+                round(float(st["avg_steps_per_unit"]), 2),
+                round(float(st["avg_turns_per_unit"]), 2),
+                now_iso,
+            )
+            for (sl, sk, cb, mid), st in hier.items()
+        ],
+    )
+    conn.commit()
+    return len(hier)
 
 
 def _count_primary_tasks_and_latest(conn: sqlite3.Connection) -> tuple[int, str]:
@@ -990,4 +1313,387 @@ def recommend_model(
         "rankings": rankings,
         "observed_tasks": total_tasks,
         "min_tasks": min_tasks,
+    }
+
+
+def _load_hierarchy_arms(
+    conn: sqlite3.Connection,
+    scope_level: str,
+    scope_key: str,
+    context_bucket: str = "all",
+) -> dict[str, dict[str, object]]:
+    rows = conn.execute(
+        """
+        SELECT scope_level, scope_key, context_bucket, tier, model_id,
+               alpha, beta, n_samples, n_direct_votes, n_inherited_votes,
+               ewma_cost_usd, ewma_quota_5h_pct, avg_steps_per_unit, avg_turns_per_unit
+        FROM bandit_hierarchy_state
+        WHERE scope_level = ? AND scope_key = ? AND context_bucket = ?
+        """,
+        (scope_level, scope_key, context_bucket),
+    ).fetchall()
+    return {str(r["model_id"]): dict(r) for r in rows}
+
+
+def _active_bwk_rem_by_pool(conn: sqlite3.Connection) -> tuple[str, dict[str, float | None]]:
+    active_acc_row = conn.execute("SELECT id FROM accounts WHERE is_active = 1 LIMIT 1").fetchone()
+    active_acc_id = str(active_acc_row["id"]) if active_acc_row else "acc-1"
+    rem_5h_by_pool: dict[str, float | None] = {"gemini": None, "claude_gpt": None}
+    try:
+        from core import accounts as _acc_mod
+
+        live_q = quota.compute_live_quota_status(conn, _acc_mod.list_accounts(conn))
+        for acc_q in live_q:
+            if acc_q.get("account_id") == active_acc_id:
+                for w in acc_q.get("windows") or []:  # type: ignore[union-attr]
+                    if w.get("window_type") == "5h" and w.get("calibrated"):
+                        rem_5h_by_pool[str(w.get("pool"))] = float(
+                            w.get("estimated_remaining_pct", w.get("snapshot_pct", 100.0))
+                        )
+    except Exception:
+        pass
+    return active_acc_id, rem_5h_by_pool
+
+
+def recommend_hierarchical(
+    conn: sqlite3.Connection,
+    matrix: dict[str, object],
+    scope_level: str = "step_category",
+    scope_key: str = "backend_logic",
+    context_tokens: int = 0,
+    lambda_profile: str = "balanced",
+    min_tasks: int = 10,
+) -> dict[str, object]:
+    """Recommend a model at L1 (task_category), L2 (step_category), or L3 (archetype)
+    using Hierarchical Empirical Bayes Shrinkage (HierTS) + BwK shadow pricing.
+    """
+    level = scope_level if scope_level in ("task_category", "step_category", "archetype") else "step_category"
+    key = str(scope_key or "").strip().lower()
+    if level in ("task_category", "step_category") and key not in taxonomy.CATEGORY_META:
+        key = "backend_logic"
+    if level == "archetype" and not key:
+        key = "code_edit"
+
+    bucket = context_bucket_for_tokens(context_tokens) if level == "archetype" else "all"
+    profile = lambda_profile if lambda_profile in LAMBDA_PROFILES else "balanced"
+    lam = LAMBDA_PROFILES[profile]
+
+    total_tasks, latest_task_ts = _count_primary_tasks_and_latest(conn)
+    hier_cnt_row = conn.execute("SELECT COUNT(*) AS c FROM bandit_hierarchy_state").fetchone()
+    hier_empty = int(hier_cnt_row["c"] or 0) == 0 if hier_cnt_row else True
+    if total_tasks > 0 and (hier_empty or _bandit_state_needs_refresh(conn, total_tasks, latest_task_ts)):
+        update_bandit_state(conn, matrix)
+
+    meta = taxonomy.category_meta(key) if level != "archetype" else {
+        "label": key,
+        "short_label": key,
+        "description": "",
+        "default_archetype": key,
+    }
+    default_arch = str(meta.get("default_archetype") or "code_edit")
+    default_tier = ARCHETYPE_DEFAULT_TIER.get(default_arch, "T2")
+    unit_label = (
+        "tarefa inteira"
+        if level == "task_category"
+        else ("passo do checklist" if level == "step_category" else "execução/arquétipo")
+    )
+
+    # Load direct arms + hierarchical parent chain for Empirical Bayes shrinkage
+    direct_arms = _load_hierarchy_arms(conn, level, key, bucket)
+    parent_arms: dict[str, dict[str, object]] = {}
+    parent_label = ""
+    if level == "archetype":
+        if bucket != "all":
+            parent_arms = _load_hierarchy_arms(conn, "archetype", key, "all")
+            parent_label = f"Arquétipo {key} (todos contextos)"
+    elif level == "step_category":
+        parent_arms = _load_hierarchy_arms(conn, "task_category", key, "all")
+        parent_label = f"Tarefa {meta['short_label']}"
+        if not parent_arms:
+            parent_arms = _load_hierarchy_arms(conn, "archetype", default_arch, "all")
+            parent_label = f"Arquétipo {default_arch}"
+    else:  # task_category
+        parent_arms = _load_hierarchy_arms(conn, "step_category", key, "all")
+        parent_label = f"Passos {meta['short_label']}"
+        if not parent_arms:
+            parent_arms = _load_hierarchy_arms(conn, "archetype", default_arch, "all")
+            parent_label = f"Arquétipo {default_arch}"
+
+    grandparent_arms = _load_hierarchy_arms(conn, "archetype", default_arch, "all")
+    candidate_ids = sorted(
+        {
+            mid
+            for mid in (set(direct_arms.keys()) | set(parent_arms.keys()) | set(grandparent_arms.keys()))
+            if _is_model_eligible(mid, matrix)
+        }
+    )
+
+    if total_tasks < min_tasks or not candidate_ids:
+        prior_tier, prior_model = _prior_model_for_tier(default_tier, matrix)
+        prior_spec = pricing.resolve_model(prior_model, matrix)
+        return {
+            "mode": "prior",
+            "maturity": "learning",
+            "scope_level": level,
+            "scope_key": key,
+            "scope_label": meta["label"],
+            "unit_label": unit_label,
+            "context_bucket": bucket,
+            "lambda_profile": profile,
+            "recommended_tier": prior_tier,
+            "recommended_model_id": prior_model,
+            "recommended_pool": prior_spec.pool,
+            "confidence": 0.0,
+            "arm_samples": 0,
+            "estimated_quota_5h_per_unit_pct": 0.0,
+            "estimated_unit_usd": 0.0,
+            "evidence_summary": f"Prior da model-matrix ({prior_model}) — sem observações elegíveis para {meta['label']}.",
+            "rankings": [],
+            "explainability": {
+                "scope_level": level,
+                "scope_key": key,
+                "scope_label": meta["label"],
+                "unit_label": unit_label,
+                "direct_samples": 0,
+                "direct_votes": 0,
+                "inherited_votes": 0,
+                "direct_success_pct": None,
+                "parent_source": "Prior global (model-matrix)",
+                "parent_shrinkage_pct": 100,
+                "parent_success_pct": None,
+                "bwk_pressure": 1.0,
+                "bwk_rem_5h_pct": None,
+                "avg_steps_per_unit": 1.0,
+                "avg_turns_per_unit": 1.0,
+                "summary_bullets": [
+                    f"Ainda não há amostras suficientes em {meta['label']}; usando prior seguro {prior_model} ({prior_tier})."
+                ],
+            },
+        }
+
+    active_acc_id, rem_5h_by_pool = _active_bwk_rem_by_pool(conn)
+    tier_priors = _tier_aggregate_priors(conn)
+
+    # Pre-calculate effective quota per unit across candidates to normalize BwK penalty
+    raw_costs: dict[str, tuple[float, float, str, dict[str, object]]] = {}
+    for mid in candidate_ids:
+        d_arm = direct_arms.get(mid)
+        p_arm = parent_arms.get(mid) or grandparent_arms.get(mid)
+        spec = pricing.resolve_model(mid, matrix)
+        unit_usd = (
+            float(d_arm["ewma_cost_usd"])
+            if (d_arm and float(d_arm.get("ewma_cost_usd") or 0.0) > 0.0)
+            else float(p_arm.get("ewma_cost_usd") or 0.0) if p_arm else 0.0
+        )
+        q_info = quota.estimate_task_quota_deltas(conn, active_acc_id, spec.pool, unit_usd, model_id=mid)
+        q_pct = float(q_info.get("pct_5h") or 0.0)
+        if q_pct <= 0.0 and d_arm:
+            q_pct = float(d_arm.get("ewma_quota_5h_pct") or 0.0)
+        mult = _POOL_QUOTA_MULTIPLIER.get(spec.pool, 1.0)
+        eff_q = (q_pct if q_pct > 0.0 else unit_usd) * mult
+        raw_costs[mid] = (unit_usd, eff_q, spec.pool, q_info)
+
+    quota_scale_ref = max(2.0, max((v[1] for v in raw_costs.values()), default=0.0))
+
+    scored_rows: list[dict[str, object]] = []
+    for mid in candidate_ids:
+        spec = pricing.resolve_model(mid, matrix)
+        arm_tier = spec.tier if spec.tier in ("T1", "T2", "T3", "T4") else "T2"
+        d_arm = direct_arms.get(mid)
+        p_arm = parent_arms.get(mid)
+        gp_arm = grandparent_arms.get(mid)
+
+        d_n = int(d_arm["n_samples"]) if d_arm else 0
+        d_alpha = float(d_arm["alpha"]) if d_arm else 1.0
+        d_beta = float(d_arm["beta"]) if d_arm else 1.0
+        d_direct_votes = int(d_arm["n_direct_votes"]) if d_arm else 0
+        d_inherited_votes = int(d_arm["n_inherited_votes"]) if d_arm else 0
+        d_mean = (d_alpha / (d_alpha + d_beta)) if d_n > 0 else None
+
+        # Parent prior mean mu_parent (HierTS Empirical Bayes)
+        used_parent_src = parent_label
+        if p_arm and int(p_arm.get("n_samples") or 0) > 0:
+            pa, pb = float(p_arm["alpha"]), float(p_arm["beta"])
+            mu_parent = pa / max(0.01, pa + pb)
+        elif gp_arm and int(gp_arm.get("n_samples") or 0) > 0:
+            ga, gb = float(gp_arm["alpha"]), float(gp_arm["beta"])
+            mu_parent = ga / max(0.01, ga + gb)
+            used_parent_src = f"Arquétipo {default_arch}"
+        else:
+            tp_a, tp_b = tier_priors.get(arm_tier, (2.0, 1.0))
+            mu_parent = tp_a / max(0.01, tp_a + tp_b)
+            used_parent_src = f"Prior Tier {arm_tier}"
+
+        w_parent = _HIER_SHRINKAGE_KAPPA / (d_n + _HIER_SHRINKAGE_KAPPA)
+        # Blend direct evidence with shrunk parent pseudo-counts
+        alpha_eff = (d_alpha - 1.0) + 1.0 + w_parent * mu_parent * _HIER_SHRINKAGE_KAPPA
+        beta_eff = (d_beta - 1.0) + 1.0 + w_parent * (1.0 - mu_parent) * _HIER_SHRINKAGE_KAPPA
+        post_mean = alpha_eff / max(0.01, alpha_eff + beta_eff)
+        post_var = (alpha_eff * beta_eff) / (
+            ((alpha_eff + beta_eff) ** 2) * (alpha_eff + beta_eff + 1.0)
+        )
+        post_std = math.sqrt(max(0.0, post_var))
+        conservative_success = max(0.0, post_mean - 0.5 * post_std)
+
+        unit_usd, eff_q, arm_pool, q_info = raw_costs[mid]
+        q_pct = float(q_info.get("pct_5h") or 0.0)
+        rem_b = rem_5h_by_pool.get(arm_pool)
+        if rem_b is not None and rem_b < 80.0:
+            bwk_pressure = 1.0 + 1.5 * ((80.0 - max(0.0, rem_b)) / 80.0)
+        else:
+            bwk_pressure = 1.0
+        lam_eff = lam * bwk_pressure
+        norm_cost = eff_q / quota_scale_ref
+        score = conservative_success - lam_eff * norm_cost
+
+        avg_steps = float(d_arm["avg_steps_per_unit"]) if d_arm else (float(p_arm["avg_steps_per_unit"]) if p_arm else 1.0)
+        avg_turns = float(d_arm["avg_turns_per_unit"]) if d_arm else (float(p_arm["avg_turns_per_unit"]) if p_arm else 1.0)
+        q_per_resolved = round(q_pct / max(0.20, post_mean), 3) if q_pct > 0 else 0.0
+
+        scored_rows.append(
+            {
+                "model_id": mid,
+                "tier": arm_tier,
+                "pool": arm_pool,
+                "score": round(score, 4),
+                "posterior_success_rate": round(post_mean, 4),
+                "success_rate_pct": round(post_mean * 100.0, 1),
+                "direct_samples": d_n,
+                "direct_votes": d_direct_votes,
+                "inherited_votes": d_inherited_votes,
+                "direct_success_pct": round(d_mean * 100.0, 1) if d_mean is not None else None,
+                "parent_source": used_parent_src,
+                "parent_shrinkage_pct": int(round(w_parent * 100.0)),
+                "parent_success_pct": round(mu_parent * 100.0, 1),
+                "bwk_pressure": round(bwk_pressure, 2),
+                "bwk_rem_5h_pct": round(rem_b, 1) if rem_b is not None else None,
+                "effective_lambda": round(lam_eff, 3),
+                "unit_usd": round(unit_usd, 3),
+                "quota_5h_per_unit_pct": round(q_pct, 3),
+                "quota_5h_per_resolved_unit_pct": q_per_resolved,
+                "avg_steps_per_unit": round(avg_steps, 1),
+                "avg_turns_per_unit": round(avg_turns, 1),
+                "has_direct": 1 if d_n >= 2 else 0,
+            }
+        )
+
+    scored_rows.sort(key=lambda r: (int(r["has_direct"]), float(r["score"])), reverse=True)
+    best = scored_rows[0]
+    best_n = int(best["direct_samples"])
+    maturity = _maturity_for_samples(best_n)
+    confidence = round(min(1.0, best_n / 12.0), 3) if best_n > 0 else 0.15
+
+    bullets: list[str] = []
+    if best_n > 0:
+        vote_txt = (
+            f" · {best['direct_votes']} voto(s) direto(s)"
+            if int(best["direct_votes"]) > 0
+            else (f" · {best['inherited_votes']} voto(s) herdado(s)" if int(best["inherited_votes"]) > 0 else "")
+        )
+        bullets.append(
+            f"Evidência direta ({unit_label}): {best_n} amostra(s) · {best['direct_success_pct']}% acerto{vote_txt}"
+        )
+    else:
+        bullets.append(f"Evidência direta ({unit_label}): 0 amostras — herdando integralmente do nível pai")
+    bullets.append(
+        f"Shrinkage HierTS (κ={int(_HIER_SHRINKAGE_KAPPA)}): {best['parent_shrinkage_pct']}% de peso de {best['parent_source']} ({best['parent_success_pct']}% acerto)"
+    )
+    if best["bwk_rem_5h_pct"] is not None:
+        bullets.append(
+            f"Pressão BwK: {best['bwk_pressure']}x (cota 5h restante {best['bwk_rem_5h_pct']}% · λ_eff={best['effective_lambda']})"
+        )
+    else:
+        bullets.append(f"Pressão BwK: 1.0x (perfil {profile} · λ={lam:.2f})")
+
+    if level == "task_category":
+        scope_note = f" (média {best['avg_steps_per_unit']:.1f} passos · {best['avg_turns_per_unit']:.1f} execuções)"
+    elif level == "step_category":
+        scope_note = f" (média {best['avg_turns_per_unit']:.1f} execuções/passo)"
+    else:
+        scope_note = ""
+
+    evidence_summary = (
+        f"Para {unit_label} de {meta['label']}{scope_note}: {best['model_id']} ({best['tier']}) — "
+        f"{best['success_rate_pct']}% acerto combinado, ~{float(best['quota_5h_per_unit_pct']):.2f}% cota 5h "
+        f"(${float(best['unit_usd']):.2f})."
+    )
+
+    return {
+        "mode": "bandit",
+        "maturity": maturity,
+        "scope_level": level,
+        "scope_key": key,
+        "scope_label": meta["label"],
+        "unit_label": unit_label,
+        "context_bucket": bucket,
+        "lambda_profile": profile,
+        "recommended_tier": best["tier"],
+        "recommended_model_id": best["model_id"],
+        "recommended_pool": best["pool"],
+        "confidence": confidence,
+        "arm_samples": best_n,
+        "estimated_quota_5h_per_unit_pct": best["quota_5h_per_unit_pct"],
+        "estimated_quota_5h_per_resolved_unit_pct": best["quota_5h_per_resolved_unit_pct"],
+        "estimated_unit_usd": best["unit_usd"],
+        "avg_steps_per_unit": best["avg_steps_per_unit"],
+        "avg_turns_per_unit": best["avg_turns_per_unit"],
+        "evidence_summary": evidence_summary,
+        "rankings": scored_rows[:6],
+        "explainability": {
+            "scope_level": level,
+            "scope_key": key,
+            "scope_label": meta["label"],
+            "unit_label": unit_label,
+            "direct_samples": best_n,
+            "direct_votes": best["direct_votes"],
+            "inherited_votes": best["inherited_votes"],
+            "direct_success_pct": best["direct_success_pct"],
+            "parent_source": best["parent_source"],
+            "parent_shrinkage_pct": best["parent_shrinkage_pct"],
+            "parent_success_pct": best["parent_success_pct"],
+            "bwk_pressure": best["bwk_pressure"],
+            "bwk_rem_5h_pct": best["bwk_rem_5h_pct"],
+            "avg_steps_per_unit": best["avg_steps_per_unit"],
+            "avg_turns_per_unit": best["avg_turns_per_unit"],
+            "summary_bullets": bullets,
+        },
+    }
+
+
+def build_hierarchical_guide(
+    conn: sqlite3.Connection,
+    matrix: dict[str, object],
+    lambda_profile: str = "balanced",
+    context_tokens: int = 0,
+) -> dict[str, object]:
+    """Build 3-level recommendation summaries for the Recomendações tab."""
+    task_guide = [
+        recommend_hierarchical(
+            conn, matrix, scope_level="task_category", scope_key=cat,
+            context_tokens=context_tokens, lambda_profile=lambda_profile,
+        )
+        for cat in taxonomy.CANONICAL_CATEGORIES
+    ]
+    step_guide = [
+        recommend_hierarchical(
+            conn, matrix, scope_level="step_category", scope_key=cat,
+            context_tokens=context_tokens, lambda_profile=lambda_profile,
+        )
+        for cat in taxonomy.CANONICAL_CATEGORIES
+    ]
+    archetypes = ("code_edit", "debug", "ops", "research", "planning", "chat")
+    arch_guide = [
+        recommend_hierarchical(
+            conn, matrix, scope_level="archetype", scope_key=arch,
+            context_tokens=context_tokens, lambda_profile=lambda_profile,
+        )
+        for arch in archetypes
+    ]
+    task_guide.sort(key=lambda r: int(r.get("arm_samples") or 0), reverse=True)
+    step_guide.sort(key=lambda r: int(r.get("arm_samples") or 0), reverse=True)
+    return {
+        "task_categories": task_guide,
+        "step_categories": step_guide,
+        "archetypes": arch_guide,
+        "category_meta": taxonomy.CATEGORY_META,
     }

@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
-from core import counterfactual, pricing, quota
+from core import counterfactual, pricing, quota, taxonomy
 
 
 def _utc_now_iso() -> str:
@@ -159,20 +159,25 @@ def _upsert_checklist_steps(
     for idx, item in enumerate(steps):
         title = item["title"]
         norm = _normalize_step_title(title)
+        step_cat = taxonomy.classify_step_category(title)
         status = item["status"]
         conn.execute(
             """
             INSERT INTO checklist_steps(
                 conversation_id, root_task_seq, step_order, title, normalized_title,
-                status, first_seen_at, last_updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                step_category, status, first_seen_at, last_updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(conversation_id, root_task_seq, normalized_title) DO UPDATE SET
                 step_order = excluded.step_order,
                 title = excluded.title,
+                step_category = CASE
+                    WHEN excluded.step_category != '' THEN excluded.step_category
+                    ELSE checklist_steps.step_category
+                END,
                 status = excluded.status,
                 last_updated_at = excluded.last_updated_at
             """,
-            (conversation_id, int(root_task_seq), idx, title, norm, status, ts, ts),
+            (conversation_id, int(root_task_seq), idx, title, norm, step_cat, status, ts, ts),
         )
         row = conn.execute(
             "SELECT id, title FROM checklist_steps "
@@ -1518,11 +1523,108 @@ def backfill_checklist_steps(
                 )
                 tasks_linked += 1
 
+    tax_stats = backfill_taxonomy_categories(conn, force=force)
     conn.commit()
     return {
         "root_updated": root_updated,
         "steps_upserted": steps_upserted,
         "tasks_linked": tasks_linked,
+        "steps_categorized": tax_stats["steps_categorized"],
+        "tasks_categorized": tax_stats["tasks_categorized"],
+    }
+
+
+def backfill_taxonomy_categories(
+    conn: sqlite3.Connection,
+    force: bool = False,
+) -> dict[str, int]:
+    """Populate step_category on checklist_steps and task_category on tasks."""
+    steps_categorized = 0
+    tasks_categorized = 0
+
+    where_steps = "" if force else "WHERE COALESCE(step_category, '') = ''"
+    step_rows = conn.execute(
+        f"SELECT id, title FROM checklist_steps {where_steps}"
+    ).fetchall()
+    if step_rows:
+        arch_by_step: dict[int, list[str]] = {}
+        for r in conn.execute(
+            "SELECT checklist_step_id, task_archetype FROM tasks WHERE checklist_step_id IS NOT NULL"
+        ).fetchall():
+            sid = int(r["checklist_step_id"])
+            arch_by_step.setdefault(sid, []).append(str(r["task_archetype"] or ""))
+        for sr in step_rows:
+            sid = int(sr["id"])
+            cat = taxonomy.classify_step_category(
+                str(sr["title"] or ""),
+                archetypes=arch_by_step.get(sid),
+            )
+            conn.execute(
+                "UPDATE checklist_steps SET step_category = ? WHERE id = ?",
+                (cat, sid),
+            )
+            steps_categorized += 1
+
+    where_tasks = "" if force else "WHERE COALESCE(task_category, '') = ''"
+    pending_groups = conn.execute(
+        f"""
+        SELECT DISTINCT conversation_id,
+               CASE WHEN COALESCE(root_task_seq, 0) > 0 THEN root_task_seq ELSE task_seq END AS eff_root
+        FROM tasks
+        {where_tasks}
+        """
+    ).fetchall()
+    if pending_groups:
+        step_cats_by_root: dict[tuple[str, int], list[str]] = {}
+        for r in conn.execute(
+            "SELECT conversation_id, root_task_seq, step_category FROM checklist_steps "
+            "WHERE COALESCE(step_category, '') != ''"
+        ).fetchall():
+            key = (str(r["conversation_id"]), int(r["root_task_seq"]))
+            step_cats_by_root.setdefault(key, []).append(str(r["step_category"]))
+
+        for gr in pending_groups:
+            cid = str(gr["conversation_id"])
+            rseq = int(gr["eff_root"])
+            t_rows = conn.execute(
+                """
+                SELECT id, task_seq, prompt_preview, task_archetype
+                FROM tasks
+                WHERE conversation_id = ?
+                  AND (CASE WHEN COALESCE(root_task_seq, 0) > 0 THEN root_task_seq ELSE task_seq END) = ?
+                ORDER BY task_seq ASC
+                """,
+                (cid, rseq),
+            ).fetchall()
+            if not t_rows:
+                continue
+            root_prompt = ""
+            archs: list[str] = []
+            for tr in t_rows:
+                pp = str(tr["prompt_preview"] or "").strip()
+                if pp and not root_prompt:
+                    root_prompt = pp
+                archs.append(str(tr["task_archetype"] or ""))
+            t_cat = taxonomy.classify_task_category(
+                root_prompt,
+                step_categories=step_cats_by_root.get((cid, rseq)),
+                archetypes=archs,
+            )
+            conn.execute(
+                """
+                UPDATE tasks
+                SET task_category = ?
+                WHERE conversation_id = ?
+                  AND (CASE WHEN COALESCE(root_task_seq, 0) > 0 THEN root_task_seq ELSE task_seq END) = ?
+                """,
+                (t_cat, cid, rseq),
+            )
+            tasks_categorized += len(t_rows)
+
+    conn.commit()
+    return {
+        "steps_categorized": steps_categorized,
+        "tasks_categorized": tasks_categorized,
     }
 
 

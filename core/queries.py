@@ -570,6 +570,13 @@ def get_global_state(
                 }
             )
 
+        hierarchical_guide = bandit.build_hierarchical_guide(
+            conn,
+            matrix=matrix,
+            lambda_profile=lambda_profile,
+            context_tokens=ctx_for_rec,
+        )
+
         global_payload: dict[str, object] = {
             "kpis": kpis,
             "accounts": acc_list,
@@ -588,6 +595,7 @@ def get_global_state(
             "live_advisory": live_advisory,
             "archetype_matrix": archetype_matrix,
             "archetype_guide": archetype_guide,
+            "hierarchical_guide": hierarchical_guide,
             "monthly_rollups": monthly_rollups,
             "recommendation": recommendation,
             "recent_sessions": recent_sessions,
@@ -766,11 +774,22 @@ def handle_get_recommendation(
     refresh_state = bool(payload.get("refresh_state", False))
     session_mode = str(payload.get("session_mode") or "planned").strip().lower()
     is_mixed_scope = bool(payload.get("is_mixed_scope", False))
+    scope_level = str(payload.get("scope_level") or payload.get("scopeLevel") or "").strip().lower()
+    scope_key = str(payload.get("scope_key") or payload.get("scopeKey") or "").strip().lower()
 
     conn = db.connect(db_path)
     try:
         if refresh_state:
             bandit.update_bandit_state(conn, matrix)
+        if scope_level in ("task_category", "step_category", "archetype"):
+            return bandit.recommend_hierarchical(
+                conn,
+                matrix=matrix,
+                scope_level=scope_level,
+                scope_key=scope_key or archetype,
+                context_tokens=context_tokens,
+                lambda_profile=lambda_profile,
+            )
         return bandit.recommend_model(
             conn,
             task_archetype=archetype,

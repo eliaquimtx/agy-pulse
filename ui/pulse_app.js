@@ -345,9 +345,16 @@
 
       <!-- TAB 2: RECOMENDAÇÕES -->
       <section id="pane-rec" class="tab-pane" role="tabpanel">
-        <section class="glass-card hover-glow card" aria-label="Guia Automático por Tipo de Tarefa">
-          <span class="meta-label">Guia Automático por Tipo de Tarefa</span>
-          <div style="font-size:11.5px;color:var(--muted-fg);">Clique em qualquer card para ver evidências, % da cota 5h por tarefa e autonomia por ciclo.</div>
+        <section class="glass-card hover-glow card" aria-label="Guia Automático em 3 Níveis">
+          <div class="row">
+            <span class="meta-label">Guia Automático Hierárquico (HierTS + BwK)</span>
+            <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;" role="group" aria-label="Nível de granularidade">
+              <button class="preset-btn rec-level-btn" data-rec-level="task_category" type="button" title="Nível 1: recomendação para a tarefa inteira (todos os passos + execuções)">N1 · Tarefa</button>
+              <button class="preset-btn rec-level-btn active" data-rec-level="step_category" type="button" title="Nível 2: recomendação por tipo de passo do checklist">N2 · Passo</button>
+              <button class="preset-btn rec-level-btn" data-rec-level="archetype" type="button" title="Nível 3: recomendação granular por arquétipo de execução">N3 · Arquétipo</button>
+            </div>
+          </div>
+          <div id="rec-guide-subtitle" style="font-size:11.5px;color:var(--muted-fg);">Clique em qualquer card para ver de onde veio a recomendação (evidência direta, shrinkage hierárquico e pressão BwK).</div>
           <div id="archetype-guide-grid" class="guide-grid"></div>
         </section>
 
@@ -388,6 +395,7 @@
               <span id="rec-savings-badge" class="badge badge-ok tabular-nums">—</span>
             </div>
             <div id="rec-evidence-text" style="font-size:12px;line-height:1.45;">Carregando evidências...</div>
+            <div id="rec-explain-box" style="display:none;margin-top:4px;padding:8px 10px;border-radius:10px;background:var(--background);border:1px solid var(--border);font-size:11.5px;flex-direction:column;gap:5px;"></div>
             <div id="rec-cold-start" style="font-size:11.5px;color:var(--muted-fg);"></div>
           </div>
           <div class="table-wrap">
@@ -741,6 +749,8 @@
     let lastReportedHostWs = '';
     let currentZoom = '7d';
     let currentHorizon = '12m';
+    let recScopeLevel = 'step_category';
+    let recSelectedKey = '';
     let exploreLoaded = false;
     let longTermLoaded = false;
     let lastRefreshPrompt = '';
@@ -997,13 +1007,38 @@
       matEl.className = `badge ${maturityClass(mat)}`;
 
       const sav = Number(rec.estimated_savings_pct || 0);
-      const qTask = Number(rec.estimated_quota_5h_per_task_pct || 0);
+      const qTask = Number(rec.estimated_quota_5h_per_unit_pct ?? rec.estimated_quota_5h_per_task_pct ?? 0);
+      const unitLbl = rec.unit_label || 'tarefa';
       const qSrc = rec.quota_is_estimated ? 'Est.' : 'Cal.';
       const savEl = q('#rec-savings-badge');
-      savEl.textContent = sav > 0 ? `-${sav.toFixed(1)}% · ${qTask.toFixed(2)}%/tarefa (${qSrc})` : `${qTask.toFixed(2)}%/tarefa (${qSrc})`;
+      savEl.textContent = sav > 0 ? `-${sav.toFixed(1)}% · ${qTask.toFixed(2)}%/${unitLbl} (${qSrc})` : `${qTask.toFixed(2)}%/${unitLbl} (${qSrc})`;
       savEl.className = `badge tabular-nums ${sav > 0 ? 'badge-ok' : 'badge-subtle'}`;
 
       q('#rec-evidence-text').textContent = rec.evidence_summary || 'Sem evidência suficiente ainda.';
+      const expBox = q('#rec-explain-box');
+      if (expBox) {
+        const ex = rec.explainability;
+        if (ex && Array.isArray(ex.summary_bullets) && ex.summary_bullets.length) {
+          const shrinkPct = Math.max(0, Math.min(100, Number(ex.parent_shrinkage_pct ?? 100)));
+          const directPct = 100 - shrinkPct;
+          expBox.style.display = 'flex';
+          expBox.innerHTML =
+            `<div class="row" style="gap:6px;">` +
+              `<strong style="font-size:11px;text-transform:uppercase;letter-spacing:0.03em;color:var(--muted-fg);">De onde veio esta recomendação</strong>` +
+              `<span class="badge badge-subtle tabular-nums" style="font-size:10px;">Direto ${directPct}% · Pai ${shrinkPct}% · BwK ${Number(ex.bwk_pressure || 1).toFixed(2)}x</span>` +
+            `</div>` +
+            `<div style="display:flex;height:5px;border-radius:999px;overflow:hidden;background:var(--card-muted);">` +
+              `<div style="width:${directPct}%;background:var(--primary);" title="Peso da evidência direta (${directPct}%)"></div>` +
+              `<div style="width:${shrinkPct}%;background:var(--status-warn);" title="Peso do shrinkage do nível pai (${shrinkPct}%)"></div>` +
+            `</div>` +
+            `<ul style="margin:2px 0 0 16px;padding:0;display:flex;flex-direction:column;gap:2px;color:var(--foreground);">` +
+              ex.summary_bullets.map((b) => `<li>${esc(b)}</li>`).join('') +
+            `</ul>`;
+        } else {
+          expBox.style.display = 'none';
+          expBox.innerHTML = '';
+        }
+      }
       const cs = q('#rec-cold-start');
       if (rec.cold_start_candidate) {
         cs.innerHTML = `<strong>Teste opcional (poucas amostras):</strong> <span class="badge badge-info">${esc(rec.cold_start_candidate)}</span> ${rec.cold_start_reason ? `— ${esc(rec.cold_start_reason)}` : ''}`;
@@ -1016,27 +1051,28 @@
       tbody.innerHTML = ranks.length ? '' : '<tr><td colspan="10" class="meta-label">Sem dados suficientes.</td></tr>';
       ranks.forEach((r, idx) => {
         const tr = document.createElement('tr');
-        const nSamples = Number(r.sample_count ?? r.samples ?? 0);
+        const nSamples = Number(r.direct_samples ?? r.sample_count ?? r.samples ?? 0);
         const succPct = r.success_rate_pct != null
           ? Number(r.success_rate_pct)
           : Math.round((Number(r.posterior_success_rate) || 0) * 100);
-        const qTaskPct = Number(r.quota_5h_per_task_pct ?? r.quota_5h_per_turn_pct ?? 0);
-        const qResPct = Number(r.quota_5h_per_resolved_task_pct ?? qTaskPct);
-        const cycTasks = Number(r.resolved_tasks_per_5h_cycle ?? 0);
+        const qTaskPct = Number(r.quota_5h_per_unit_pct ?? r.quota_5h_per_task_pct ?? r.quota_5h_per_turn_pct ?? 0);
+        const qResPct = Number(r.quota_5h_per_resolved_unit_pct ?? r.quota_5h_per_resolved_task_pct ?? qTaskPct);
+        const cycTasks = Number(r.resolved_tasks_per_5h_cycle ?? (qResPct > 0 ? Math.min(999, 100 / qResPct) : 0));
         const cycHrs = Number(r.autonomy_hours_per_5h_cycle ?? 0);
-        const usdTask = Number(r.ewma_cost_per_task_usd ?? r.avg_task_usd ?? r.ewma_cost_per_turn_usd ?? r.avg_usd_per_turn ?? 0);
+        const usdTask = Number(r.unit_usd ?? r.ewma_cost_per_task_usd ?? r.avg_task_usd ?? r.ewma_cost_per_turn_usd ?? r.avg_usd_per_turn ?? 0);
         const usdTurn = Number(r.ewma_cost_per_turn_usd ?? r.avg_usd_per_turn ?? 0);
+        const shrinkTag = r.parent_shrinkage_pct != null ? ` · pai ${r.parent_shrinkage_pct}%` : '';
         const srcTag = r.quota_is_estimated ? 'Est.' : 'Cal.';
         tr.innerHTML =
           `<td class="tabular-nums">#${idx + 1}</td>` +
-          `<td><strong>${esc(r.model_id)}</strong></td>` +
+          `<td><strong>${esc(r.model_id)}</strong>${shrinkTag ? `<div class="meta-label" style="font-size:10px;">${esc(r.parent_source || 'pai')}${shrinkTag}</div>` : ''}</td>` +
           `<td><span class="badge badge-subtle">${esc(r.tier)}</span></td>` +
           `<td>${r.pool === 'claude_gpt' ? 'Claude/GPT' : 'Gemini'}</td>` +
           `<td class="tabular-nums">${nSamples}</td>` +
           `<td class="tabular-nums"><strong>${succPct.toFixed(0)}%</strong></td>` +
           `<td class="tabular-nums"><strong>${qTaskPct.toFixed(2)}%</strong> <span class="meta-label">${srcTag}</span></td>` +
           `<td class="tabular-nums">${qResPct.toFixed(2)}%</td>` +
-          `<td class="tabular-nums"><strong>~${Math.round(cycTasks)}</strong> <span class="meta-label">(${cycHrs.toFixed(1)}h)</span></td>` +
+          `<td class="tabular-nums"><strong>~${Math.round(cycTasks)}</strong>${cycHrs > 0 ? ` <span class="meta-label">(${cycHrs.toFixed(1)}h)</span>` : ''}</td>` +
           `<td class="tabular-nums">$${usdTask.toFixed(2)}${usdTurn > 0 ? ` <span class="meta-label">($${usdTurn.toFixed(3)}/t)</span>` : ''}</td>`;
         tbody.appendChild(tr);
       });
@@ -1304,25 +1340,88 @@
 
       renderTimeline(state.timeline?.blocks || [], state.timeline?.events || []);
 
-      const guideGrid = q('#archetype-guide-grid');
-      guideGrid.innerHTML = '';
-      (state.archetype_guide || []).forEach((g) => {
-        const card = document.createElement('button');
-        card.type = 'button';
-        card.className = 'glass-card hover-glow';
-        card.style.cssText = 'text-align:left;padding:10px;cursor:pointer;display:flex;flex-direction:column;gap:4px;color:var(--foreground);';
-        card.innerHTML =
-          `<div class="row"><span class="meta-label">${esc(g.task_archetype)}</span><span class="badge ${maturityClass(g.maturity)}">${esc(g.recommended_tier)}</span></div>` +
-          `<strong style="font-size:12.5px;">${esc(g.recommended_model_id)}</strong>` +
-          `<div class="meta-label tabular-nums">${Number(g.estimated_quota_5h_per_task_pct || 0).toFixed(2)}%/tarefa · $${Number(g.estimated_task_usd || 0).toFixed(2)}</div>`;
-        card.addEventListener('click', () => {
-          q('#rec-archetype').value = g.task_archetype;
-          loadRecommendation();
-        });
-        guideGrid.appendChild(card);
-      });
+      function renderHierarchicalGuideGrid(stateObj) {
+        const guideGrid = q('#archetype-guide-grid');
+        if (!guideGrid) return;
+        guideGrid.innerHTML = '';
+        const hg = stateObj.hierarchical_guide || {};
+        const subEl = q('#rec-guide-subtitle');
 
-      renderRecommendation(state.recommendation || {}, Number(k.total_tasks) || 0);
+        if (recScopeLevel === 'task_category' || recScopeLevel === 'step_category') {
+          const list = recScopeLevel === 'task_category'
+            ? (hg.task_categories || [])
+            : (hg.step_categories || []);
+          const unitShort = recScopeLevel === 'task_category' ? 'tarefa' : 'passo';
+          if (subEl) {
+            subEl.textContent = recScopeLevel === 'task_category'
+              ? 'Nível 1 (Tarefa Inteira): custo e acerto agregados de todos os passos e execuções. Clique para ver o breakdown HierTS.'
+              : 'Nível 2 (Passo do Checklist): recomendação por tipo de passo detectado via update_steps. Clique para ver o breakdown HierTS.';
+          }
+          list.forEach((g) => {
+            const card = document.createElement('button');
+            card.type = 'button';
+            card.className = 'glass-card hover-glow';
+            const isSel = recSelectedKey && recSelectedKey === `${recScopeLevel}:${g.scope_key}`;
+            card.style.cssText = `text-align:left;padding:10px;cursor:pointer;display:flex;flex-direction:column;gap:4px;color:var(--foreground);${isSel ? 'border-color:var(--primary);box-shadow:0 0 0 1px var(--primary);' : ''}`;
+            const nSam = Number(g.arm_samples || 0);
+            const qUnit = Number(g.estimated_quota_5h_per_unit_pct || 0);
+            const uUsd = Number(g.estimated_unit_usd || 0);
+            const extraMeta = recScopeLevel === 'task_category' && Number(g.avg_steps_per_unit || 0) > 1
+              ? ` · ~${Number(g.avg_steps_per_unit).toFixed(1)} passos`
+              : '';
+            card.innerHTML =
+              `<div class="row"><span class="meta-label" style="font-weight:700;color:var(--foreground);">${esc(g.scope_label || g.scope_key)}</span><span class="badge ${maturityClass(g.maturity)}">${esc(g.recommended_tier)}</span></div>` +
+              `<strong style="font-size:12.5px;">${esc(g.recommended_model_id)}</strong>` +
+              `<div class="meta-label tabular-nums">${qUnit.toFixed(2)}%/${unitShort} · $${uUsd.toFixed(2)} · N=${nSam}${extraMeta}</div>`;
+            card.addEventListener('click', () => {
+              recSelectedKey = `${recScopeLevel}:${g.scope_key}`;
+              renderHierarchicalGuideGrid(lastGlobal || stateObj);
+              renderRecommendation(g, Number(lastGlobal?.kpis?.total_tasks || 0));
+            });
+            guideGrid.appendChild(card);
+          });
+          return;
+        }
+
+        if (subEl) {
+          subEl.textContent = 'Nível 3 (Arquétipo Granular): recomendação por arquétipo de execução e bucket de contexto.';
+        }
+        (stateObj.archetype_guide || []).forEach((g) => {
+          const card = document.createElement('button');
+          card.type = 'button';
+          card.className = 'glass-card hover-glow';
+          card.style.cssText = 'text-align:left;padding:10px;cursor:pointer;display:flex;flex-direction:column;gap:4px;color:var(--foreground);';
+          card.innerHTML =
+            `<div class="row"><span class="meta-label">${esc(g.task_archetype)}</span><span class="badge ${maturityClass(g.maturity)}">${esc(g.recommended_tier)}</span></div>` +
+            `<strong style="font-size:12.5px;">${esc(g.recommended_model_id)}</strong>` +
+            `<div class="meta-label tabular-nums">${Number(g.estimated_quota_5h_per_task_pct || 0).toFixed(2)}%/tarefa · $${Number(g.estimated_task_usd || 0).toFixed(2)}</div>`;
+          card.addEventListener('click', () => {
+            q('#rec-archetype').value = g.task_archetype;
+            loadRecommendation();
+          });
+          guideGrid.appendChild(card);
+        });
+      }
+
+      renderHierarchicalGuideGrid(state);
+
+      if (recSelectedKey && state.hierarchical_guide) {
+        const [selLvl, selKey] = recSelectedKey.split(':');
+        const list = selLvl === 'task_category'
+          ? (state.hierarchical_guide.task_categories || [])
+          : (state.hierarchical_guide.step_categories || []);
+        const found = list.find((x) => x.scope_key === selKey);
+        if (found) renderRecommendation(found, Number(k.total_tasks) || 0);
+        else renderRecommendation(state.recommendation || {}, Number(k.total_tasks) || 0);
+      } else if (recScopeLevel !== 'archetype' && state.hierarchical_guide) {
+        const list = recScopeLevel === 'task_category'
+          ? (state.hierarchical_guide.task_categories || [])
+          : (state.hierarchical_guide.step_categories || []);
+        if (list.length) renderRecommendation(list[0], Number(k.total_tasks) || 0);
+        else renderRecommendation(state.recommendation || {}, Number(k.total_tasks) || 0);
+      } else {
+        renderRecommendation(state.recommendation || {}, Number(k.total_tasks) || 0);
+      }
 
       const calBody = q('#cal-history-body');
       const calRows = state.calibration_history || [];
@@ -1444,9 +1543,23 @@
     async function loadRecommendation() {
       const arch = q('#rec-archetype').value || 'code_edit';
       const ctx = Number(q('#rec-ctx').value || 30000);
-      const rec = await apiGet(`/api/recommendation?taskArchetype=${encodeURIComponent(arch)}&contextTokens=${ctx}`);
+      const rec = await apiPost('/api/recommendation', {
+        task_archetype: arch,
+        context_tokens: ctx,
+        scope_level: recScopeLevel === 'archetype' ? 'archetype' : '',
+        scope_key: arch,
+      });
       renderRecommendation(rec, Number(lastGlobal?.kpis?.total_tasks || 0));
     }
+
+    qa('.rec-level-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        recScopeLevel = btn.dataset.recLevel || 'step_category';
+        recSelectedKey = '';
+        qa('.rec-level-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        if (lastGlobal) renderGlobal(lastGlobal);
+      });
+    });
 
     let exploreViewMode = 'grouped';
     const expandedGroups = new Set();

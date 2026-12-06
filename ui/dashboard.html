@@ -330,8 +330,13 @@
       <section class="glass-card hover-glow card" aria-label="Mapa Automático de Recomendações">
         <div class="row">
           <div>
-            <span class="meta-label">Guia Automático por Tipo de Tarefa</span>
-            <div style="font-size:12px;color:var(--muted-fg);margin-top:2px;">Clique em qualquer card para ver evidências, % da cota 5h por turno e ranking comparativo.</div>
+            <span class="meta-label">Guia Automático Hierárquico (HierTS + BwK)</span>
+            <div id="rec-guide-subtitle" style="font-size:12px;color:var(--muted-fg);margin-top:2px;">Clique em qualquer card para ver evidências, shrinkage hierárquico e ranking comparativo.</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;" role="group" aria-label="Nível de granularidade">
+            <button class="btn btn-xs rec-level-btn" data-rec-level="task_category" type="button">N1 · Tarefa</button>
+            <button class="btn btn-xs btn-primary rec-level-btn" data-rec-level="step_category" type="button">N2 · Passo</button>
+            <button class="btn btn-xs rec-level-btn" data-rec-level="archetype" type="button">N3 · Arquétipo</button>
           </div>
         </div>
         <div id="archetype-guide-grid" class="guide-grid"></div>
@@ -939,24 +944,38 @@
           const poolBadge = rec.recommended_pool === 'claude_gpt'
             ? '<span class="badge badge-warn">Pool Claude (Restrito)</span>'
             : '<span class="badge badge-subtle">Pool Gemini</span>';
-          const qTask = Number(rec.estimated_quota_5h_per_task_pct ?? rec.estimated_quota_5h_per_turn_pct ?? 0);
-          const qResTask = Number(rec.estimated_quota_5h_per_resolved_task_pct ?? qTask);
-          const resCycle = Number(rec.resolved_tasks_per_5h_cycle || 0);
+          const qTask = Number(rec.estimated_quota_5h_per_unit_pct ?? rec.estimated_quota_5h_per_task_pct ?? rec.estimated_quota_5h_per_turn_pct ?? 0);
+          const qResTask = Number(rec.estimated_quota_5h_per_resolved_unit_pct ?? rec.estimated_quota_5h_per_resolved_task_pct ?? qTask);
+          const unitLbl = rec.unit_label || 'tarefa';
+          const unitUsd = Number(rec.estimated_unit_usd ?? rec.estimated_task_usd ?? 0);
+          const resCycle = Number(rec.resolved_tasks_per_5h_cycle || (qResTask > 0 ? Math.min(999, 100 / qResTask) : 0));
           const autonH = Number(rec.autonomy_hours_per_5h_cycle || 0);
           const qSrc = rec.quota_source_label || (rec.quota_is_estimated ? 'Estimado' : 'Calibrado');
           const qTagClass = rec.quota_is_estimated ? 'badge-warn' : 'badge-ok';
           const remBanner = (rec.remaining_quota_pct != null && Number(rec.remaining_quota_pct) < 50)
             ? `<div style="font-size:11.5px;color:var(--status-warn);margin-top:2px;">BwK adaptativo ativo: cota atual em <strong>${Number(rec.remaining_quota_pct).toFixed(0)}%</strong> (λ=${Number(rec.effective_lambda || 0.35).toFixed(2)}) → ~<strong>${Number(rec.remaining_tasks_now || 0).toFixed(0)} tarefas</strong> restantes com este modelo.</div>`
             : '';
+          const ex = rec.explainability;
+          let explainHtml = '';
+          if (ex && Array.isArray(ex.summary_bullets) && ex.summary_bullets.length) {
+            const shrinkPct = Math.max(0, Math.min(100, Number(ex.parent_shrinkage_pct ?? 100)));
+            const directPct = 100 - shrinkPct;
+            explainHtml =
+              `<div style="margin-top:6px;padding:8px 10px;border-radius:10px;background:var(--background);border:1px solid var(--border);font-size:11.5px;display:flex;flex-direction:column;gap:5px;">` +
+                `<div class="row" style="gap:6px;"><strong style="font-size:11px;text-transform:uppercase;letter-spacing:0.03em;color:var(--muted-fg);">De onde veio esta recomendação</strong><span class="badge badge-subtle tabular-nums" style="font-size:10px;">Direto ${directPct}% · Pai ${shrinkPct}% · BwK ${Number(ex.bwk_pressure || 1).toFixed(2)}x</span></div>` +
+                `<div style="display:flex;height:5px;border-radius:999px;overflow:hidden;background:var(--card-muted);"><div style="width:${directPct}%;background:var(--primary);"></div><div style="width:${shrinkPct}%;background:var(--status-warn);"></div></div>` +
+                `<ul style="margin:2px 0 0 16px;padding:0;display:flex;flex-direction:column;gap:2px;">${ex.summary_bullets.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>` +
+              `</div>`;
+          }
           const csHtml = rec.cold_start_candidate
             ? `<div style="margin-top:6px;padding:7px 10px;border-radius:8px;border:1px dashed var(--border-strong);font-size:11.5px;"><strong>Teste opcional (para calibrar o motor):</strong> <span class="badge badge-accent">${esc(rec.cold_start_candidate)}</span><div style="color:var(--muted-fg);margin-top:2px;">${esc(rec.cold_start_reason || 'Poucas tarefas registradas neste arquétipo — testar ajuda o motor a comparar cota vs acerto.')}</div></div>`
             : '';
           evEl.innerHTML =
             `<div class="row"><span style="font-size:15px;"><strong>${esc(rec.recommended_model_id || '')}</strong> <span class="badge">${esc(rec.recommended_tier || 'T2')}</span> ${poolBadge}</span>` +
-            `<span class="badge ${qTagClass} tabular-nums">~${qTask.toFixed(1)}% 5h/tarefa (${qResTask.toFixed(1)}%/acerto) · ${esc(qSrc)}</span></div>` +
-            `<div style="font-size:12px;margin-top:2px;">Ciclo 5h: <strong>~${resCycle.toFixed(0)} tarefas acertadas</strong> · Autonomia: <strong>~${autonH.toFixed(1)}h</strong> · Ref. API: <strong>$${Number(rec.estimated_task_usd || 0).toFixed(2)}/tarefa</strong></div>` +
+            `<span class="badge ${qTagClass} tabular-nums">~${qTask.toFixed(2)}% 5h/${esc(unitLbl)} (${qResTask.toFixed(2)}%/acerto) · ${esc(qSrc)}</span></div>` +
+            `<div style="font-size:12px;margin-top:2px;">Ciclo 5h: <strong>~${resCycle.toFixed(0)} acertos</strong>${autonH > 0 ? ` · Autonomia: <strong>~${autonH.toFixed(1)}h</strong>` : ''} · Ref. API: <strong>$${unitUsd.toFixed(2)}/${esc(unitLbl)}</strong></div>` +
             remBanner +
-            `<div style="font-size:12px;color:var(--muted-fg);margin-top:2px;">${esc(rec.evidence_summary || '')}</div>` + csHtml;
+            `<div style="font-size:12px;color:var(--muted-fg);margin-top:2px;">${esc(rec.evidence_summary || '')}</div>` + explainHtml + csHtml;
 
           const rankings = Array.isArray(rec.rankings) ? rec.rankings : [];
           if (rankWrap && rankBody && rankings.length) {
@@ -965,20 +984,22 @@
             rankings.slice(0, 5).forEach((r, idx) => {
               const tr = document.createElement('tr');
               const estTag = r.quota_is_estimated ? ' <span class="meta-label">(Est.)</span>' : '';
-              const qt = Number(r.quota_5h_per_task_pct ?? r.quota_5h_per_turn_pct ?? 0);
-              const qrt = Number(r.quota_5h_per_resolved_task_pct ?? qt);
-              const tUsd = Number(r.ewma_cost_per_task_usd ?? r.ewma_cost_per_turn_usd ?? 0);
-              const rc = Number(r.resolved_tasks_per_5h_cycle || 0);
+              const qt = Number(r.quota_5h_per_unit_pct ?? r.quota_5h_per_task_pct ?? r.quota_5h_per_turn_pct ?? 0);
+              const qrt = Number(r.quota_5h_per_resolved_unit_pct ?? r.quota_5h_per_resolved_task_pct ?? qt);
+              const tUsd = Number(r.unit_usd ?? r.ewma_cost_per_task_usd ?? r.ewma_cost_per_turn_usd ?? 0);
+              const rc = Number(r.resolved_tasks_per_5h_cycle || (qrt > 0 ? Math.min(999, 100 / qrt) : 0));
               const ah = Number(r.autonomy_hours_per_5h_cycle || 0);
+              const nVal = Number(r.direct_samples ?? r.sample_count ?? 0);
+              const shrinkNote = r.parent_shrinkage_pct != null ? `<div class="meta-label" style="font-size:10px;">${esc(r.parent_source || 'pai')} · ${r.parent_shrinkage_pct}%</div>` : '';
               tr.innerHTML =
-                `<td class="tabular-nums">#${idx + 1}</td><td><strong>${esc(r.model_id)}</strong></td>` +
+                `<td class="tabular-nums">#${idx + 1}</td><td><strong>${esc(r.model_id)}</strong>${shrinkNote}</td>` +
                 `<td><span class="badge badge-subtle">${esc(r.tier)}</span></td>` +
-                `<td class="tabular-nums">${Number(r.sample_count) || 0}</td>` +
+                `<td class="tabular-nums">${nVal}</td>` +
                 `<td class="tabular-nums"><strong>${Number(r.success_rate_pct || 0).toFixed(0)}%</strong></td>` +
                 `<td class="tabular-nums"><strong>${qt.toFixed(2)}%</strong>${estTag}</td>` +
                 `<td class="tabular-nums">${qrt.toFixed(2)}%</td>` +
-                `<td class="tabular-nums">~${rc.toFixed(0)} ac. <span class="meta-label">(~${ah.toFixed(1)}h)</span></td>` +
-                `<td class="tabular-nums">$${tUsd.toFixed(2)} <span class="meta-label">($${Number(r.ewma_cost_per_turn_usd || 0).toFixed(3)}/t)</span></td>`;
+                `<td class="tabular-nums">~${rc.toFixed(0)} ac.${ah > 0 ? ` <span class="meta-label">(~${ah.toFixed(1)}h)</span>` : ''}</td>` +
+                `<td class="tabular-nums">$${tUsd.toFixed(2)}${r.ewma_cost_per_turn_usd ? ` <span class="meta-label">($${Number(r.ewma_cost_per_turn_usd).toFixed(3)}/t)</span>` : ''}</td>`;
               rankBody.appendChild(tr);
             });
           } else if (rankWrap) {
@@ -1266,24 +1287,52 @@
           });
         }
 
-        // Automatic Archetype Guide
+        // Automatic 3-Level Hierarchical Guide
         const guideGrid = document.getElementById('archetype-guide-grid');
+        const subEl = document.getElementById('rec-guide-subtitle');
         guideGrid.innerHTML = '';
-        (state.archetype_guide || []).forEach((g) => {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'guide-card';
-          const mat = g.maturity || 'learning';
-          btn.innerHTML =
-            `<div class="row"><span class="meta-label">${esc(g.task_archetype)}</span><span class="badge ${maturityClass(mat)}">${maturityLabel(mat)}</span></div>` +
-            `<strong style="font-size:12.5px;">${esc(g.recommended_model_id)}</strong>` +
-            `<div class="row" style="font-size:11px;color:var(--muted-fg);"><span>${esc(g.recommended_tier)} · ${g.recommended_pool === 'claude_gpt' ? 'Claude' : 'Gemini'}</span><span class="tabular-nums">~${Number(g.estimated_quota_5h_per_task_pct ?? g.estimated_quota_5h_per_turn_pct ?? 0).toFixed(1)}%/tar · $${Number(g.estimated_task_usd || 0).toFixed(2)}</span></div>`;
-          btn.addEventListener('click', () => {
-            document.getElementById('rec-archetype').value = g.task_archetype;
-            simulateRecommendation(g.task_archetype);
+        const hg = state.hierarchical_guide || {};
+        if (dashRecLevel === 'task_category' || dashRecLevel === 'step_category') {
+          const list = dashRecLevel === 'task_category' ? (hg.task_categories || []) : (hg.step_categories || []);
+          const uShort = dashRecLevel === 'task_category' ? 'tar' : 'passo';
+          if (subEl) {
+            subEl.textContent = dashRecLevel === 'task_category'
+              ? 'Nível 1 (Tarefa Inteira): custo e acerto agregados de todos os passos e execuções.'
+              : 'Nível 2 (Passo do Checklist): recomendação por tipo de passo detectado via update_steps.';
+          }
+          list.forEach((g) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'guide-card';
+            const mat = g.maturity || 'learning';
+            btn.innerHTML =
+              `<div class="row"><span class="meta-label" style="font-weight:700;color:var(--foreground);">${esc(g.scope_label || g.scope_key)}</span><span class="badge ${maturityClass(mat)}">${maturityLabel(mat)}</span></div>` +
+              `<strong style="font-size:12.5px;">${esc(g.recommended_model_id)}</strong>` +
+              `<div class="row" style="font-size:11px;color:var(--muted-fg);"><span>${esc(g.recommended_tier)} · N=${Number(g.arm_samples || 0)}</span><span class="tabular-nums">~${Number(g.estimated_quota_5h_per_unit_pct || 0).toFixed(2)}%/${uShort} · $${Number(g.estimated_unit_usd || 0).toFixed(2)}</span></div>`;
+            btn.addEventListener('click', () => {
+              dashRecSelectedKey = `${dashRecLevel}:${g.scope_key}`;
+              renderRecommendation(g, Number(state.kpis?.total_tasks || 0));
+            });
+            guideGrid.appendChild(btn);
           });
-          guideGrid.appendChild(btn);
-        });
+        } else {
+          if (subEl) subEl.textContent = 'Nível 3 (Arquétipo Granular): recomendação por arquétipo de execução e bucket de contexto.';
+          (state.archetype_guide || []).forEach((g) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'guide-card';
+            const mat = g.maturity || 'learning';
+            btn.innerHTML =
+              `<div class="row"><span class="meta-label">${esc(g.task_archetype)}</span><span class="badge ${maturityClass(mat)}">${maturityLabel(mat)}</span></div>` +
+              `<strong style="font-size:12.5px;">${esc(g.recommended_model_id)}</strong>` +
+              `<div class="row" style="font-size:11px;color:var(--muted-fg);"><span>${esc(g.recommended_tier)} · ${g.recommended_pool === 'claude_gpt' ? 'Claude' : 'Gemini'}</span><span class="tabular-nums">~${Number(g.estimated_quota_5h_per_task_pct ?? g.estimated_quota_5h_per_turn_pct ?? 0).toFixed(1)}%/tar · $${Number(g.estimated_task_usd || 0).toFixed(2)}</span></div>`;
+            btn.addEventListener('click', () => {
+              document.getElementById('rec-archetype').value = g.task_archetype;
+              simulateRecommendation(g.task_archetype);
+            });
+            guideGrid.appendChild(btn);
+          });
+        }
 
         renderTimeline(state);
 
@@ -1494,7 +1543,17 @@
           tiersList.appendChild(div);
         });
 
-        renderRecommendation(state.recommendation || {}, Number(k.total_tasks) || 0);
+        if (dashRecLevel !== 'archetype' && state.hierarchical_guide) {
+          const hlist = dashRecLevel === 'task_category'
+            ? (state.hierarchical_guide.task_categories || [])
+            : (state.hierarchical_guide.step_categories || []);
+          const picked = dashRecSelectedKey
+            ? hlist.find((x) => `${dashRecLevel}:${x.scope_key}` === dashRecSelectedKey)
+            : hlist[0];
+          renderRecommendation(picked || state.recommendation || {}, Number(k.total_tasks) || 0);
+        } else {
+          renderRecommendation(state.recommendation || {}, Number(k.total_tasks) || 0);
+        }
 
         const cfg = state.settings || {};
         document.getElementById('set-autoLaunchPopup').checked = Boolean(cfg.autoLaunchPopup);
@@ -1779,6 +1838,17 @@
           // ignore outside host
         }
       }
+
+      let dashRecLevel = 'step_category';
+      let dashRecSelectedKey = '';
+      document.querySelectorAll('.rec-level-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          dashRecLevel = btn.dataset.recLevel || 'step_category';
+          dashRecSelectedKey = '';
+          document.querySelectorAll('.rec-level-btn').forEach((b) => b.classList.toggle('btn-primary', b === btn));
+          if (lastState) render(lastState);
+        });
+      });
 
       const DASH_PIN_KEY = 'agy_pulse_pinned_chat_dashboard';
       let pinnedDashConvId = '';

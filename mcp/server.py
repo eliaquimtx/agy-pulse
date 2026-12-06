@@ -336,6 +336,8 @@ def app_get_recommendation(
     lambda_profile: str = "",
     session_mode: str = "planned",
     is_mixed_scope: bool = False,
+    scope_level: str = "",
+    scope_key: str = "",
     db_path: Path | None = None,
     settings_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -346,6 +348,8 @@ def app_get_recommendation(
             "lambda_profile": lambda_profile,
             "session_mode": session_mode,
             "is_mixed_scope": is_mixed_scope,
+            "scope_level": scope_level,
+            "scope_key": scope_key,
         },
         db_path=db_path,
         settings_path=settings_path,
@@ -797,6 +801,8 @@ def build_fastmcp_server() -> Any:
         lambda_profile: str = "",
         session_mode: str = "planned",
         is_mixed_scope: bool = False,
+        scope_level: str = "",
+        scope_key: str = "",
     ) -> dict[str, Any]:
         return app_get_recommendation(
             task_archetype=task_archetype,
@@ -804,6 +810,8 @@ def build_fastmcp_server() -> Any:
             lambda_profile=lambda_profile,
             session_mode=session_mode,
             is_mixed_scope=is_mixed_scope,
+            scope_level=scope_level,
+            scope_key=scope_key,
         )
 
     @server.tool(name="app_explore_tasks", meta=APP_ONLY_META)

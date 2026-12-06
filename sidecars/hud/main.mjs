@@ -569,6 +569,8 @@ export async function startLoopbackServer(options = {}) {
           || parsed.searchParams.get('session_mode')
           || 'planned';
         const isMixed = (parsed.searchParams.get('isMixedScope') || parsed.searchParams.get('is_mixed_scope') || '') === 'true';
+        const scopeLevel = parsed.searchParams.get('scopeLevel') || parsed.searchParams.get('scope_level') || '';
+        const scopeKey = parsed.searchParams.get('scopeKey') || parsed.searchParams.get('scope_key') || '';
         sendJson(
           res,
           200,
@@ -578,8 +580,14 @@ export async function startLoopbackServer(options = {}) {
             lambda_profile: lambdaProfile,
             session_mode: sessionMode,
             is_mixed_scope: isMixed,
+            scope_level: scopeLevel,
+            scope_key: scopeKey,
           }),
         );
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/recommendation') {
+        sendJson(res, 200, await handlers.recommendation(await readJsonBody(req)));
         return;
       }
       if (method === 'POST' && pathname === '/api/explore') {
@@ -789,6 +797,7 @@ if (isMain) {
   app.api('/api/popup/toggle', async () => loopback.handlers.popupToggle(), 'POST');
   app.api('/api/models/refresh', async (data) => loopback.handlers.startModelRefresh(data || {}), 'POST');
   app.api('/api/recommendation', async (data) => loopback.handlers.recommendation(data || {}), 'GET');
+  app.api('/api/recommendation', async (data) => loopback.handlers.recommendation(data || {}), 'POST');
   app.api('/api/pricing/sync-preview', async (data) => loopback.handlers.previewPriceSync(data || {}), 'POST');
   app.api('/api/pricing/sync-apply', mutateAndBroadcast(loopback.handlers.applyPriceSync, 'pricing_apply'), 'POST');
   app.api('/api/maintenance/rollup', mutateAndBroadcast(loopback.handlers.runRollup, 'rollup'), 'POST');

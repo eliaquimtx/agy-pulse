@@ -180,10 +180,30 @@ CREATE TABLE IF NOT EXISTS checklist_steps (
     step_order INTEGER NOT NULL DEFAULT 0,
     title TEXT NOT NULL,
     normalized_title TEXT NOT NULL,
+    step_category TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending',
     first_seen_at TEXT NOT NULL,
     last_updated_at TEXT NOT NULL,
     UNIQUE(conversation_id, root_task_seq, normalized_title)
+);
+
+CREATE TABLE IF NOT EXISTS bandit_hierarchy_state (
+    scope_level TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    context_bucket TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    alpha REAL NOT NULL DEFAULT 2.0,
+    beta REAL NOT NULL DEFAULT 1.0,
+    n_samples INTEGER NOT NULL DEFAULT 0,
+    n_direct_votes INTEGER NOT NULL DEFAULT 0,
+    n_inherited_votes INTEGER NOT NULL DEFAULT 0,
+    ewma_cost_usd REAL NOT NULL DEFAULT 0.0,
+    ewma_quota_5h_pct REAL NOT NULL DEFAULT 0.0,
+    avg_steps_per_unit REAL NOT NULL DEFAULT 1.0,
+    avg_turns_per_unit REAL NOT NULL DEFAULT 1.0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (scope_level, scope_key, context_bucket, model_id)
 );
 
 CREATE TABLE IF NOT EXISTS hierarchical_feedback (
@@ -276,6 +296,8 @@ def init_db(db_path: Path | None = None) -> int:
             conn.execute("ALTER TABLE tasks ADD COLUMN checklist_step_id INTEGER")
         if "checklist_step_title" not in task_cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN checklist_step_title TEXT NOT NULL DEFAULT ''")
+        if "task_category" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN task_category TEXT NOT NULL DEFAULT ''")
 
         existing_tables = {
             str(r["name"])
@@ -291,6 +313,7 @@ def init_db(db_path: Path | None = None) -> int:
                     step_order INTEGER NOT NULL DEFAULT 0,
                     title TEXT NOT NULL,
                     normalized_title TEXT NOT NULL,
+                    step_category TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'pending',
                     first_seen_at TEXT NOT NULL,
                     last_updated_at TEXT NOT NULL,
@@ -315,6 +338,37 @@ def init_db(db_path: Path | None = None) -> int:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_conv_root ON tasks(conversation_id, root_task_seq)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_checklist_steps_conv_root ON checklist_steps(conversation_id, root_task_seq, step_order)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_hier_fb_conv_root ON hierarchical_feedback(conversation_id, root_task_seq)")
+        else:
+            cs_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(checklist_steps)").fetchall()
+            }
+            if "step_category" not in cs_cols:
+                conn.execute("ALTER TABLE checklist_steps ADD COLUMN step_category TEXT NOT NULL DEFAULT ''")
+
+        if "bandit_hierarchy_state" not in existing_tables:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS bandit_hierarchy_state (
+                    scope_level TEXT NOT NULL,
+                    scope_key TEXT NOT NULL,
+                    context_bucket TEXT NOT NULL,
+                    tier TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    alpha REAL NOT NULL DEFAULT 2.0,
+                    beta REAL NOT NULL DEFAULT 1.0,
+                    n_samples INTEGER NOT NULL DEFAULT 0,
+                    n_direct_votes INTEGER NOT NULL DEFAULT 0,
+                    n_inherited_votes INTEGER NOT NULL DEFAULT 0,
+                    ewma_cost_usd REAL NOT NULL DEFAULT 0.0,
+                    ewma_quota_5h_pct REAL NOT NULL DEFAULT 0.0,
+                    avg_steps_per_unit REAL NOT NULL DEFAULT 1.0,
+                    avg_turns_per_unit REAL NOT NULL DEFAULT 1.0,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (scope_level, scope_key, context_bucket, model_id)
+                )
+                """
+            )
 
         snap_cols = {
             str(r["name"])

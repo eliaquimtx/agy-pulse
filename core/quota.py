@@ -226,12 +226,38 @@ def _has_snapshot_inference_cols(conn: sqlite3.Connection) -> bool:
     return "inferred_remaining_fraction" in cols and "auto_adjusted" in cols
 
 
+_CONN_CACHE: dict[tuple[object, ...], object] = {}
+_CONN_CACHE_MAX = 256
+
+
+def _conn_cache_key(conn: sqlite3.Connection, tag: str, *parts: object) -> tuple[object, ...]:
+    return (id(conn), conn.total_changes, tag, *parts)
+
+
+def _conn_cache_get(key: tuple[object, ...]) -> tuple[bool, object]:
+    if key in _CONN_CACHE:
+        return True, _CONN_CACHE[key]
+    return False, None
+
+
+def _conn_cache_set(key: tuple[object, ...], val: object) -> None:
+    if len(_CONN_CACHE) >= _CONN_CACHE_MAX:
+        _CONN_CACHE.clear()
+    _CONN_CACHE[key] = val
+
+
 def _has_steps_pricing_cols(conn: sqlite3.Connection) -> bool:
+    ck = _conn_cache_key(conn, "has_steps_pricing_cols")
+    hit, val = _conn_cache_get(ck)
+    if hit:
+        return bool(val)
     try:
         cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(steps_rollup)").fetchall()}
-        return "step_usd" in cols and "pool" in cols
+        res = "step_usd" in cols and "pool" in cols
     except sqlite3.OperationalError:
-        return False
+        res = False
+    _conn_cache_set(ck, res)
+    return res
 
 
 def _pool_sql_expr(alias: str, has_pool_col: bool = False) -> str:
@@ -607,6 +633,10 @@ def record_snapshot(
 def _collect_calibration_intervals(
     conn: sqlite3.Connection, account_id: str, pool: str, window_type: str
 ) -> list[dict[str, object]]:
+    ck = _conn_cache_key(conn, "cal_intervals", account_id, pool, window_type)
+    hit, cached = _conn_cache_get(ck)
+    if hit:
+        return cached  # type: ignore[return-value]
     snaps = conn.execute(
         """
         SELECT ts, remaining_fraction
@@ -617,6 +647,7 @@ def _collect_calibration_intervals(
         (account_id, pool, window_type),
     ).fetchall()
     if len(snaps) < 2:
+        _conn_cache_set(ck, [])
         return []
 
     pool_filter = (
@@ -664,6 +695,7 @@ def _collect_calibration_intervals(
                 "by_model_usd": by_model,
             }
         )
+    _conn_cache_set(ck, intervals)
     return intervals
 
 

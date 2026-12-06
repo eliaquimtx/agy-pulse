@@ -1629,6 +1629,10 @@ def recommend_hierarchical(
     context_tokens: int = 0,
     lambda_profile: str = "balanced",
     min_tasks: int = 10,
+    *,
+    bwk_state_override: tuple[str, dict[str, dict[str, object]]] | None = None,
+    tier_priors_override: dict[str, tuple[float, float]] | None = None,
+    skip_refresh: bool = False,
 ) -> dict[str, object]:
     """Recommend a model at L1 (task_category), L2 (step_category), or L3 (archetype)
     using Hierarchical Empirical Bayes Shrinkage (HierTS) + BwK shadow pricing.
@@ -1645,10 +1649,11 @@ def recommend_hierarchical(
     lam = LAMBDA_PROFILES[profile]
 
     total_tasks, latest_task_ts = _count_primary_tasks_and_latest(conn)
-    hier_cnt_row = conn.execute("SELECT COUNT(*) AS c FROM bandit_hierarchy_state").fetchone()
-    hier_empty = int(hier_cnt_row["c"] or 0) == 0 if hier_cnt_row else True
-    if total_tasks > 0 and (hier_empty or _bandit_state_needs_refresh(conn, total_tasks, latest_task_ts)):
-        update_bandit_state(conn, matrix)
+    if not skip_refresh:
+        hier_cnt_row = conn.execute("SELECT COUNT(*) AS c FROM bandit_hierarchy_state").fetchone()
+        hier_empty = int(hier_cnt_row["c"] or 0) == 0 if hier_cnt_row else True
+        if total_tasks > 0 and (hier_empty or _bandit_state_needs_refresh(conn, total_tasks, latest_task_ts)):
+            update_bandit_state(conn, matrix)
 
     meta = taxonomy.category_meta(key) if level != "archetype" else {
         "label": key,
@@ -1746,8 +1751,11 @@ def recommend_hierarchical(
             },
         }
 
-    active_acc_id, bwk_state_by_pool = _active_bwk_state_by_pool(conn)
-    tier_priors = _tier_aggregate_priors(conn)
+    if bwk_state_override is not None:
+        active_acc_id, bwk_state_by_pool = bwk_state_override
+    else:
+        active_acc_id, bwk_state_by_pool = _active_bwk_state_by_pool(conn)
+    tier_priors = tier_priors_override if tier_priors_override is not None else _tier_aggregate_priors(conn)
 
     # Pre-calculate effective quota per unit across candidates to normalize BwK penalty
     # Supports single models, same-pool Orchestrators, and cross-pool Orchestrators!
@@ -2193,10 +2201,20 @@ def build_hierarchical_guide(
     context_tokens: int = 0,
 ) -> dict[str, object]:
     """Build 3-level recommendation summaries + Pareto frontier + Orchestrator summary for Recomendações tab."""
+    total_tasks, latest_task_ts = _count_primary_tasks_and_latest(conn)
+    hier_cnt_row = conn.execute("SELECT COUNT(*) AS c FROM bandit_hierarchy_state").fetchone()
+    hier_empty = int(hier_cnt_row["c"] or 0) == 0 if hier_cnt_row else True
+    if total_tasks > 0 and (hier_empty or _bandit_state_needs_refresh(conn, total_tasks, latest_task_ts)):
+        update_bandit_state(conn, matrix)
+
+    shared_bwk = _active_bwk_state_by_pool(conn)
+    shared_priors = _tier_aggregate_priors(conn)
+
     task_guide = [
         recommend_hierarchical(
             conn, matrix, scope_level="task_category", scope_key=cat,
             context_tokens=context_tokens, lambda_profile=lambda_profile,
+            bwk_state_override=shared_bwk, tier_priors_override=shared_priors, skip_refresh=True,
         )
         for cat in taxonomy.CANONICAL_CATEGORIES
     ]
@@ -2204,6 +2222,7 @@ def build_hierarchical_guide(
         recommend_hierarchical(
             conn, matrix, scope_level="step_category", scope_key=cat,
             context_tokens=context_tokens, lambda_profile=lambda_profile,
+            bwk_state_override=shared_bwk, tier_priors_override=shared_priors, skip_refresh=True,
         )
         for cat in taxonomy.CANONICAL_CATEGORIES
     ]
@@ -2212,6 +2231,7 @@ def build_hierarchical_guide(
         recommend_hierarchical(
             conn, matrix, scope_level="archetype", scope_key=arch,
             context_tokens=context_tokens, lambda_profile=lambda_profile,
+            bwk_state_override=shared_bwk, tier_priors_override=shared_priors, skip_refresh=True,
         )
         for arch in archetypes
     ]

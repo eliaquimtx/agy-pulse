@@ -750,7 +750,9 @@ def query_tasks_explorer(
 
     now_utc = datetime.now(timezone.utc)
     if period == "today":
-        cutoff = now_utc.strftime("%Y-%m-%dT00:00:00Z")
+        sp_tz = timezone(timedelta(hours=-3))
+        sp_midnight = datetime.now(sp_tz).replace(hour=0, minute=0, second=0, microsecond=0)
+        cutoff = sp_midnight.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         where.append("COALESCE(t.ended_at, t.started_at) >= ?")
         params.append(cutoff)
     elif period in ("7d", "30d", "90d"):

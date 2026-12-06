@@ -317,8 +317,10 @@
         const rWrap = document.getElementById('hud-rec-rankings');
         if (!hb || !hev) return;
         if (rec.mode === 'bandit') {
-          hb.className = 'badge badge-ok tabular-nums';
-          hb.textContent = `${rec.recommended_tier || 'T2'} • -${(Number(rec.estimated_savings_pct) || 0).toFixed(0)}%`;
+          const q5 = Number(rec.estimated_quota_5h_per_turn_pct || 0);
+          const qTag = rec.quota_is_estimated ? 'Est.' : 'Cal.';
+          hb.className = `badge ${rec.quota_is_estimated ? 'badge-warn' : 'badge-ok'} tabular-nums`;
+          hb.textContent = `${rec.recommended_tier || 'T2'} • ~${q5.toFixed(2)}% 5h/t (${qTag})`;
           hev.textContent = `${rec.recommended_model_id || ''} — ${rec.evidence_summary || ''}`;
           document.getElementById('pill-model').title = `Recomendado: ${rec.recommended_model_id || ''}`;
           if (rWrap) {
@@ -326,7 +328,8 @@
             (rec.rankings || []).slice(0, 3).forEach((r, idx) => {
               const row = document.createElement('div');
               row.className = 'row';
-              row.textContent = `#${idx + 1} ${r.model_id} (${r.tier}) · ${Number(r.success_rate_pct || 0).toFixed(0)}% · $${Number(r.ewma_cost_per_turn_usd || 0).toFixed(3)}/t`;
+              const rEst = r.quota_is_estimated ? 'Est.' : 'Cal.';
+              row.textContent = `#${idx + 1} ${r.model_id} (${r.tier}) · ${Number(r.success_rate_pct || 0).toFixed(0)}% acerto · ${Number(r.quota_5h_per_turn_pct || 0).toFixed(2)}% 5h (${rEst}) · $${Number(r.ewma_cost_per_turn_usd || 0).toFixed(3)}/t`;
               rWrap.appendChild(row);
             });
           }
@@ -351,10 +354,12 @@
           const [chat, glob] = await Promise.all([api('/api/chat'), api('/api/global')]);
           const modelWindow = chat.model_context_window || 1048576;
           const budget = chat.context_budget_tokens || 256000;
-          const ctx = (chat.totals && chat.totals.peak_context_tokens) || 0;
+          const last = chat.last_task || {};
+          const ctx = Number(last.context_after_tokens) > 0
+            ? Number(last.context_after_tokens)
+            : ((chat.totals && chat.totals.peak_context_tokens) || 0);
           const pct = Math.min(100, Math.round((ctx / budget) * 100));
           const zone = ctxZone(ctx);
-          const last = chat.last_task || {};
           const adv = glob.live_advisory;
           const deltaEl = document.getElementById('pill-delta');
           document.getElementById('pill-model').textContent = last.model_id || 'Agy Pulse';
@@ -368,9 +373,9 @@
             deltaEl.title = adv.message || '';
           } else {
             deltaEl.className = 'badge badge-subtle tabular-nums';
-            const q5 = Number(last.quota_pct_delta || 0);
-            deltaEl.textContent = q5 > 0 ? `${q5.toFixed(1)}% 5h` : fmtUsd(last.usd_equivalent || 0);
-            deltaEl.title = `Última tarefa: ${fmtUsd(last.usd_equivalent || 0)}`;
+            const q5 = Number(last.quota_pct_5h ?? last.quota_pct_delta ?? 0);
+            deltaEl.textContent = q5 > 0 ? `${q5.toFixed(1)}% 5h · ${fmtUsd(last.usd_equivalent || 0)}` : fmtUsd(last.usd_equivalent || 0);
+            deltaEl.title = `Última tarefa: ${q5.toFixed(2)}% cota 5h · ${fmtUsd(last.usd_equivalent || 0)}`;
           }
 
           const zBadge = document.getElementById('chat-zone');
@@ -379,10 +384,16 @@
           document.getElementById('chat-ctx').textContent = `${fmtK(ctx)} / ${fmtK(modelWindow)}`;
           document.getElementById('chat-cache').textContent = `${Math.round(((chat.totals && chat.totals.avg_cache_hit_ratio) || 0) * 100)}%`;
           document.getElementById('chat-usd').textContent = fmtUsd(chat.totals && chat.totals.total_usd_equivalent);
-          document.getElementById('chat-savings').textContent = fmtUsd(chat.totals && chat.totals.total_savings_usd);
+          const cSavUsd = Number(chat.totals && chat.totals.total_savings_usd) || 0;
+          const cSavQ = Number(chat.totals && chat.totals.total_savings_quota_pct_5h) || 0;
+          document.getElementById('chat-savings').textContent = cSavUsd > 0 ? `${cSavQ.toFixed(1)}% (${fmtUsd(cSavUsd)})` : '$0.00 (0%)';
 
           const k = glob.kpis || {};
           document.getElementById('global-tasks').textContent = `${k.total_tasks || 0} tarefas`;
+          const gSavUsd = Number(k.total_savings_usd) || 0;
+          const gSavQ = Number(k.total_savings_quota_pct_5h) || 0;
+          const gSavEl = document.getElementById('global-savings');
+          if (gSavEl) gSavEl.textContent = gSavUsd > 0 ? `${gSavQ.toFixed(0)}% (${fmtUsd(gSavUsd)})` : '$0.00 (0%)';
           document.getElementById('global-hours').textContent = `${(Number(k.total_active_hours) || 0).toFixed(1)}h`;
           document.getElementById('global-savings').textContent = fmtUsd(k.total_savings_usd);
           document.getElementById('global-cache').textContent = `${Math.round((Number(k.avg_cache_hit_ratio) || 0) * 100)}%`;

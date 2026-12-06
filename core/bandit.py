@@ -523,29 +523,36 @@ def recommend_model(
             "min_tasks": min_tasks,
         }
 
-    # Factor pool quota scarcity (claude_gpt has a tighter weekly pool than gemini).
-    def _effective_cost(arm: dict[str, object]) -> tuple[float, float, str]:
+    active_acc_row = conn.execute("SELECT id FROM accounts WHERE is_active = 1 LIMIT 1").fetchone()
+    active_acc_id = str(active_acc_row["id"]) if active_acc_row else "acc-1"
+
+    # Evaluate each arm using real calibrated % 5h quota per turn (falling back cleanly to pool/fallback).
+    def _effective_cost(arm: dict[str, object]) -> tuple[float, float, str, dict[str, object]]:
         mid = str(arm["model_id"])
         spec = pricing.resolve_model(mid, matrix)
         raw_c = max(0.0, float(arm.get("ewma_cost_usd") or 0.0))
+        q_info = quota.estimate_task_quota_deltas(conn, active_acc_id, spec.pool, raw_c, model_id=mid)
+        q_pct = float(q_info["pct_5h"] or 0.0)
+        # Apply gentle scarcity multiplier if weekly Claude pool is tighter
         mult = _POOL_QUOTA_MULTIPLIER.get(spec.pool, 1.0)
-        return raw_c, raw_c * mult, spec.pool
+        eff_q = (q_pct if q_pct > 0.0 else raw_c) * mult
+        return raw_c, eff_q, spec.pool, q_info
 
     max_cost_ref = max(
         (_effective_cost(arm)[1] for arm in eligible_arms),
         default=0.0,
     )
     tier_priors = _tier_aggregate_priors(conn)
-    rng = random.Random(rng_seed)
 
-    scored: list[tuple[float, dict[str, object], float, float, float, str]] = []
+    # Deterministic posterior expectation prevents recommendations from jumping randomly on every refresh.
+    scored: list[tuple[float, dict[str, object], float, float, float, str, dict[str, object]]] = []
     observed_counts: dict[str, int] = {}
     for arm in eligible_arms:
         mid = str(arm["model_id"])
         arm_tier = str(arm.get("tier") or "")
         alpha = max(0.01, float(arm.get("alpha") or 1.0))
         beta = max(0.01, float(arm.get("beta") or 1.0))
-        raw_cost, eff_cost, arm_pool = _effective_cost(arm)
+        raw_cost, eff_cost, arm_pool, q_info = _effective_cost(arm)
         sample_n = int(arm.get("sample_count") or 0)
         observed_counts[mid] = sample_n
 
@@ -556,16 +563,15 @@ def recommend_model(
             alpha = alpha + tier_mean * n0
             beta = beta + (1.0 - tier_mean) * n0
 
-        sampled_success = rng.betavariate(alpha, beta)
+        mean_success = alpha / (alpha + beta)
         norm_cost = (eff_cost / max_cost_ref) if max_cost_ref > 0.0 else 0.0
         # In adhoc mixed-scope work, slightly penalize fragile T3/T4 models to avoid cache-breaking escalations
         mixed_penalty = 0.12 if (mode_norm == "adhoc" and is_mixed_scope and arm_tier in ("T3", "T4")) else 0.0
-        pareto_score = sampled_success - lam * norm_cost - mixed_penalty
-        mean_success = alpha / (alpha + beta)
-        scored.append((pareto_score, arm, mean_success, raw_cost, eff_cost, arm_pool))
+        pareto_score = mean_success - lam * norm_cost - mixed_penalty
+        scored.append((pareto_score, arm, mean_success, raw_cost, eff_cost, arm_pool, q_info))
 
-    scored.sort(key=lambda item: item[0], reverse=True)
-    _, best_arm, best_mean_success, best_raw_cost, best_eff_cost, best_pool = scored[0]
+    scored.sort(key=lambda item: (item[0], item[2], -item[4]), reverse=True)
+    _, best_arm, best_mean_success, best_raw_cost, best_eff_cost, best_pool, best_quota_turn = scored[0]
     best_model = str(best_arm["model_id"])
     best_tier = str(best_arm["tier"])
     best_n = int(best_arm.get("sample_count") or 0)
@@ -580,14 +586,11 @@ def recommend_model(
     confidence = round(min(0.99, best_n / (best_n + 5.0)), 3)
     maturity = _maturity_for_samples(best_n)
 
-    active_acc_row = conn.execute("SELECT id FROM accounts WHERE is_active = 1 LIMIT 1").fetchone()
-    active_acc_id = str(active_acc_row["id"]) if active_acc_row else "acc-1"
-    best_quota_turn = quota.estimate_task_quota_deltas(conn, active_acc_id, best_pool, best_raw_cost)
-
     rankings: list[dict[str, object]] = []
-    for p_score, arm, m_succ, r_cost, e_cost, a_pool in scored[:5]:
+    for p_score, arm, m_succ, r_cost, e_cost, a_pool, q_arm in scored[:5]:
         n_obs = int(arm.get("sample_count") or 0)
-        q_arm = quota.estimate_task_quota_deltas(conn, active_acc_id, a_pool, r_cost)
+        q5_turn = float(q_arm["pct_5h"] or 0.0)
+        eff_q_resolved = round(q5_turn / max(0.1, m_succ), 3)
         rankings.append(
             {
                 "model_id": str(arm["model_id"]),
@@ -597,7 +600,11 @@ def recommend_model(
                 "maturity": _maturity_for_samples(n_obs),
                 "success_rate_pct": round(m_succ * 100.0, 1),
                 "ewma_cost_per_turn_usd": round(r_cost, 4),
-                "quota_5h_per_turn_pct": q_arm["pct_5h"],
+                "quota_5h_per_turn_pct": q5_turn,
+                "quota_source": q_arm["source"],
+                "quota_source_label": q_arm["source_label"],
+                "quota_is_estimated": q_arm["is_estimated"],
+                "effective_quota_per_resolved_pct": eff_q_resolved,
                 "effective_cost_ratio": round(
                     (e_cost / max_cost_ref) if max_cost_ref > 0.0 else 0.0, 3
                 ),
@@ -606,16 +613,18 @@ def recommend_model(
             }
         )
 
-    # Identify a cold-start exploration candidate: active current-gen non-dominated model
-    # with < 10 observations, initialized from its Tier prior (n0 = 3).
+    # Identify a stable, deterministic optional test candidate (< 10 observations in this archetype).
+    stable_seed = rng_seed if rng_seed is not None else (abs(hash((archetype, total_tasks))) & 0xFFFFFFFF)
+    rng = random.Random(stable_seed)
     eligible_catalog = _active_eligible_models(matrix)
-    cold_candidates: list[tuple[float, str]] = []
+    cold_candidates: list[tuple[float, str, int]] = []
     for mid, spec in eligible_catalog.items():
         if mid == best_model:
             continue
         if mid.startswith(_LEGACY_COLD_START_PREFIXES):
             continue
-        if observed_counts.get(mid, 0) >= _COLD_START_MIN_SAMPLES:
+        obs_n = observed_counts.get(mid, 0)
+        if obs_n >= _COLD_START_MIN_SAMPLES:
             continue
         if spec.tier not in tier_priors and spec.tier != best_tier:
             continue
@@ -623,21 +632,31 @@ def recommend_model(
         alpha_cs = 1.0 + tier_mean * _COLD_START_PSEUDO_COUNT
         beta_cs = 1.0 + (1.0 - tier_mean) * _COLD_START_PSEUDO_COUNT
         cs_sample = rng.betavariate(alpha_cs, beta_cs)
-        norm_cs_cost = (tier_cost / max_cost_ref) if max_cost_ref > 0.0 else 0.0
+        q_cs = quota.estimate_task_quota_deltas(conn, active_acc_id, spec.pool, tier_cost, model_id=mid)
+        norm_cs_cost = (float(q_cs["pct_5h"] or 0.0) / max_cost_ref) if max_cost_ref > 0.0 else 0.0
         tier_bonus = 0.05 if spec.tier == best_tier else 0.0
         cs_score = cs_sample - lam * norm_cs_cost + tier_bonus
-        cold_candidates.append((cs_score, mid))
+        cold_candidates.append((cs_score, mid, obs_n))
 
     cold_candidates.sort(key=lambda item: item[0], reverse=True)
     cold_start_candidate = cold_candidates[0][1] if cold_candidates else None
+    cold_start_samples = cold_candidates[0][2] if cold_candidates else 0
+    cold_start_reason = (
+        f"Tem apenas {cold_start_samples} tarefa(s) registrada(s) em '{archetype}'. "
+        f"Testar ocasionalmente ajuda o motor a confirmar se gasta menos cota sem perder acerto."
+        if cold_start_candidate
+        else None
+    )
 
+    q_src_lbl = str(best_quota_turn.get("source_label") or "Estimado")
     pool_note = " [Pool Claude — cota semanal restrita]" if best_pool == "claude_gpt" else ""
     mode_tag = "Avulso/Misto" if (mode_norm == "adhoc" and is_mixed_scope) else ("Avulso" if mode_norm == "adhoc" else "Plano")
     evidence_summary = (
-        f"Bandit ({profile}, λ={lam:.2f}, {mode_tag}) escolheu {best_model} ({best_tier}){pool_note} "
-        f"para {archetype}/{bucket}: {best_n} tarefas, "
-        f"{best_mean_success * 100:.0f}% sucesso est., "
-        f"~{best_quota_turn['pct_5h']:.2f}% da 5h/turno (${best_raw_cost:.3f}/turno · {estimated_savings_pct:.1f}% economia est.)."
+        f"Melhor equilíbrio ({profile}, {mode_tag}): {best_model} ({best_tier}){pool_note} "
+        f"para {archetype}/{bucket} — {best_n} tarefas, "
+        f"{best_mean_success * 100:.0f}% acerto est., "
+        f"~{best_quota_turn['pct_5h']:.2f}% da cota 5h/turno [{q_src_lbl}] "
+        f"(ref. API: ${best_raw_cost:.3f}/turno · {estimated_savings_pct:.1f}% economia de cota)."
     )
 
     return {
@@ -656,7 +675,12 @@ def recommend_model(
         "evidence_summary": evidence_summary,
         "estimated_savings_pct": estimated_savings_pct,
         "estimated_quota_5h_per_turn_pct": best_quota_turn["pct_5h"],
+        "quota_source": best_quota_turn["source"],
+        "quota_source_label": q_src_lbl,
+        "quota_is_estimated": best_quota_turn["is_estimated"],
         "cold_start_candidate": cold_start_candidate,
+        "cold_start_samples": cold_start_samples,
+        "cold_start_reason": cold_start_reason,
         "rankings": rankings,
         "observed_tasks": total_tasks,
         "min_tasks": min_tasks,

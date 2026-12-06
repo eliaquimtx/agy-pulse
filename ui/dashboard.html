@@ -563,11 +563,11 @@
 
       <!-- Archetype Matrix Summary -->
       <section class="glass-card hover-glow card" aria-label="Matriz Arquétipo x Modelo">
-        <span class="meta-label">Resumo Arquétipo × Modelo ($/Turno · % 5h · Total)</span>
+        <span class="meta-label">Resumo Arquétipo × Modelo (Acerto 1ª · Cota 5h · $ eq. API)</span>
         <div class="table-wrap">
           <table class="table">
             <thead>
-              <tr><th>Arquétipo</th><th>Modelo</th><th>Tier</th><th>N</th><th>% 5h</th><th>$/Turno</th><th>USD Médio</th></tr>
+              <tr><th>Arquétipo</th><th>Modelo</th><th>Tier</th><th>N</th><th>Acerto 1ª</th><th>Cota 5h / tarefa</th><th>$ eq. (API)</th></tr>
             </thead>
             <tbody id="archetype-body">
               <tr><td colspan="7" class="meta-label">Sem dados ainda.</td></tr>
@@ -597,16 +597,17 @@
           </p>
         </section>
         <section class="glass-card hover-glow card">
-          <span class="meta-label">3. Calibração de Cota (EWMA por Pool)</span>
+          <span class="meta-label">3. Calibração de Cota (Ridge por Modelo + Anti-Ruído 1%)</span>
           <p style="font-size:12px;line-height:1.5;margin:4px 0 0;">
-            Cada vez que você registra a cota restante (ex: <code>20% → 19%</code>), o sistema cruza a queda (<code>Δ%</code>) com o total em <code>$ USD eq.</code> das tarefas que rodaram naquele intervalo para o mesmo <strong>pool</strong> (<code>Gemini</code> ou <code>Claude/GPT</code>).<br/>
-            A taxa é suavizada via <strong>EWMA</strong> (<code>α = 0.4</code>): <code>nova_taxa = 0.4 × (Δ% / $_intervalo) + 0.6 × taxa_anterior</code>. Resets de janela (quando a cota sobe) são ignorados.
+            Cada queda manual (ex: <code>20% → 19%</code>) tem ruído de arredondamento inteiro de <code>±0.5%</code>. Para evitar oscilações, o motor agrupa micro-quedas contíguas em blocos (<code>≥3%</code>) para calcular a taxa-base do <strong>pool</strong> (EWMA) e depois aplica <strong>Regressão Ridge Não-Negativa por Modelo</strong> ponderada por Δ% e recência.<br/>
+            Todo valor de cota exibe sua origem: <code>Calibrado (modelo)</code>, <code>Calibrado (pool)</code>, <code>Est. plano</code> ou <code>Estimado</code>.
           </p>
         </section>
         <section class="glass-card hover-glow card">
-          <span class="meta-label">4. Motor de Recomendação (Bandit)</span>
+          <span class="meta-label">4. Motor de Recomendação (Bandit Estável por Cota)</span>
           <p style="font-size:12px;line-height:1.5;margin:4px 0 0;">
-            Usa <strong>Discounted Thompson Sampling</strong> por arquétipo de tarefa (<code>plan</code>, <code>code_edit</code>, <code>debug</code>, etc.). Combina custo em cota/USD, taxa de acerto de 1ª e decaimento temporal (<code>γ</code>) para se adaptar automaticamente conforme você usa novos modelos.
+            A recomendação principal usa a <strong>Média Posterior Determinística</strong> (taxa de acerto de 1ª − <code>λ × cota 5h/turno</code>), por isso <strong>nunca pula na tela</strong> entre atualizações — só muda quando novas tarefas ou calibrações alteram os dados.<br/>
+            Quando existe um modelo alternativo com poucas medições (<code>&lt; 10</code> tarefas), ele aparece separado como <em>Teste opcional</em> com a justificativa exata.
           </p>
         </section>
       </div>
@@ -794,12 +795,14 @@
             ? '<span class="badge badge-warn">Pool Claude (Restrito)</span>'
             : '<span class="badge badge-subtle">Pool Gemini</span>';
           const q5 = Number(rec.estimated_quota_5h_per_turn_pct || 0);
+          const qSrc = rec.quota_source_label || (rec.quota_is_estimated ? 'Estimado' : 'Calibrado');
+          const qTagClass = rec.quota_is_estimated ? 'badge-warn' : 'badge-ok';
           const csHtml = rec.cold_start_candidate
-            ? `<div class="meta-label">Exploração (cold-start): <span class="badge badge-accent">${esc(rec.cold_start_candidate)}</span></div>`
+            ? `<div style="margin-top:6px;padding:7px 10px;border-radius:8px;border:1px dashed var(--border-strong);font-size:11.5px;"><strong>Teste opcional (para calibrar o motor):</strong> <span class="badge badge-accent">${esc(rec.cold_start_candidate)}</span><div style="color:var(--muted-fg);margin-top:2px;">${esc(rec.cold_start_reason || 'Poucas tarefas registradas neste arquétipo — testar ajuda o motor a comparar cota vs acerto.')}</div></div>`
             : '';
           evEl.innerHTML =
             `<div class="row"><span style="font-size:15px;"><strong>${esc(rec.recommended_model_id || '')}</strong> <span class="badge">${esc(rec.recommended_tier || 'T2')}</span> ${poolBadge}</span>` +
-            `<span class="badge badge-ok tabular-nums">~${q5.toFixed(2)}% 5h/turno • -${(Number(rec.estimated_savings_pct) || 0).toFixed(0)}%</span></div>` +
+            `<span class="badge ${qTagClass} tabular-nums">~${q5.toFixed(2)}% 5h/turno · ${esc(qSrc)}</span></div>` +
             `<div style="font-size:12px;color:var(--muted-fg);">${esc(rec.evidence_summary || '')}</div>` + csHtml;
 
           const rankings = Array.isArray(rec.rankings) ? rec.rankings : [];
@@ -808,13 +811,14 @@
             rankBody.innerHTML = '';
             rankings.slice(0, 5).forEach((r, idx) => {
               const tr = document.createElement('tr');
+              const estTag = r.quota_is_estimated ? ' <span class="meta-label">(Est.)</span>' : '';
               tr.innerHTML =
                 `<td class="tabular-nums">#${idx + 1}</td><td><strong>${esc(r.model_id)}</strong></td>` +
                 `<td><span class="badge badge-subtle">${esc(r.tier)}</span></td><td>${r.pool === 'claude_gpt' ? 'Claude' : 'Gemini'}</td>` +
                 `<td class="tabular-nums">${Number(r.sample_count) || 0}</td>` +
                 `<td><span class="badge ${maturityClass(r.maturity)}">${maturityLabel(r.maturity)}</span></td>` +
                 `<td class="tabular-nums">${Number(r.success_rate_pct || 0).toFixed(0)}%</td>` +
-                `<td class="tabular-nums">${Number(r.quota_5h_per_turn_pct || 0).toFixed(2)}%</td>` +
+                `<td class="tabular-nums"><strong>${Number(r.quota_5h_per_turn_pct || 0).toFixed(2)}%</strong>${estTag}</td>` +
                 `<td class="tabular-nums">$${Number(r.ewma_cost_per_turn_usd || 0).toFixed(3)}</td>`;
               rankBody.appendChild(tr);
             });
@@ -1080,12 +1084,16 @@
         tbody.innerHTML = rows.length ? '' : '<tr><td colspan="7" class="meta-label">Sem dados coletados ainda.</td></tr>';
         rows.forEach((r) => {
           const tr = document.createElement('tr');
+          const nT = Number(r.task_count) || 0;
+          const fpT = Number(r.first_pass_tasks ?? nT);
+          const fpPct = Math.round(Number(r.first_pass_rate ?? 1) * 100);
+          const qSrc = r.quota_is_estimated ? 'Est.' : 'Cal.';
           tr.innerHTML =
             `<td>${esc(r.task_archetype)}</td><td>${esc(r.model_id)}</td><td><span class="badge badge-subtle">${esc(r.tier)}</span></td>` +
-            `<td class="tabular-nums">${Number(r.task_count) || 0}</td>` +
-            `<td class="tabular-nums">${Number(r.avg_quota_5h_pct || 0).toFixed(2)}%</td>` +
-            `<td class="tabular-nums">$${(Number(r.avg_usd_per_turn) || 0).toFixed(3)}</td>` +
-            `<td class="tabular-nums">$${(Number(r.avg_usd) || 0).toFixed(3)}</td>`;
+            `<td class="tabular-nums">${nT}</td>` +
+            `<td class="tabular-nums"><strong>${fpPct}%</strong> <span class="meta-label">(${fpT}/${nT})</span></td>` +
+            `<td class="tabular-nums"><strong>${Number(r.avg_quota_5h_pct || 0).toFixed(2)}%</strong> <span class="meta-label">${qSrc}</span></td>` +
+            `<td class="tabular-nums">$${(Number(r.avg_usd) || 0).toFixed(2)} <span class="meta-label">($${(Number(r.avg_usd_per_turn) || 0).toFixed(3)}/t)</span></td>`;
           tbody.appendChild(tr);
         });
 

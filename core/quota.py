@@ -61,9 +61,9 @@ def record_snapshot(
     }
 
 
-def _compute_ewma_pct_per_usd(
+def _collect_calibration_intervals(
     conn: sqlite3.Connection, account_id: str, pool: str, window_type: str
-) -> float | None:
+) -> list[dict[str, object]]:
     snaps = conn.execute(
         """
         SELECT ts, remaining_fraction
@@ -73,50 +73,195 @@ def _compute_ewma_pct_per_usd(
         """,
         (account_id, pool, window_type),
     ).fetchall()
-
     if len(snaps) < 2:
-        return None
+        return []
 
-    ewma: float | None = None
+    pool_filter = (
+        "(LOWER(t.model_id) LIKE '%claude%' OR LOWER(t.model_id) LIKE '%gpt%')"
+        if pool == "claude_gpt"
+        else "(LOWER(t.model_id) NOT LIKE '%claude%' AND LOWER(t.model_id) NOT LIKE '%gpt%')"
+    )
+    intervals: list[dict[str, object]] = []
+    run_id = 0
     for i in range(1, len(snaps)):
         prev_ts = str(snaps[i - 1]["ts"])
         curr_ts = str(snaps[i]["ts"])
         prev_rem = float(snaps[i - 1]["remaining_fraction"])
         curr_rem = float(snaps[i]["remaining_fraction"])
-
-        # Ignore window resets (remaining_fraction jumped up or stayed flat)
         if curr_rem >= prev_rem:
+            run_id += 1
             continue
-
         pct_drop = (prev_rem - curr_rem) * 100.0
-        pool_filter = (
-            "(LOWER(t.model_id) LIKE '%claude%' OR LOWER(t.model_id) LIKE '%gpt%')"
-            if pool == "claude_gpt"
-            else "(LOWER(t.model_id) NOT LIKE '%claude%' AND LOWER(t.model_id) NOT LIKE '%gpt%')"
-        )
-        row = conn.execute(
+        rows = conn.execute(
             f"""
-            SELECT COALESCE(SUM(t.usd_equivalent), 0.0) AS total_usd
+            SELECT LOWER(TRIM(t.model_id)) AS mid, COALESCE(SUM(t.usd_equivalent), 0.0) AS usd
             FROM tasks t
             LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
             WHERE COALESCE(s.is_subagent, 0) = 0
               AND t.account_id = ?
               AND t.started_at >= ? AND t.started_at <= ?
               AND {pool_filter}
+            GROUP BY LOWER(TRIM(t.model_id))
             """,
             (account_id, prev_ts, curr_ts),
-        ).fetchone()
-        interval_usd = float(row["total_usd"]) if row is not None else 0.0
+        ).fetchall()
+        by_model = {str(r["mid"]): float(r["usd"] or 0.0) for r in rows if r["mid"] and float(r["usd"] or 0.0) > 0.0}
+        interval_usd = sum(by_model.values())
+        intervals.append(
+            {
+                "run_id": run_id,
+                "prev_ts": prev_ts,
+                "curr_ts": curr_ts,
+                "pct_drop": pct_drop,
+                "interval_usd": interval_usd,
+                "by_model_usd": by_model,
+            }
+        )
+    return intervals
+
+
+def _merge_micro_intervals(
+    intervals: list[dict[str, object]], min_drop_pct: float = 3.0
+) -> list[dict[str, object]]:
+    """Aggregate adjacent 1%-2% drops within the same reset-free run to reduce ±0.5% integer rounding noise."""
+    merged: list[dict[str, object]] = []
+    acc_drop = 0.0
+    acc_usd = 0.0
+    acc_models: dict[str, float] = {}
+    acc_run: int | None = None
+
+    def _flush() -> None:
+        nonlocal acc_drop, acc_usd, acc_models, acc_run
+        if acc_drop > 0.0 and acc_usd > 0.001:
+            merged.append(
+                {
+                    "pct_drop": acc_drop,
+                    "interval_usd": acc_usd,
+                    "by_model_usd": dict(acc_models),
+                }
+            )
+        acc_drop = 0.0
+        acc_usd = 0.0
+        acc_models = {}
+        acc_run = None
+
+    for it in intervals:
+        r_id = int(it["run_id"])
+        if acc_run is not None and r_id != acc_run:
+            _flush()
+        acc_run = r_id
+        acc_drop += float(it["pct_drop"])
+        acc_usd += float(it["interval_usd"])
+        for mid, u in dict(it["by_model_usd"]).items():  # type: ignore[arg-type]
+            acc_models[mid] = acc_models.get(mid, 0.0) + float(u)
+        if acc_drop >= min_drop_pct and acc_usd > 0.001:
+            _flush()
+    _flush()
+    return merged
+
+
+def _compute_ewma_pct_per_usd(
+    conn: sqlite3.Connection, account_id: str, pool: str, window_type: str
+) -> float | None:
+    raw = _collect_calibration_intervals(conn, account_id, pool, window_type)
+    if not raw:
+        return None
+    blocks = _merge_micro_intervals(raw, min_drop_pct=3.0)
+    if not blocks:
+        return None
+
+    ewma: float | None = None
+    for b in blocks:
+        interval_usd = float(b["interval_usd"])
         if interval_usd <= 0.001:
             continue
-
-        sample_pct_per_usd = pct_drop / interval_usd
+        sample_pct_per_usd = float(b["pct_drop"]) / interval_usd
         if ewma is None:
             ewma = sample_pct_per_usd
         else:
             ewma = _EWMA_ALPHA * sample_pct_per_usd + (1.0 - _EWMA_ALPHA) * ewma
-
     return ewma
+
+
+def estimate_model_burn_rates(
+    conn: sqlite3.Connection, account_id: str, pool: str, window_type: str
+) -> dict[str, dict[str, object]]:
+    """Estimate per-model burn rates (%/USD) via Non-Negative Ridge Regression anchored on the pool prior."""
+    base_rate, base_src = _resolve_burn_rate(conn, account_id, pool, window_type)
+    raw = _collect_calibration_intervals(conn, account_id, pool, window_type)
+    blocks = _merge_micro_intervals(raw, min_drop_pct=2.0)
+    if not blocks:
+        return {}
+
+    models = sorted(
+        {m for b in blocks for m in dict(b["by_model_usd"]).keys()}  # type: ignore[arg-type]
+    )
+    if not models:
+        return {}
+
+    # Shrinkage Ridge toward pool prior mu0 with bounded projected coordinate descent
+    mu0 = max(0.05, float(base_rate))
+    w = {m: mu0 for m in models}
+    lam = 2.0
+    lo, hi = mu0 * 0.25, mu0 * 3.5
+    n_blocks = len(blocks)
+    weights = [
+        (0.88 ** (n_blocks - 1 - idx)) * min(5.0, max(1.0, float(b["pct_drop"])))
+        for idx, b in enumerate(blocks)
+    ]
+
+    for _ in range(25):
+        for m in models:
+            num = lam * mu0
+            den = lam
+            for idx, b in enumerate(blocks):
+                bm = dict(b["by_model_usd"])  # type: ignore[arg-type]
+                xm = float(bm.get(m, 0.0))
+                if xm <= 0.0:
+                    continue
+                pred_other = sum(
+                    float(u) * w[om] for om, u in bm.items() if om != m
+                )
+                residual = float(b["pct_drop"]) - pred_other
+                wt = weights[idx]
+                num += wt * xm * residual
+                den += wt * xm * xm
+            w[m] = max(lo, min(hi, num / den)) if den > 0.0 else mu0
+
+    # Compute fit MAE (%) across blocks and per-model interval counts
+    errors: list[float] = []
+    model_counts: dict[str, int] = {m: 0 for m in models}
+    for b in blocks:
+        bm = dict(b["by_model_usd"])  # type: ignore[arg-type]
+        pred = sum(float(u) * w[om] for om, u in bm.items())
+        errors.append(abs(float(b["pct_drop"]) - pred))
+        for om in bm:
+            model_counts[om] = model_counts.get(om, 0) + 1
+    fit_mae = round(sum(errors) / len(errors), 2) if errors else None
+
+    out: dict[str, dict[str, object]] = {}
+    for m in models:
+        cnt = model_counts.get(m, 0)
+        src = "calibrated_model" if (cnt >= 2 and base_src == "calibrated_est") else base_src
+        out[m] = {
+            "rate": round(w[m], 4),
+            "source": src,
+            "intervals": cnt,
+            "fit_mae_pct": fit_mae,
+        }
+    return out
+
+
+_SOURCE_LABELS_PT: dict[str, str] = {
+    "calibrated_model": "Calibrado (modelo)",
+    "calibrated_est": "Calibrado (pool)",
+    "plan_shared_est": "Est. plano",
+    "fallback_est": "Estimado",
+}
+
+
+def quota_source_label(source: str) -> str:
+    return _SOURCE_LABELS_PT.get(source, "Estimado")
 
 
 def estimate_task_quota_pct(
@@ -124,8 +269,14 @@ def estimate_task_quota_pct(
     account_id: str,
     pool: str,
     usd_equivalent: float,
+    model_id: str | None = None,
 ) -> tuple[float | None, str]:
+    mid = (model_id or "").strip().lower()
     for window_type in ("5h", "weekly"):
+        if mid:
+            m_rates = estimate_model_burn_rates(conn, account_id, pool, window_type)
+            if mid in m_rates and m_rates[mid]["source"] == "calibrated_model":
+                return round(usd_equivalent * float(m_rates[mid]["rate"]), 2), "calibrated_model"
         pct_per_usd = _compute_ewma_pct_per_usd(conn, account_id, pool, window_type)
         if pct_per_usd is not None and pct_per_usd > 0.0:
             return round(usd_equivalent * pct_per_usd, 2), "calibrated_est"
@@ -180,11 +331,24 @@ def estimate_task_quota_deltas(
     account_id: str,
     pool: str,
     usd_equivalent: float,
+    model_id: str | None = None,
 ) -> dict[str, object]:
     """Translate a task's USD equivalent into estimated % of both 5h and weekly quotas."""
     usd = max(0.0, float(usd_equivalent or 0.0))
+    mid = (model_id or "").strip().lower()
     rate_5h, src_5h = _resolve_burn_rate(conn, account_id, pool, "5h")
     rate_wk, src_wk = _resolve_burn_rate(conn, account_id, pool, "weekly")
+    fit_mae_5h: float | None = None
+    if mid:
+        m5 = estimate_model_burn_rates(conn, account_id, pool, "5h")
+        if mid in m5:
+            rate_5h = float(m5[mid]["rate"])
+            src_5h = str(m5[mid]["source"])
+            fit_mae_5h = m5[mid]["fit_mae_pct"]  # type: ignore[assignment]
+        mw = estimate_model_burn_rates(conn, account_id, pool, "weekly")
+        if mid in mw:
+            rate_wk = float(mw[mid]["rate"])
+            src_wk = str(mw[mid]["source"])
     pct_5h = round(min(100.0, usd * rate_5h), 3)
     pct_wk = round(min(100.0, usd * rate_wk), 3)
     tasks_per_5h = int(round(100.0 / pct_5h)) if pct_5h >= 0.05 else None
@@ -196,6 +360,9 @@ def estimate_task_quota_deltas(
         "rate_weekly_per_usd": round(rate_wk, 4),
         "tasks_per_5h_cycle": tasks_per_5h,
         "source": source,
+        "source_label": quota_source_label(source),
+        "is_estimated": source in ("fallback_est", "plan_shared_est"),
+        "fit_mae_pct": fit_mae_5h,
     }
 
 

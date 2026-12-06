@@ -227,7 +227,7 @@
       <div class="table-wrap">
         <table class="table">
           <thead>
-            <tr><th>Arquétipo</th><th>Modelo</th><th>Tier</th><th>Tarefas</th><th>USD Médio</th></tr>
+            <tr><th>Arquétipo</th><th>Modelo</th><th>N</th><th>Acerto 1ª</th><th>Cota 5h · $ eq.</th></tr>
           </thead>
           <tbody id="archetype-body">
             <tr><td colspan="5" class="meta-label">Sem dados ainda.</td></tr>
@@ -405,7 +405,11 @@
         tbody.innerHTML = rows.length ? '' : '<tr><td colspan="5" class="meta-label">Sem dados para este filtro.</td></tr>';
         rows.forEach((r) => {
           const tr = document.createElement('tr');
-          tr.innerHTML = `<td>${esc(r.task_archetype)}</td><td>${esc(r.model_id)}</td><td><span class="badge badge-subtle">${esc(r.tier)}</span></td><td class="tabular-nums">${Number(r.task_count) || 0}</td><td class="tabular-nums">$${(Number(r.avg_usd) || 0).toFixed(4)}</td>`;
+          const nT = Number(r.task_count) || 0;
+          const fpT = Number(r.first_pass_tasks ?? nT);
+          const fpPct = Math.round(Number(r.first_pass_rate ?? 1) * 100);
+          const qSrc = r.quota_is_estimated ? 'Est.' : 'Cal.';
+          tr.innerHTML = `<td>${esc(r.task_archetype)}</td><td>${esc(r.model_id)} <span class="badge badge-subtle">${esc(r.tier)}</span></td><td class="tabular-nums">${nT}</td><td class="tabular-nums"><strong>${fpPct}%</strong> <span class="meta-label">(${fpT}/${nT})</span></td><td class="tabular-nums"><strong>${Number(r.avg_quota_5h_pct || 0).toFixed(2)}%</strong> <span class="meta-label">${qSrc}</span> · $${(Number(r.avg_usd) || 0).toFixed(2)}</td>`;
           tbody.appendChild(tr);
         });
 
@@ -532,12 +536,14 @@
           const poolTag = rec.recommended_pool === 'claude_gpt'
             ? '<span class="badge badge-warn">Pool Claude</span>'
             : '<span class="badge badge-subtle">Pool Gemini</span>';
+          const q5 = Number(rec.estimated_quota_5h_per_turn_pct || 0);
+          const qSrc = rec.quota_source_label || (rec.quota_is_estimated ? 'Estimado' : 'Calibrado');
           const csHtml = rec.cold_start_candidate
-            ? `<div class="meta-label">Exploração: <span class="badge badge-accent">${esc(rec.cold_start_candidate)}</span></div>`
+            ? `<div style="margin-top:5px;padding:6px 8px;border-radius:8px;border:1px dashed var(--border-subtle);font-size:11px;"><strong>Teste opcional:</strong> <span class="badge badge-accent">${esc(rec.cold_start_candidate)}</span> — ${esc(rec.cold_start_reason || 'Poucas medições neste arquétipo.')}</div>`
             : '';
           evEl.innerHTML =
             `<div class="row"><span><strong>${esc(rec.recommended_model_id || '')}</strong> <span class="badge">${esc(rec.recommended_tier || 'T2')}</span> ${poolTag}</span>` +
-            `<span class="badge badge-ok tabular-nums">-${(Number(rec.estimated_savings_pct) || 0).toFixed(1)}%</span></div>` +
+            `<span class="badge ${rec.quota_is_estimated ? 'badge-warn' : 'badge-ok'} tabular-nums">~${q5.toFixed(2)}% 5h/t · ${esc(qSrc)}</span></div>` +
             `<div style="font-size:11.5px;color:var(--muted-fg);">${esc(rec.evidence_summary || '')}</div>` +
             csHtml;
           const rankings = Array.isArray(rec.rankings) ? rec.rankings : [];
@@ -546,7 +552,8 @@
             rankBody.innerHTML = '';
             rankings.slice(0, 3).forEach((r, idx) => {
               const tr = document.createElement('tr');
-              tr.innerHTML = `<td class="tabular-nums">#${idx + 1}</td><td><strong>${esc(r.model_id)}</strong></td><td>${esc(r.tier)}</td><td>${r.pool === 'claude_gpt' ? 'Claude' : 'Gem'}</td><td class="tabular-nums">${Number(r.sample_count) || 0}</td><td class="tabular-nums">${Number(r.success_rate_pct || 0).toFixed(0)}%</td><td class="tabular-nums">$${Number(r.ewma_cost_per_turn_usd || 0).toFixed(3)}</td>`;
+              const est = r.quota_is_estimated ? ' Est.' : '';
+              tr.innerHTML = `<td class="tabular-nums">#${idx + 1}</td><td><strong>${esc(r.model_id)}</strong></td><td>${esc(r.tier)}</td><td>${r.pool === 'claude_gpt' ? 'Claude' : 'Gem'}</td><td class="tabular-nums">${Number(r.sample_count) || 0}</td><td class="tabular-nums">${Number(r.success_rate_pct || 0).toFixed(0)}%</td><td class="tabular-nums"><strong>${Number(r.quota_5h_per_turn_pct || 0).toFixed(2)}%</strong>${est} · $${Number(r.ewma_cost_per_turn_usd || 0).toFixed(3)}</td>`;
               rankBody.appendChild(tr);
             });
           } else if (rankWrap) {

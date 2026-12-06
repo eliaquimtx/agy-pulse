@@ -26,14 +26,17 @@ def _enrich_tasks_with_quota(
     total_sav_quota = 0.0
     for t in tasks_rows:
         acc_id = str(t.get("account_id") or default_account_id)
-        pool = _infer_pool(str(t.get("model_id") or ""))
+        mid = str(t.get("model_id") or "")
+        pool = _infer_pool(mid)
         usd = float(t.get("usd_equivalent") or 0.0)
         sav_usd = float(t.get("savings_usd_vs_baseline") or 0.0)
-        q_cost = quota.estimate_task_quota_deltas(conn, acc_id, pool, usd)  # type: ignore[arg-type]
-        q_sav = quota.estimate_task_quota_deltas(conn, acc_id, pool, max(0.0, sav_usd))  # type: ignore[arg-type]
+        q_cost = quota.estimate_task_quota_deltas(conn, acc_id, pool, usd, model_id=mid)  # type: ignore[arg-type]
+        q_sav = quota.estimate_task_quota_deltas(conn, acc_id, pool, max(0.0, sav_usd), model_id=mid)  # type: ignore[arg-type]
         t["quota_pct_5h"] = q_cost["pct_5h"]
         t["quota_pct_weekly"] = q_cost["pct_weekly"]
         t["quota_rate_source"] = q_cost["source"]
+        t["quota_source_label"] = q_cost["source_label"]
+        t["quota_is_estimated"] = q_cost["is_estimated"]
         t["savings_quota_pct_5h"] = q_sav["pct_5h"]
         total_sav_quota += float(q_sav["pct_5h"] or 0.0)
     return round(total_sav_quota, 2)
@@ -277,6 +280,7 @@ def get_global_state(
                 t.model_id,
                 t.tier,
                 COUNT(*) AS task_count,
+                SUM(CASE WHEN t.tool_error_count = 0 AND t.user_correction_flag = 0 THEN 1 ELSE 0 END) AS first_pass_tasks,
                 ROUND(AVG(t.usd_equivalent + t.subagent_usd_equivalent), 6) AS avg_usd,
                 ROUND(AVG((t.usd_equivalent + t.subagent_usd_equivalent) / MAX(1, t.inference_calls)), 6) AS avg_usd_per_turn,
                 ROUND(AVG(t.quota_pct_delta), 3) AS avg_quota_5h_pct,
@@ -290,7 +294,31 @@ def get_global_state(
             ORDER BY task_count DESC, t.task_archetype ASC
             """
         ).fetchall()
-        archetype_matrix = [dict(r) for r in arch_rows]
+        archetype_matrix = []
+        for r in arch_rows:
+            item = dict(r)
+            n_t = max(1, int(item.get("task_count") or 0))
+            fp_t = int(item.get("first_pass_tasks") or 0)
+            fp_rate = round(fp_t / n_t, 4)
+            mid = str(item.get("model_id") or "")
+            pool = _infer_pool(mid)
+            q_task = quota.estimate_task_quota_deltas(
+                conn, active_acc_id, pool, float(item.get("avg_usd") or 0.0), model_id=mid
+            )
+            q_turn = quota.estimate_task_quota_deltas(
+                conn, active_acc_id, pool, float(item.get("avg_usd_per_turn") or 0.0), model_id=mid
+            )
+            item["first_pass_tasks"] = fp_t
+            item["first_pass_rate"] = fp_rate
+            item["avg_quota_5h_pct"] = q_task["pct_5h"]
+            item["avg_quota_5h_per_turn_pct"] = q_turn["pct_5h"]
+            item["quota_source"] = q_task["source"]
+            item["quota_source_label"] = q_task["source_label"]
+            item["quota_is_estimated"] = q_task["is_estimated"]
+            item["effective_quota_per_resolved_pct"] = round(
+                float(q_task["pct_5h"] or 0.0) / max(0.1, fp_rate), 2
+            )
+            archetype_matrix.append(item)
 
         recent_sess_rows = conn.execute(
             """
@@ -382,6 +410,10 @@ def get_global_state(
 
         live_quota = quota.compute_live_quota_status(conn, acc_list)
         calibration_history = quota.get_calibration_history(conn, limit=30)
+        model_burn_rates = {
+            "gemini": quota.estimate_model_burn_rates(conn, active_acc_id, "gemini", "5h"),
+            "claude_gpt": quota.estimate_model_burn_rates(conn, active_acc_id, "claude_gpt", "5h"),
+        }
         pending_quota_anomaly = quota.detect_post_exhaustion_anomaly(conn, active_acc_id)
         live_advisory = intent.load_live_advisory()
 
@@ -463,6 +495,7 @@ def get_global_state(
             "quota_snapshots": latest_snapshots,
             "live_quota": live_quota,
             "calibration_history": calibration_history,
+            "model_burn_rates": model_burn_rates,
             "pending_quota_anomaly": pending_quota_anomaly,
             "live_advisory": live_advisory,
             "archetype_matrix": archetype_matrix,

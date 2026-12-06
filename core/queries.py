@@ -42,6 +42,75 @@ def _enrich_tasks_with_quota(
     return round(total_sav_quota, 2)
 
 
+def _attach_effective_prompts(
+    conn: sqlite3.Connection,
+    rows: list[dict[str, object]],
+) -> None:
+    """Populate effective_prompt, prompt_inherited, and parent_task_seq for continuation tasks."""
+    if not rows:
+        return
+    need_cids: set[str] = set()
+    for r in rows:
+        own = str(r.get("prompt_preview") or "").strip()
+        if own:
+            r["effective_prompt"] = own
+            r["prompt_inherited"] = False
+            r["parent_task_seq"] = None
+        else:
+            r["effective_prompt"] = ""
+            r["prompt_inherited"] = False
+            r["parent_task_seq"] = None
+            cid = str(r.get("conversation_id") or "")
+            if cid:
+                need_cids.add(cid)
+
+    if not need_cids:
+        return
+
+    cids = sorted(need_cids)
+    ph = ",".join("?" for _ in cids)
+    prompt_rows = conn.execute(
+        f"""
+        SELECT conversation_id, task_seq, prompt_preview
+        FROM tasks
+        WHERE conversation_id IN ({ph})
+          AND prompt_preview IS NOT NULL AND prompt_preview != ''
+        ORDER BY conversation_id, task_seq ASC
+        """,
+        cids,
+    ).fetchall()
+
+    by_conv: dict[str, list[tuple[int, str]]] = {}
+    for pr in prompt_rows:
+        by_conv.setdefault(str(pr["conversation_id"]), []).append(
+            (int(pr["task_seq"]), str(pr["prompt_preview"]).strip())
+        )
+
+    for r in rows:
+        if r.get("effective_prompt"):
+            continue
+        cid = str(r.get("conversation_id") or "")
+        c_list = by_conv.get(cid)
+        if not c_list:
+            continue
+        tseq = int(r.get("task_seq") or 0)
+        parent_seq: int | None = None
+        parent_prompt = ""
+        for seq, ptxt in c_list:
+            if seq <= tseq:
+                parent_seq = seq
+                parent_prompt = ptxt
+            else:
+                break
+        if not parent_prompt:
+            # Fallback to earliest prompt in the same chat if task_seq ordering was offset
+            parent_seq, parent_prompt = c_list[0]
+        if parent_prompt:
+            r["effective_prompt"] = parent_prompt
+            r["prompt_inherited"] = True
+            r["parent_task_seq"] = parent_seq
+
+
 def get_chat_state(
     conversation_id: str | None = None,
     db_path: Path | None = None,
@@ -87,6 +156,7 @@ def get_chat_state(
             steps_rows = [dict(r) for r in st_rows]
 
         total_savings_quota_pct_5h = _enrich_tasks_with_quota(conn, tasks_rows, active_acc_id)
+        _attach_effective_prompts(conn, tasks_rows)
 
         total_input = sum(int(t.get("input_tokens") or 0) for t in tasks_rows)
         total_cache = sum(int(t.get("cache_read_tokens") or 0) for t in tasks_rows)
@@ -1045,6 +1115,8 @@ def query_tasks_explorer(
                     t_sub_cnt = max(int(row.get("task_subagent_count") or 0), len(matched_subs))
                     row["task_subagent_count"] = t_sub_cnt
                     row["task_subagent_models"] = sorted(matched_models)
+
+            _attach_effective_prompts(conn, page_rows)
 
         return {
             "summary": {

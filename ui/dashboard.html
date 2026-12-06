@@ -448,7 +448,7 @@
         <div class="table-wrap">
           <table class="table">
             <thead>
-              <tr><th>Data</th><th>Chat / Projeto / Repo / ID</th><th>Subagentes (Chat)</th><th>Tarefa (Prompt / Arq.)</th><th>Modelo Principal</th><th>Tier</th><th>% 5h</th><th>% Sem.</th><th>$/Turno</th><th>Total</th><th>Nota</th></tr>
+              <tr><th>Data</th><th>Chat / Repo / ID</th><th>Agentes</th><th>Tarefa</th><th>Modelo</th><th>Cota / $</th><th>Nota</th></tr>
             </thead>
             <tbody id="exp-table-body">
               <tr><td colspan="11" class="meta-label">Carregando...</td></tr>
@@ -1347,9 +1347,12 @@
           const wrap = document.createElement('div');
           wrap.className = 'task-item';
           const q5 = Number(t.quota_pct_5h ?? t.quota_pct_delta ?? 0);
-          const pText = String(t.prompt_preview || '').trim();
+          const pText = String(t.effective_prompt || t.prompt_preview || '').trim();
+          const pPrefix = t.prompt_inherited
+            ? `↳${t.parent_task_seq ? ` #${t.parent_task_seq}` : ''}: `
+            : '';
           const promptLine = pText
-            ? `<div class="task-item-prompt" title="${esc(pText)}">${esc(pText)}</div>`
+            ? `<div class="task-item-prompt" title="${esc(pPrefix + pText)}">${esc(pPrefix + pText)}</div>`
             : '';
           wrap.innerHTML =
             `<div class="row"><span style="display:flex;align-items:center;gap:5px;min-width:0;">#${Number(t.task_seq) || 0} <span class="badge badge-subtle" style="font-size:10px;padding:1px 6px;">${esc(t.task_archetype || 'chat')}</span> <span class="badge badge-subtle" style="font-size:10px;padding:1px 6px;">${esc(t.tier || 'T2')}</span></span>` +
@@ -1453,7 +1456,7 @@
 
           const body = document.getElementById('exp-table-body');
           const rows = res.rows || [];
-          body.innerHTML = rows.length ? '' : '<tr><td colspan="11" class="meta-label">Nenhuma tarefa neste filtro.</td></tr>';
+          body.innerHTML = rows.length ? '' : '<tr><td colspan="7" class="meta-label">Nenhuma tarefa neste filtro.</td></tr>';
           rows.forEach((r) => {
             const tr = document.createElement('tr');
             const dt = fmtSpDateTime(r.ended_at || r.started_at);
@@ -1462,21 +1465,20 @@
             const chatHtml = formatChatCell(r, 0);
             const agentsHtml = formatAgentsCell(Boolean(r.has_subagents), Number(r.subagent_count || 0), r.subagent_models || [], Number(r.task_subagent_count || 0), r.task_subagent_models || []);
             const modelHtml = formatModelCell(r.model_id, r.models_sequence, r.distinct_model_count);
-            const pText = String(r.prompt_preview || '').trim();
+            const pText = String(r.effective_prompt || r.prompt_preview || '').trim();
+            const inh = Boolean(r.prompt_inherited);
+            const pHead = inh ? `↳ Continuação do prompt ${r.parent_task_seq ? `(#${r.parent_task_seq})` : 'anterior'}` : 'Prompt da tarefa';
             const taskHtml = pText
-              ? `<div style="display:flex;flex-direction:column;gap:3px;max-width:280px;" title="${esc(pText)}"><span style="font-size:11.5px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal;">${esc(pText)}</span><span><span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;">${esc(r.task_archetype)}</span></span></div>`
+              ? `<span class="task-tip-wrap" tabindex="0"><span class="badge badge-subtle">${esc(r.task_archetype)}</span><span class="task-tip-icon" aria-hidden="true">${inh ? '↳' : '💬'}</span><span class="task-tip-pop" role="tooltip"><div class="task-tip-pop-head">${esc(pHead)}</div><div>${esc(pText)}</div></span></span>`
               : `<span class="badge badge-subtle">${esc(r.task_archetype)}</span>`;
             tr.innerHTML =
-              `<td class="tabular-nums">${esc(dt)}</td>` +
+              `<td class="tabular-nums" style="white-space:nowrap;font-size:11px;">${esc(dt)}</td>` +
               `<td style="white-space:normal;">${chatHtml}</td>` +
-              `<td style="max-width:205px;overflow:hidden;text-overflow:ellipsis;">${agentsHtml}</td>` +
-              `<td style="white-space:normal;">${taskHtml}</td><td>${modelHtml}</td>` +
-              `<td><span class="badge badge-subtle">${esc(r.tier)}</span></td>` +
-              `<td class="tabular-nums">${Number(r.quota_pct_5h || 0).toFixed(2)}%</td>` +
-              `<td class="tabular-nums">${Number(r.quota_pct_weekly || 0).toFixed(2)}%</td>` +
-              `<td class="tabular-nums">$${Number(r.usd_per_turn || 0).toFixed(3)}</td>` +
-              `<td class="tabular-nums">$${Number(r.total_usd || 0).toFixed(2)}</td>` +
-              `<td><button class="btn btn-xs fb-btn ${upCls}" data-id="${r.id}" data-r="1" type="button">👍</button> <button class="btn btn-xs fb-btn ${dnCls}" data-id="${r.id}" data-r="-1" type="button">👎</button></td>`;
+              `<td style="max-width:130px;">${agentsHtml}</td>` +
+              `<td style="overflow:visible;">${taskHtml}</td>` +
+              `<td style="white-space:normal;max-width:155px;"><div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;line-height:1.25;"><span>${modelHtml}</span><span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;">${esc(r.tier)}</span></div></td>` +
+              `<td class="tabular-nums" style="white-space:nowrap;line-height:1.3;"><div><strong>${Number(r.quota_pct_5h || 0).toFixed(2)}%</strong> · $${Number(r.total_usd || 0).toFixed(2)}</div><div class="meta-label" style="font-size:10px;">Sem ${Number(r.quota_pct_weekly || 0).toFixed(2)}% · $${Number(r.usd_per_turn || 0).toFixed(3)}/t</div></td>` +
+              `<td style="white-space:nowrap;"><button class="btn btn-xs fb-btn ${upCls}" data-id="${r.id}" data-r="1" type="button" title="Boa escolha">👍</button> <button class="btn btn-xs fb-btn ${dnCls}" data-id="${r.id}" data-r="-1" type="button" title="Escolha ruim / cara">👎</button></td>`;
             body.appendChild(tr);
           });
           body.querySelectorAll('.fb-btn').forEach((b) => {

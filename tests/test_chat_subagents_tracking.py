@@ -156,6 +156,33 @@ class ChatAndSubagentTrackingTests(unittest.TestCase):
             exp = queries.query_tasks_explorer({"period": "all"}, db_path=db_path)
             self.assertEqual(len(exp["rows"]), 1)
             self.assertEqual(exp["rows"][0]["prompt_preview"], clean)
+            self.assertEqual(exp["rows"][0]["effective_prompt"], clean)
+            self.assertFalse(exp["rows"][0]["prompt_inherited"])
+
+            # Insert a continuation task (task_seq=2, empty prompt_preview) in same chat
+            conn = db.connect(db_path)
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO tasks(
+                        conversation_id, task_seq, account_id, started_at, ended_at,
+                        model_id, tier, task_archetype, usd_equivalent, prompt_preview
+                    ) VALUES (
+                        '11111111-2222-4333-8444-555555555555', 2, 'acc-1',
+                        '2026-12-06T12:01:00Z', '2026-12-06T12:01:10Z',
+                        'gemini-4-neon-medium', 'T2', 'ops', 0.15, ''
+                    )
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            exp2 = queries.query_tasks_explorer({"period": "all"}, db_path=db_path)
+            cont_row = next(r for r in exp2["rows"] if int(r["task_seq"]) == 2)
+            self.assertEqual(cont_row["effective_prompt"], clean)
+            self.assertTrue(cont_row["prompt_inherited"])
+            self.assertEqual(cont_row["parent_task_seq"], 1)
 
 
 if __name__ == "__main__":

@@ -66,7 +66,7 @@
       repo ? `Repo: ${repo}` : '',
       fullId ? `ID: ${fullId}` : '',
     ].filter(Boolean).join('\n');
-    return `<div style="display:flex;flex-direction:column;gap:2px;max-width:240px;" title="${esc(tip)}">` +
+    return `<div style="display:flex;flex-direction:column;gap:2px;max-width:175px;" title="${esc(tip)}">` +
       `<span style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(primary)}</span>` +
       `<span style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;line-height:1.2;">${chips.join('')}</span>` +
       `</div>`;
@@ -112,16 +112,26 @@
     return esc(modelId || '—');
   }
 
-  function formatTaskCell(promptPreview, archetype) {
-    const prompt = String(promptPreview || '').trim();
-    const arch = String(archetype || 'chat');
+  function formatTaskCell(taskObj, archetype) {
+    const t = (taskObj && typeof taskObj === 'object') ? taskObj : { prompt_preview: taskObj };
+    const prompt = String(t.effective_prompt || t.prompt_preview || '').trim();
+    const inherited = Boolean(t.prompt_inherited);
+    const parentSeq = t.parent_task_seq ? `#${t.parent_task_seq}` : '';
+    const arch = String(archetype || t.task_archetype || 'chat');
     if (!prompt) {
       return `<span class="badge badge-subtle">${esc(arch)}</span>`;
     }
-    return `<div style="display:flex;flex-direction:column;gap:3px;max-width:280px;" title="${esc(prompt)}">` +
-      `<span style="font-size:11.5px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal;">${esc(prompt)}</span>` +
-      `<span><span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;">${esc(arch)}</span></span>` +
-      `</div>`;
+    const icon = inherited ? '↳' : '💬';
+    const head = inherited
+      ? `↳ Continuação do prompt ${parentSeq ? `(${parentSeq})` : 'anterior'}`
+      : 'Prompt da tarefa';
+    return `<span class="task-tip-wrap" tabindex="0">` +
+      `<span class="badge badge-subtle">${esc(arch)}</span>` +
+      `<span class="task-tip-icon" aria-hidden="true">${icon}</span>` +
+      `<span class="task-tip-pop" role="tooltip">` +
+      `<div class="task-tip-pop-head">${esc(head)}</div>` +
+      `<div>${esc(prompt)}</div>` +
+      `</span></span>`;
   }
 
   function getFetchFn() {
@@ -411,10 +421,10 @@
             <select id="exp-arch" class="select"><option value="">Todos arq.</option><option value="code_edit">code_edit</option><option value="debug">debug</option><option value="refactor">refactor</option><option value="plan">plan</option><option value="research">research</option><option value="review">review</option><option value="ops">ops</option><option value="chat">chat</option></select>
             <label style="display:flex;align-items:center;gap:5px;font-size:12px;"><input id="exp-errors" type="checkbox" /> Só erros</label>
           </div>
-          <div class="table-wrap">
+          <div class="table-wrap" style="padding-bottom:90px;">
             <table class="table">
-              <thead><tr><th>Data (SP)</th><th>Chat / Projeto / Repo / ID</th><th>Subagentes (Chat)</th><th>Tarefa (Prompt / Arq.)</th><th>Modelo Principal</th><th>Tier</th><th>% 5h</th><th>% Sem.</th><th>$/turno</th><th>Total</th><th>Nota</th></tr></thead>
-              <tbody id="explore-body"><tr><td colspan="11" class="meta-label">Carregando...</td></tr></tbody>
+              <thead><tr><th>Data</th><th>Chat / Repo / ID</th><th>Agentes</th><th>Tarefa</th><th>Modelo</th><th>Cota / $</th><th>Nota</th></tr></thead>
+              <tbody id="explore-body"><tr><td colspan="7" class="meta-label">Carregando...</td></tr></tbody>
             </table>
           </div>
         </section>
@@ -1119,9 +1129,12 @@
       tList.innerHTML = tasks.length
         ? tasks.map((t) => {
             const q5 = Number(t.quota_pct_5h ?? t.quota_pct_delta ?? 0);
-            const pText = String(t.prompt_preview || '').trim();
+            const pText = String(t.effective_prompt || t.prompt_preview || '').trim();
+            const pPrefix = t.prompt_inherited
+              ? `↳${t.parent_task_seq ? ` #${t.parent_task_seq}` : ''}: `
+              : '';
             const promptLine = pText
-              ? `<div class="task-item-prompt" title="${esc(pText)}">${esc(pText)}</div>`
+              ? `<div class="task-item-prompt" title="${esc(pPrefix + pText)}">${esc(pPrefix + pText)}</div>`
               : '';
             return `<div class="task-item">
               <div class="row">
@@ -1389,28 +1402,25 @@
       const rows = res.rows || res.tasks || res.items || [];
       q('#explore-summary').textContent = `${res.total ?? res.total_count ?? rows.length} tarefas`;
       const tbody = q('#explore-body');
-      tbody.innerHTML = rows.length ? '' : '<tr><td colspan="11" class="meta-label">Nenhuma tarefa encontrada.</td></tr>';
+      tbody.innerHTML = rows.length ? '' : '<tr><td colspan="7" class="meta-label">Nenhuma tarefa encontrada.</td></tr>';
       rows.forEach((t) => {
         const tr = document.createElement('tr');
         const q5 = Number(t.quota_pct_5h ?? t.quota_pct_delta ?? 0);
         const qw = Number(t.quota_pct_weekly ?? 0);
         const chatHtml = formatChatCell(t, 0);
         const agentsHtml = formatAgentsCell(Boolean(t.has_subagents), Number(t.subagent_count || 0), t.subagent_models || [], Number(t.task_subagent_count || 0), t.task_subagent_models || []);
-        const taskHtml = formatTaskCell(t.prompt_preview, t.task_archetype);
+        const taskHtml = formatTaskCell(t, t.task_archetype);
         const modelHtml = formatModelCell(t.model_id, t.models_sequence, t.distinct_model_count);
         const upCls = Number(t.user_rating) === 1 ? 'btn-primary' : '';
         const dnCls = Number(t.user_rating) === -1 ? 'btn-accent' : '';
         tr.innerHTML =
-          `<td class="tabular-nums">${esc(fmtSpDateTime(t.started_at || t.ended_at))}</td>` +
+          `<td class="tabular-nums" style="white-space:nowrap;font-size:11px;">${esc(fmtSpDateTime(t.started_at || t.ended_at))}</td>` +
           `<td style="white-space:normal;">${chatHtml}</td>` +
-          `<td style="max-width:205px;overflow:hidden;text-overflow:ellipsis;">${agentsHtml}</td>` +
-          `<td style="white-space:normal;">${taskHtml}</td><td>${modelHtml}</td>` +
-          `<td><span class="badge badge-subtle">${esc(t.tier)}</span></td>` +
-          `<td class="tabular-nums">${q5.toFixed(2)}%</td>` +
-          `<td class="tabular-nums">${qw.toFixed(2)}%</td>` +
-          `<td class="tabular-nums">$${Number(t.usd_per_turn || 0).toFixed(3)}</td>` +
-          `<td class="tabular-nums">$${Number(t.total_usd ?? t.usd_equivalent ?? 0).toFixed(2)}</td>` +
-          `<td><button class="btn btn-xs fb-up ${upCls}" type="button">👍</button> <button class="btn btn-xs fb-dn ${dnCls}" type="button">👎</button></td>`;
+          `<td style="max-width:130px;">${agentsHtml}</td>` +
+          `<td style="overflow:visible;">${taskHtml}</td>` +
+          `<td style="white-space:normal;max-width:155px;"><div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;line-height:1.25;"><span>${modelHtml}</span><span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;">${esc(t.tier)}</span></div></td>` +
+          `<td class="tabular-nums" style="white-space:nowrap;line-height:1.3;"><div><strong>${q5.toFixed(2)}%</strong> · $${Number(t.total_usd ?? t.usd_equivalent ?? 0).toFixed(2)}</div><div class="meta-label" style="font-size:10px;">Sem ${qw.toFixed(2)}% · $${Number(t.usd_per_turn || 0).toFixed(3)}/t</div></td>` +
+          `<td style="white-space:nowrap;"><button class="btn btn-xs fb-up ${upCls}" type="button" title="Boa escolha">👍</button> <button class="btn btn-xs fb-dn ${dnCls}" type="button" title="Escolha ruim / cara">👎</button></td>`;
         tr.querySelector('.fb-up').addEventListener('click', () => apiPost('/api/tasks/feedback', { task_id: t.id, rating: 1 }).then(() => loadExplorer()));
         tr.querySelector('.fb-dn').addEventListener('click', () => apiPost('/api/tasks/feedback', { task_id: t.id, rating: -1 }).then(() => loadExplorer()));
         tbody.appendChild(tr);

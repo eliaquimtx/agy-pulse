@@ -116,11 +116,15 @@ body {
 .p-link-btn:hover { color: var(--ink); text-decoration: underline; }
 .p-link-btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 6px; }
 
-/* Layout Shell */
-.p-app { width: 100%; }
+/* Layout Shell — unified fluid container across Dashboard, Side Panel, and HUD */
+.p-app {
+  width: 100%;
+  container-type: inline-size;
+  container-name: pulse;
+}
 .p-shell {
   width: 100%;
-  max-width: 1152px;
+  max-width: 1200px;
   margin: 0 auto;
   padding: 18px 20px 44px;
   display: flex;
@@ -129,10 +133,10 @@ body {
 }
 
 .pulse-surface-aux .p-shell,
-.surface-aux .p-shell {
-  max-width: 100%;
-  padding: 12px 12px 28px;
-  gap: 14px;
+.surface-aux .p-shell,
+.pulse-surface-hud .p-shell,
+.surface-hud .p-shell {
+  max-width: 1200px;
 }
 
 /* Header */
@@ -970,40 +974,70 @@ body {
   animation: pPop 200ms var(--ease);
 }
 
-/* Narrow Side Panel overrides */
-.surface-aux .sp-hide-narrow,
-.pulse-surface-aux .sp-hide-narrow { display: none !important; }
-.surface-aux .p-grid-2,
-.surface-aux .p-grid-3,
-.surface-aux .p-grid-5,
-.surface-aux .p-grid-6 { grid-template-columns: 1fr; }
-.surface-aux .p-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-
-/* Responsive breakpoints */
+/* Fluid responsive breakpoints — identical behavior across Dashboard, Side Panel & HUD on resize */
 @media (max-width: 960px) {
-  .p-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .p-grid-3 { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
   .p-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .p-grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .p-grid-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
-@media (max-width: 720px) {
-  .p-grid-2,
-  .p-grid-3,
-  .p-grid-5,
-  .p-grid-6,
-  .p-form-grid {
-    grid-template-columns: 1fr;
-  }
+  .p-grid-5 { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+  .p-grid-6 { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
   .p-col-span-2 { grid-column: auto; }
 }
 
-@media (max-width: 520px) {
+@media (max-width: 740px) {
+  .p-grid-2 { grid-template-columns: 1fr; }
+  .p-grid-3 { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+  .p-shell { padding: 14px 14px 32px; gap: 14px; }
+}
+
+@media (max-width: 560px) {
+  .sp-hide-narrow { display: none !important; }
+  .p-grid-3,
+  .p-form-grid { grid-template-columns: 1fr; }
+  .p-grid-5,
+  .p-grid-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .p-shell { padding: 10px 10px 24px; gap: 12px; }
   .p-panel { padding: 14px; border-radius: 16px; }
   .p-nav-btn { padding: 6px 11px; font-size: 12px; }
   .p-brand-title { font-size: 17px; }
-  .p-grid-4 { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 380px) {
+  .p-grid-4,
+  .p-grid-5,
+  .p-grid-6 { grid-template-columns: 1fr; }
+}
+
+/* Container queries mirror viewport breakpoints so embedded split-panes adapt seamlessly */
+@container pulse (max-width: 960px) {
+  .p-grid-3 { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  .p-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .p-grid-5 { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+  .p-grid-6 { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .p-col-span-2 { grid-column: auto; }
+}
+
+@container pulse (max-width: 740px) {
+  .p-grid-2 { grid-template-columns: 1fr; }
+  .p-grid-3 { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+  .p-shell { padding: 14px 14px 32px; gap: 14px; }
+}
+
+@container pulse (max-width: 560px) {
+  .sp-hide-narrow { display: none !important; }
+  .p-grid-3,
+  .p-form-grid { grid-template-columns: 1fr; }
+  .p-grid-5,
+  .p-grid-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .p-shell { padding: 10px 10px 24px; gap: 12px; }
+  .p-panel { padding: 14px; border-radius: 16px; }
+  .p-nav-btn { padding: 6px 11px; font-size: 12px; }
+  .p-brand-title { font-size: 17px; }
+}
+
+@container pulse (max-width: 380px) {
+  .p-grid-4,
+  .p-grid-5,
+  .p-grid-6 { grid-template-columns: 1fr; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -3992,6 +3992,12 @@
     }
 
     window.addEventListener('resize', updateNavIndicator);
+    if (typeof window.ResizeObserver === 'function') {
+      try {
+        var ro = new window.ResizeObserver(function () { updateNavIndicator(); });
+        ro.observe(rootEl);
+      } catch (_) {}
+    }
 
     var onHostTheme = function (theme) {
       hostTheme = theme;

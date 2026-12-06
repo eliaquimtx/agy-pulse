@@ -858,12 +858,12 @@
         `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">` +
         `<span class="meta-label" style="font-weight:700;">Última inferência avaliada:</span>` +
         `<span class="badge ${toneBadgeClass(ev.tone)}" style="${badgeStyle}">${esc(ev.label || 'Avaliada')}${ev.score != null ? ` · ${ev.score}/100` : ''}</span>` +
-        `<span class="tabular-nums">Inferido <strong>${Number(ev.inferred_pct ?? 0).toFixed(1)}%</strong> vs Real <strong>${Number(ev.real_pct ?? 0).toFixed(1)}%</strong> (${errSign}${errVal.toFixed(1)} pp)</span>` +
+        `<span class="tabular-nums">Inferido <strong>${Number(ev.inferred_pct ?? 0).toFixed(1)}%</strong> vs Real <strong>${Math.round(Number(ev.real_pct ?? 0))}%</strong> (${errSign}${errVal.toFixed(1)} pp)</span>` +
         `<span class="meta-label">(${esc(`${accLbl}${pLbl} · ${wLbl}`)})</span>` +
         `</div>` +
         `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">` +
         (statsParts.length ? `<span class="meta-label tabular-nums">${esc(statsParts.join(' · '))}</span>` : '') +
-        `<span class="task-tip-wrap" tabindex="0" title="${esc(tipText)}">` +
+        `<span class="task-tip-wrap" tabindex="0">` +
         `<span class="badge badge-subtle" style="cursor:help;">ⓘ Impacto no algoritmo</span>` +
         `<span class="task-tip-pop" role="tooltip" style="max-width:340px;">` +
         `<div class="task-tip-pop-head">Como esta diferença ajusta o algoritmo</div>` +
@@ -1725,7 +1725,7 @@
           const bStyle = ev.tone === 'danger' ? 'background:color-mix(in srgb,var(--status-danger) 18%,transparent);color:var(--status-danger);border-color:color-mix(in srgb,var(--status-danger) 45%,transparent);' : '';
           inferSubHtml =
             `<div style="margin-top:3px;display:flex;align-items:center;gap:4px;flex-wrap:wrap;">` +
-            `<span class="task-tip-wrap" tabindex="0" title="${esc(tip)}">` +
+            `<span class="task-tip-wrap" tabindex="0">` +
             `<span class="badge ${toneBadgeClass(ev.tone)}" style="font-size:9.5px;padding:1px 5px;cursor:help;${bStyle}">${esc(ev.label)} · ${ev.score}</span>` +
             `<span class="meta-label" style="font-size:10.5px;margin-left:3px;">Inf. ${Number(ev.inferred_pct).toFixed(1)}% (${errSign}${errVal.toFixed(1)} pp) ⓘ</span>` +
             `<span class="task-tip-pop" role="tooltip" style="max-width:320px;">` +

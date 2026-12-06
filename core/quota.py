@@ -118,9 +118,10 @@ def score_inference_accuracy(
     pool_lbl = "Claude/GPT" if pool == "claude_gpt" else "Gemini"
     win_lbl = "5h" if window_type == "5h" else "Semanal"
 
+    real_disp = f"{int(round(real_r))}" if abs(real_r - round(real_r)) < 0.05 else f"{real_r:.1f}"
     parts: list[str] = [
         f"Avaliação ({pool_lbl} · {win_lbl}): {label} ({score}/100).",
-        f"Inferido: {inf_r:.1f}% vs. Real: {real_r:.1f}% (Δ {sign}{err:.1f} pp — {bias_desc}).",
+        f"Inferido: {inf_r:.1f}% vs. Real: {real_disp}% (Δ {sign}{err:.1f} pp — {bias_desc}).",
     ]
 
     if rb is not None and ra is not None:
@@ -152,7 +153,7 @@ def score_inference_accuracy(
             "Impacto: erro dentro da margem de arredondamento (±1.5 pp); taxa e pressão do BwK permanecem estáveis."
         )
 
-    short_summary = f"{label} ({score}/100) · Inf. {inf_r:.1f}% vs Real {real_r:.1f}% ({sign}{err:.1f} pp)"
+    short_summary = f"{label} ({score}/100) · Inf. {inf_r:.1f}% vs Real {real_disp}% ({sign}{err:.1f} pp)"
     return {
         "grade": grade,
         "label": label,

@@ -43,7 +43,7 @@ class TestInstallAndManifestSmoke(unittest.TestCase):
         # SessionStart/PreInvocation/PostInvocation/Stop are flat handler arrays.
         self.assertIn("agy-pulse-telemetry", data)
         hooks = data["agy-pulse-telemetry"]
-        expected_events = {"SessionStart", "PreInvocation", "PostInvocation", "Stop"}
+        expected_events = {"PreInvocation", "PostInvocation", "Stop"}
         self.assertEqual(set(hooks.keys()), expected_events)
         self.assertTrue((ROOT / "hooks" / "collect.py").is_file())
         for event, handlers in hooks.items():

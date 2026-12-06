@@ -46,10 +46,28 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
         return {}
 
     db_path = paths.get_db_path()
-    db.init_db(db_path)
+    if not db_path.exists():
+        db.init_db(db_path)
 
     cfg = settings.load_settings()
     conn = db.connect(db_path)
+    # O QUE FAZ: Checagem leve de migracao em DBs pre-existentes sem reabrir conexao no caminho rapido (<1ms)
+    try:
+        has_pred = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='prediction_runs'"
+        ).fetchone()
+        has_cat = any(
+            str(r["name"]) == "task_category"
+            for r in conn.execute("PRAGMA table_info(tasks)").fetchall()
+        )
+        if not has_pred or not has_cat:
+            conn.close()
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+    except Exception:
+        conn.close()
+        db.init_db(db_path)
+        conn = db.connect(db_path)
     try:
         account_id = accounts.get_active_account_id(conn)
 

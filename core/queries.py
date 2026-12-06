@@ -223,6 +223,7 @@ def get_chat_state(
 def get_global_state(
     db_path: Path | None = None,
     settings_path: Path | None = None,
+    conversation_id: str | None = None,
 ) -> dict[str, object]:
     db.init_db(db_path)
     cfg = settings.load_settings(settings_path)
@@ -404,12 +405,25 @@ def get_global_state(
             WHERE s.is_subagent = 0
             GROUP BY s.conversation_id
             ORDER BY s.last_active_at DESC
-            LIMIT 15
+            LIMIT 30
             """
         ).fetchall()
         recent_sessions = [dict(r) for r in recent_sess_rows]
+        if recent_sessions:
+            rs_ids = [str(r["conversation_id"]) for r in recent_sessions if r.get("conversation_id")]
+            rs_meta_map = quota.get_chats_agent_metadata(conn, rs_ids)
+            for r in recent_sessions:
+                cid = str(r.get("conversation_id") or "")
+                meta = rs_meta_map.get(cid) or {}
+                r["chat_short_id"] = meta.get("chat_short_id") or cid[:8]
+                r["chat_title"] = meta.get("chat_title") or ""
+                r["chat_label"] = meta.get("chat_label") or r["chat_short_id"]
+                if not r.get("project_name") and meta.get("project_name"):
+                    r["project_name"] = meta.get("project_name")
+                r["repo_name"] = meta.get("repo_name") or ""
 
-        latest_conv_id = transcript.get_latest_primary_conversation_id(conn)
+        requested_conv_id = (conversation_id or "").strip()
+        latest_conv_id = requested_conv_id or transcript.get_latest_primary_conversation_id(conn)
         latest_chat: dict[str, object] = {
             "conversation_id": latest_conv_id,
             "session": None,

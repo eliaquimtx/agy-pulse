@@ -310,6 +310,10 @@
               <span class="meta-label">Chat Atual — Janela &amp; Meta /compact</span>
               <span id="chat-ctx-ratio" class="badge tabular-nums">0k / 1M</span>
             </div>
+            <div class="chat-picker-bar" style="display:flex;align-items:center;gap:6px;flex-wrap:nowrap;">
+              <select id="chat-switcher-sel" class="select" style="flex:1;min-width:0;font-size:11.5px;padding:4px 8px;" aria-label="Selecionar chat"></select>
+              <button id="chat-pin-btn" class="btn btn-xs" type="button" style="white-space:nowrap;flex-shrink:0;" title="Acompanhando o chat aberto. Clique para fixar este chat apenas nesta tela.">📌 Fixar</button>
+            </div>
             <div id="chat-ctx-identity" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;"></div>
             <div id="chat-ctx-sub" class="meta-label tabular-nums">Meta /compact: 150k · Teto operacional: 256k</div>
             <div class="progress-track"><div id="chat-ctx-bar" class="progress-fill" style="width:0%"></div></div>
@@ -726,6 +730,15 @@
 
     let lastGlobal = null;
     let lastChat = null;
+    const PIN_STORAGE_KEY = `agy_pulse_pinned_chat_${surface}`;
+    let pinnedConvId = '';
+    try {
+      pinnedConvId = String(window.sessionStorage.getItem(PIN_STORAGE_KEY) || '').trim();
+    } catch {
+      pinnedConvId = '';
+    }
+    let lastReportedHostCid = '';
+    let lastReportedHostWs = '';
     let currentZoom = '7d';
     let currentHorizon = '12m';
     let exploreLoaded = false;
@@ -1090,6 +1103,14 @@
       const cMeta = chat?.chat_meta || {};
       const cBadge = q('#chat-conv-badge');
       const cIdent = q('#chat-ctx-identity');
+      const chatSel = q('#chat-switcher-sel');
+      const pinBtn = q('#chat-pin-btn');
+      if (chatSel) {
+        populateChatSelect(chatSel, lastGlobal?.recent_sessions || [], chat, pinnedConvId);
+      }
+      if (pinBtn) {
+        updatePinButtonUi(pinBtn, pinnedConvId, chat);
+      }
       if (chat?.conversation_id) {
         const sid = String(chat.conversation_id).slice(0, 8);
         const title = cMeta.chat_title || cMeta.chat_label || `Chat ${sid}`;
@@ -1778,7 +1799,101 @@
     let activeConvId = '';
     let activeWorkspace = '';
 
-    function readActiveContext() {
+    function populateChatSelect(selEl, recentSessions, currentChat, pinnedId) {
+      if (!selEl) return;
+      const sessions = Array.isArray(recentSessions) ? recentSessions : [];
+      const curCid = String(currentChat?.conversation_id || '').trim();
+      const hostCid = String(currentChat?.host_active_conversation_id || (surface === 'aux' ? activeConvId : '') || '').trim();
+      const items = [];
+      const seen = new Set();
+      if (curCid) {
+        const cm = currentChat?.chat_meta || {};
+        seen.add(curCid);
+        items.push({
+          conversation_id: curCid,
+          chat_title: cm.chat_title || cm.chat_label || '',
+          project_name: cm.project_name || '',
+          repo_name: cm.repo_name || '',
+          chat_short_id: cm.chat_short_id || curCid.slice(0, 8),
+        });
+      }
+      sessions.forEach((s) => {
+        const cid = String(s?.conversation_id || '').trim();
+        if (!cid || seen.has(cid)) return;
+        seen.add(cid);
+        items.push(s);
+      });
+      selEl.innerHTML = '';
+      if (pinnedId) {
+        const autoOpt = document.createElement('option');
+        autoOpt.value = '';
+        autoOpt.textContent = '↺ Acompanhar chat aberto (auto)';
+        selEl.appendChild(autoOpt);
+      }
+      if (!items.length) {
+        const emptyOpt = document.createElement('option');
+        emptyOpt.value = '';
+        emptyOpt.textContent = 'Nenhum chat recente';
+        selEl.appendChild(emptyOpt);
+        return;
+      }
+      items.forEach((item) => {
+        const cid = String(item.conversation_id || '').trim();
+        const sid = String(item.chat_short_id || cid.slice(0, 8));
+        const title = String(item.chat_title || item.chat_label || `Chat ${sid}`).trim();
+        const tag = String(item.repo_name || item.project_name || '').trim();
+        const isHost = hostCid && cid === hostCid;
+        const opt = document.createElement('option');
+        opt.value = cid;
+        const shortTitle = title.length > 42 ? `${title.slice(0, 40)}…` : title;
+        opt.textContent = `${isHost ? '● ' : ''}${shortTitle}${tag && tag.toLowerCase() !== title.toLowerCase() ? ` · ${tag}` : ''} (${sid})`;
+        selEl.appendChild(opt);
+      });
+      if (pinnedId && seen.has(pinnedId)) {
+        selEl.value = pinnedId;
+      } else if (curCid && seen.has(curCid)) {
+        selEl.value = curCid;
+      }
+    }
+
+    function updatePinButtonUi(btnEl, pinnedId, currentChat) {
+      if (!btnEl) return;
+      const isPinned = Boolean(pinnedId);
+      btnEl.classList.toggle('btn-primary', isPinned);
+      btnEl.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
+      if (isPinned) {
+        const title = currentChat?.chat_meta?.chat_title || String(pinnedId).slice(0, 8);
+        btnEl.textContent = '📌 Fixado';
+        btnEl.title = `Chat "${title}" fixado apenas nesta tela. Clique para desmarcar e voltar a acompanhar o chat aberto.`;
+      } else {
+        btnEl.textContent = '📌 Fixar';
+        btnEl.title = 'Acompanhando o chat aberto. Clique para fixar este chat apenas nesta tela.';
+      }
+    }
+
+    function setPinnedChat(cid) {
+      const next = String(cid || '').trim();
+      pinnedConvId = next;
+      try {
+        if (next) window.sessionStorage.setItem(PIN_STORAGE_KEY, next);
+        else window.sessionStorage.removeItem(PIN_STORAGE_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      updatePinButtonUi(q('#chat-pin-btn'), pinnedConvId, lastChat);
+      refreshAll();
+    }
+
+    function togglePinChat() {
+      if (pinnedConvId) {
+        setPinnedChat('');
+      } else {
+        const curCid = String(lastChat?.conversation_id || activeConvId || '').trim();
+        if (curCid) setPinnedChat(curCid);
+      }
+    }
+
+    function readHostContext() {
       const params = new URLSearchParams(window.location.search);
       const sidecarCid = (window.sidecar && window.sidecar.conversationId) ? String(window.sidecar.conversationId) : '';
       const paramCid = params.get('conversationId') || '';
@@ -1787,24 +1902,61 @@
       return { conversationId: cid, workspace: ws };
     }
 
-    function buildChatUrl() {
-      const ctx = readActiveContext();
-      const qs = new URLSearchParams();
-      if (ctx.conversationId) qs.set('conversationId', ctx.conversationId);
-      if (ctx.workspace) qs.set('workspace', ctx.workspace);
-      const qStr = qs.toString();
-      return qStr ? `/api/chat?${qStr}` : '/api/chat';
+    async function reportHostActiveChat(cid, ws) {
+      if (surface !== 'aux') return;
+      const cleanCid = String(cid || '').trim();
+      const cleanWs = String(ws || '').trim();
+      if (!cleanCid) return;
+      if (cleanCid === lastReportedHostCid && cleanWs === lastReportedHostWs) return;
+      lastReportedHostCid = cleanCid;
+      lastReportedHostWs = cleanWs;
+      try {
+        await apiPost('/api/active-chat', { conversationId: cleanCid, workspace: cleanWs });
+      } catch {
+        // allow retry on next tick
+        lastReportedHostCid = '';
+      }
+    }
+
+    async function fetchChatState() {
+      const hostCtx = readHostContext();
+      if (pinnedConvId) {
+        return apiPost('/api/chat', { conversationId: pinnedConvId, workspace: '' });
+      }
+      if (surface === 'aux' && hostCtx.conversationId) {
+        return apiPost('/api/chat', {
+          conversationId: hostCtx.conversationId,
+          workspace: hostCtx.workspace,
+        });
+      }
+      return apiPost('/api/chat', { conversationId: '', workspace: '' });
     }
 
     async function refreshAll() {
       try {
-        const [g, c] = await Promise.all([apiGet('/api/global'), apiGet(buildChatUrl())]);
+        const hostCtx = readHostContext();
+        if (surface === 'aux' && hostCtx.conversationId) {
+          reportHostActiveChat(hostCtx.conversationId, hostCtx.workspace);
+        }
+        const [g, c] = await Promise.all([apiGet('/api/global'), fetchChatState()]);
         lastChat = c;
         renderGlobal(g);
         if (onStateUpdate) onStateUpdate({ global: g, chat: c });
       } catch {
         // ignore transient refresh error
       }
+    }
+
+    const chatSwitcherSel = q('#chat-switcher-sel');
+    if (chatSwitcherSel) {
+      chatSwitcherSel.addEventListener('change', () => {
+        const val = String(chatSwitcherSel.value || '').trim();
+        setPinnedChat(val);
+      });
+    }
+    const chatPinBtn = q('#chat-pin-btn');
+    if (chatPinBtn) {
+      chatPinBtn.addEventListener('click', togglePinChat);
     }
 
     // Event bindings
@@ -2096,9 +2248,12 @@
 
     // Instant Sidecar active-chat & workspace tracking (propagates to Popup HUD via loopback SSE)
     (async function initSidecarContext() {
-      const initial = readActiveContext();
+      const initial = readHostContext();
       activeConvId = initial.conversationId;
       activeWorkspace = initial.workspace;
+      if (surface === 'aux' && activeConvId) {
+        reportHostActiveChat(activeConvId, activeWorkspace);
+      }
 
       if (window.sidecar) {
         if (typeof window.sidecar.getWorkspaceUris === 'function') {
@@ -2106,7 +2261,8 @@
             const uris = await window.sidecar.getWorkspaceUris();
             if (Array.isArray(uris) && uris[0] && uris[0] !== activeWorkspace) {
               activeWorkspace = String(uris[0]);
-              refreshAll();
+              if (surface === 'aux' && activeConvId) reportHostActiveChat(activeConvId, activeWorkspace);
+              if (!pinnedConvId) refreshAll();
             }
           } catch {
             // ignore
@@ -2117,7 +2273,8 @@
             const nextWs = (Array.isArray(next) && next[0]) ? String(next[0]) : '';
             if (nextWs !== activeWorkspace) {
               activeWorkspace = nextWs;
-              refreshAll();
+              if (surface === 'aux' && activeConvId) reportHostActiveChat(activeConvId, activeWorkspace);
+              if (!pinnedConvId) refreshAll();
             }
           });
         }
@@ -2126,7 +2283,8 @@
             const nextCid = String(nextId || '').trim();
             if (nextCid && nextCid !== activeConvId) {
               activeConvId = nextCid;
-              refreshAll();
+              reportHostActiveChat(activeConvId, activeWorkspace);
+              if (!pinnedConvId) refreshAll();
             }
           });
         }
@@ -2138,7 +2296,8 @@
           const curCid = String((window.sidecar && window.sidecar.conversationId) || params.get('conversationId') || '').trim();
           if (curCid && curCid !== activeConvId) {
             activeConvId = curCid;
-            refreshAll();
+            reportHostActiveChat(activeConvId, activeWorkspace);
+            if (!pinnedConvId) refreshAll();
           }
         }, 350);
       }
@@ -2162,6 +2321,11 @@
       openNotifications: () => notifBackdrop.classList.add('open'),
       switchTab,
       getState: () => ({ global: lastGlobal, chat: lastChat }),
+      getPinnedChat: () => pinnedConvId,
+      setPinnedChat,
+      togglePinChat,
+      populateChatSelect,
+      updatePinButtonUi,
     };
   }
 

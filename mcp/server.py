@@ -240,10 +240,15 @@ def sync_catalog(
 
 
 def app_get_dashboard(
+    conversation_id: str = "",
     db_path: Path | None = None,
     settings_path: Path | None = None,
 ) -> dict[str, Any]:
-    return queries.get_global_state(db_path=db_path, settings_path=settings_path)
+    return queries.get_global_state(
+        db_path=db_path,
+        settings_path=settings_path,
+        conversation_id=conversation_id or None,
+    )
 
 
 def app_switch_account(
@@ -726,8 +731,8 @@ def build_fastmcp_server() -> Any:
         return sync_catalog()
 
     @server.tool(name="app_get_dashboard", meta=APP_ONLY_META)
-    def _tool_app_get_dashboard() -> dict[str, Any]:
-        return app_get_dashboard()
+    def _tool_app_get_dashboard(conversation_id: str = "") -> dict[str, Any]:
+        return app_get_dashboard(conversation_id=conversation_id)
 
     @server.tool(name="app_switch_account", meta=APP_ONLY_META)
     def _tool_app_switch_account(

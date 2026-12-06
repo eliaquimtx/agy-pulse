@@ -358,9 +358,6 @@ export async function startLoopbackServer(options = {}) {
     async chat(conversationId, workspaceUri) {
       const incomingCid = String(conversationId || '').trim();
       const incomingWs = String(workspaceUri || '').trim();
-      if (incomingCid) {
-        updateActiveChat(incomingCid, incomingWs, true);
-      }
       const effectiveCid = incomingCid || activeChat.conversationId || '';
       const effectiveWs = incomingWs || activeChat.workspace || '';
       const chatState = await runQuery(
@@ -377,7 +374,11 @@ export async function startLoopbackServer(options = {}) {
           contextReport = { error: 'failed', message: err.message };
         }
       }
-      return { ...chatState, contextReport };
+      return {
+        ...chatState,
+        contextReport,
+        host_active_conversation_id: activeChat.conversationId || '',
+      };
     },
     async setActiveChat(body) {
       const cid = String(body?.conversationId || body?.conversation_id || '').trim();
@@ -478,6 +479,13 @@ export async function startLoopbackServer(options = {}) {
       if (method === 'GET' && pathname === '/api/chat') {
         const convId = parsed.searchParams.get('conversationId') || '';
         const ws = parsed.searchParams.get('workspace') || '';
+        sendJson(res, 200, await handlers.chat(convId, ws));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/chat') {
+        const body = await readJsonBody(req);
+        const convId = String(body?.conversationId || body?.conversation_id || '').trim();
+        const ws = String(body?.workspace || body?.workspaceUri || '').trim();
         sendJson(res, 200, await handlers.chat(convId, ws));
         return;
       }
@@ -769,7 +777,8 @@ if (isMain) {
     if (typeof loopback.broadcastSync === 'function') loopback.broadcastSync(reason);
     return out;
   };
-  app.api('/api/chat', async (data) => loopback.handlers.chat(data?.conversationId, data?.workspace), 'GET');
+  app.api('/api/chat', async (data) => loopback.handlers.chat(data?.conversationId || data?.conversation_id, data?.workspace || data?.workspaceUri), 'GET');
+  app.api('/api/chat', async (data) => loopback.handlers.chat(data?.conversationId || data?.conversation_id, data?.workspace || data?.workspaceUri), 'POST');
   app.api('/api/active-chat', async (data) => loopback.handlers.setActiveChat(data || {}), 'POST');
   app.api('/api/global', async () => loopback.handlers.global(), 'GET');
   app.api('/api/accounts/switch', mutateAndBroadcast(loopback.handlers.switchAccount, 'accounts_switch'), 'POST');

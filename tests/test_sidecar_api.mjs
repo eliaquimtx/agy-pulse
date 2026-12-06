@@ -132,5 +132,37 @@ test('sidecar loopback API serves global state and persists mutations', async (t
   });
   const second = await reader.read();
   assert.ok(dec.decode(second.value).includes('settings_update'));
+
+  // 8. Verify active-chat sync & pure-read /api/chat (per-screen pin isolation)
+  const actRes = await fetch(`${srv.url}/api/active-chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ conversationId: '11111111-1111-1111-1111-111111111111' }),
+  });
+  assert.equal(actRes.status, 200);
+  const third = await reader.read();
+  assert.ok(dec.decode(third.value).includes('active_chat'));
+
+  // Reading another pinned chat via POST /api/chat must NOT overwrite host activeChat
+  const pinnedRes = await fetch(`${srv.url}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ conversationId: '22222222-2222-2222-2222-222222222222' }),
+  });
+  assert.equal(pinnedRes.status, 200);
+  const pinnedData = await pinnedRes.json();
+  assert.equal(pinnedData.conversation_id, '22222222-2222-2222-2222-222222222222');
+  assert.equal(pinnedData.host_active_conversation_id, '11111111-1111-1111-1111-111111111111');
+
+  // Following host active chat (empty conversationId) still returns chat 1
+  const followRes = await fetch(`${srv.url}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ conversationId: '' }),
+  });
+  assert.equal(followRes.status, 200);
+  const followData = await followRes.json();
+  assert.equal(followData.conversation_id, '11111111-1111-1111-1111-111111111111');
+  assert.equal(followData.host_active_conversation_id, '11111111-1111-1111-1111-111111111111');
   sseAc.abort();
 });

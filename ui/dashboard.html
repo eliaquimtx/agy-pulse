@@ -281,6 +281,10 @@
             <span class="meta-label">Chat Atual — Janela &amp; Meta /compact</span>
             <span id="chat-ctx-ratio" class="badge tabular-nums">0k / 1M</span>
           </div>
+          <div class="chat-picker-bar" style="display:flex;align-items:center;gap:6px;flex-wrap:nowrap;">
+            <select id="chat-switcher-sel" class="select" style="flex:1;min-width:0;font-size:11.5px;padding:4px 8px;" aria-label="Selecionar chat"></select>
+            <button id="chat-pin-btn" class="btn btn-xs" type="button" style="white-space:nowrap;flex-shrink:0;" title="Acompanhando o chat mais recente. Clique para fixar este chat apenas nesta tela.">📌 Fixar</button>
+          </div>
           <div id="chat-ctx-identity" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;"></div>
           <div id="chat-ctx-sub" class="meta-label tabular-nums">Meta /compact: 150k · Teto operacional: 256k</div>
           <div class="progress-track">
@@ -1332,6 +1336,59 @@
         const cMeta = lc.chat_meta || {};
         const cBadgeEl = document.getElementById('chat-conv-badge');
         const cIdentEl = document.getElementById('chat-ctx-identity');
+        const dChatSel = document.getElementById('chat-switcher-sel');
+        const dPinBtn = document.getElementById('chat-pin-btn');
+        if (dChatSel) {
+          const sessions = Array.isArray(state.recent_sessions) ? state.recent_sessions : [];
+          const curCid = String(lc.conversation_id || '').trim();
+          const seen = new Set();
+          const items = [];
+          if (curCid) {
+            seen.add(curCid);
+            items.push({
+              conversation_id: curCid,
+              chat_title: cMeta.chat_title || cMeta.chat_label || '',
+              project_name: cMeta.project_name || '',
+              repo_name: cMeta.repo_name || '',
+              chat_short_id: cMeta.chat_short_id || curCid.slice(0, 8),
+            });
+          }
+          sessions.forEach((s) => {
+            const cid = String(s?.conversation_id || '').trim();
+            if (!cid || seen.has(cid)) return;
+            seen.add(cid);
+            items.push(s);
+          });
+          dChatSel.innerHTML = '';
+          if (pinnedDashConvId) {
+            const autoOpt = document.createElement('option');
+            autoOpt.value = '';
+            autoOpt.textContent = '↺ Acompanhar chat aberto (auto)';
+            dChatSel.appendChild(autoOpt);
+          }
+          items.forEach((item) => {
+            const cid = String(item.conversation_id || '').trim();
+            const sid = String(item.chat_short_id || cid.slice(0, 8));
+            const title = String(item.chat_title || item.chat_label || `Chat ${sid}`).trim();
+            const tag = String(item.repo_name || item.project_name || '').trim();
+            const shortTitle = title.length > 42 ? `${title.slice(0, 40)}…` : title;
+            const opt = document.createElement('option');
+            opt.value = cid;
+            opt.textContent = `${shortTitle}${tag && tag.toLowerCase() !== title.toLowerCase() ? ` · ${tag}` : ''} (${sid})`;
+            dChatSel.appendChild(opt);
+          });
+          if (pinnedDashConvId && seen.has(pinnedDashConvId)) dChatSel.value = pinnedDashConvId;
+          else if (curCid && seen.has(curCid)) dChatSel.value = curCid;
+        }
+        if (dPinBtn) {
+          const isPinned = Boolean(pinnedDashConvId);
+          dPinBtn.classList.toggle('btn-primary', isPinned);
+          dPinBtn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
+          dPinBtn.textContent = isPinned ? '📌 Fixado' : '📌 Fixar';
+          dPinBtn.title = isPinned
+            ? 'Chat fixado apenas nesta tela. Clique para desmarcar e voltar a acompanhar automaticamente.'
+            : 'Acompanhando automaticamente. Clique para fixar este chat apenas nesta tela.';
+        }
         if (lc.conversation_id) {
           const sid = String(lc.conversation_id).slice(0, 8);
           const title = cMeta.chat_title || cMeta.chat_label || `Chat ${sid}`;
@@ -1723,9 +1780,43 @@
         }
       }
 
+      const DASH_PIN_KEY = 'agy_pulse_pinned_chat_dashboard';
+      let pinnedDashConvId = '';
+      try {
+        pinnedDashConvId = String(window.sessionStorage.getItem(DASH_PIN_KEY) || '').trim();
+      } catch {
+        pinnedDashConvId = '';
+      }
+      function setPinnedDashChat(cid) {
+        pinnedDashConvId = String(cid || '').trim();
+        try {
+          if (pinnedDashConvId) window.sessionStorage.setItem(DASH_PIN_KEY, pinnedDashConvId);
+          else window.sessionStorage.removeItem(DASH_PIN_KEY);
+        } catch {
+          // ignore
+        }
+        loadDashboard();
+      }
+      const dChatSelEl = document.getElementById('chat-switcher-sel');
+      if (dChatSelEl) {
+        dChatSelEl.addEventListener('change', () => setPinnedDashChat(dChatSelEl.value));
+      }
+      const dChatPinEl = document.getElementById('chat-pin-btn');
+      if (dChatPinEl) {
+        dChatPinEl.addEventListener('click', () => {
+          if (pinnedDashConvId) {
+            setPinnedDashChat('');
+          } else {
+            const cur = String(lastState?.latest_chat?.conversation_id || '').trim();
+            if (cur) setPinnedDashChat(cur);
+          }
+        });
+      }
+
       async function loadDashboard() {
         try {
-          const state = await callTool('app_get_dashboard', {});
+          const args = pinnedDashConvId ? { conversation_id: pinnedDashConvId } : {};
+          const state = await callTool('app_get_dashboard', args);
           render(state);
         } catch {
           // standalone preview

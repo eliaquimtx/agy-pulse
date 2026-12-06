@@ -133,6 +133,7 @@
     <div class="pill-left">
       <strong id="pill-model" class="pill-model">Agy Pulse</strong>
       <div class="pill-metrics tabular-nums">
+        <span id="pill-pin-ind" class="badge badge-info" style="display:none;font-size:9.5px;padding:1px 5px;" title="Chat fixado neste Popup">📌</span>
         <span id="pill-ctx" class="badge badge-subtle">0k</span>
         <span id="pill-q5h" class="badge badge-ok">—%</span>
       </div>
@@ -180,6 +181,10 @@
           <div class="row">
             <span class="meta-label">Janela de Contexto (Chat Atual)</span>
             <span id="ess-ctx-ratio" class="badge tabular-nums">0k / 1M</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:nowrap;">
+            <select id="ess-chat-sel" class="select" style="flex:1;min-width:0;font-size:11px;padding:3px 6px;" aria-label="Selecionar chat"></select>
+            <button id="ess-chat-pin-btn" class="btn btn-xs" type="button" style="white-space:nowrap;flex-shrink:0;" title="Acompanhando o chat aberto. Clique para fixar este chat apenas no Popup.">📌 Fixar</button>
           </div>
           <div id="ess-chat-identity" style="font-size:11.5px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;"></div>
           <div class="progress-track"><div id="ess-ctx-bar" class="progress-fill" style="width:0%"></div></div>
@@ -353,6 +358,14 @@
         },
       });
 
+      document.getElementById('ess-chat-sel').addEventListener('change', () => {
+        const val = String(document.getElementById('ess-chat-sel').value || '').trim();
+        app.setPinnedChat(val);
+      });
+      document.getElementById('ess-chat-pin-btn').addEventListener('click', () => {
+        app.togglePinChat();
+      });
+
       document.getElementById('pill-bell').addEventListener('click', () => {
         setHudMode('essential', true);
         const btn = document.querySelector('.ess-tab[data-ess-tab="alertas"]');
@@ -433,8 +446,14 @@
           setHudMode(cfg.popupMode, false);
         }
 
-        const lastT = c?.last_task || g.latest_chat?.last_task || {};
-        const used = Number(c?.contextReport?.used_tokens || lastT.context_after_tokens || 0);
+        const hasResolvedChat = Boolean(c && c.conversation_id);
+        const lastT = hasResolvedChat ? (c.last_task || {}) : (g.latest_chat?.last_task || {});
+        const used = Number(
+          c?.contextReport?.used_tokens
+          || lastT.context_after_tokens
+          || (hasResolvedChat ? c?.totals?.peak_context_tokens : g.latest_chat?.totals?.peak_context_tokens)
+          || 0
+        );
         const budget = Number(cfg.contextBudgetTokens) || 256_000;
         const pctBudget = Math.min(100, Math.round((used / Math.max(1, budget)) * 100));
         const liveList = Array.isArray(g.live_quota) ? g.live_quota : [];
@@ -447,13 +466,23 @@
         document.getElementById('pill-ctx').textContent = fmtK(used);
         document.getElementById('pill-q5h').textContent = qGem != null ? `${Math.round(Number(qGem))}%` : '—%';
 
+        const pinnedId = app.getPinnedChat();
+        const pillPin = document.getElementById('pill-pin-ind');
+        if (pillPin) {
+          pillPin.style.display = pinnedId ? '' : 'none';
+          const pinTitle = c?.chat_meta?.chat_title || String(pinnedId || '').slice(0, 8);
+          pillPin.title = pinnedId ? `Chat fixado neste Popup: ${pinTitle}` : '';
+        }
+        app.populateChatSelect(document.getElementById('ess-chat-sel'), g.recent_sessions || [], c, pinnedId);
+        app.updatePinButtonUi(document.getElementById('ess-chat-pin-btn'), pinnedId, c);
+
         const activeAccObj = (g.accounts || []).find((a) => a.id === g.active_account_id) || (g.accounts || []).find((a) => a.is_active);
         document.getElementById('ess-acc-badge').textContent = activeAccObj?.label || g.active_account_id || 'acc-1';
         document.getElementById('ess-ctx-ratio').textContent = `${fmtK(used)} / ${fmtK(budget)} (${pctBudget}%)`;
         const essIdent = document.getElementById('ess-chat-identity');
         if (essIdent) {
-          const cid = c?.conversation_id || g.latest_chat?.conversation_id || '';
-          const cm = c?.chat_meta || g.latest_chat?.chat_meta || {};
+          const cid = hasResolvedChat ? c.conversation_id : (g.latest_chat?.conversation_id || '');
+          const cm = hasResolvedChat ? (c.chat_meta || {}) : (g.latest_chat?.chat_meta || {});
           if (cid) {
             const sid = String(cid).slice(0, 8);
             const title = cm.chat_title || cm.chat_label || `Chat ${sid}`;

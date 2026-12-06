@@ -255,14 +255,35 @@ class TestAccountsAndQuota(unittest.TestCase):
             self.assertEqual(c5_idle["reset_source"], "awaiting_first_drop")
             self.assertIsNone(c5_idle["reset_time"])
 
-            # 5. Once first spend occurs after 100%, auto_first_drop starts 5h countdown automatically
+            # 5a. Tiny noise keeping est_rem >= 99.5% on a 100% account must NOT start the countdown
+            t_noise = (now - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            quota.record_snapshot(conn, "acc-2", "gemini", "5h", 1.0, "manual", ts=t_full)
+            conn.execute(
+                """
+                INSERT INTO tasks(conversation_id, task_seq, account_id, model_id, started_at, ended_at,
+                                  duration_sec, input_tokens, output_tokens, cache_read_tokens,
+                                  usd_equivalent)
+                VALUES ('c2', 1, 'acc-2', 'gemini-4-neon-medium', ?, ?, 2, 100, 50, 0, 0.02)
+                """,
+                (t_noise, t_noise),
+            )
+            conn.commit()
+            st_noise = quota.compute_live_quota_status(conn, accounts.list_accounts(conn))
+            acc2_g5 = [
+                w for a in st_noise if a["account_id"] == "acc-2"
+                for w in a["windows"] if w["pool"] == "gemini" and w["window_type"] == "5h"
+            ][0]
+            self.assertEqual(acc2_g5["reset_source"], "awaiting_first_drop")
+            self.assertIsNone(acc2_g5["reset_time"])
+
+            # 5b. Once real spend drops quota below 99.5% after 100%, auto_first_drop starts 5h countdown automatically
             t_spend = (now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
             conn.execute(
                 """
                 INSERT INTO tasks(conversation_id, task_seq, account_id, model_id, started_at, ended_at,
                                   duration_sec, input_tokens, output_tokens, cache_read_tokens,
                                   usd_equivalent)
-                VALUES ('c1', 1, 'acc-1', 'claude-sonnet-4-6', ?, ?, 10, 1000, 500, 0, 0.25)
+                VALUES ('c1', 1, 'acc-1', 'claude-sonnet-4-6', ?, ?, 10, 1000, 500, 0, 0.50)
                 """,
                 (t_spend, t_spend),
             )
@@ -272,6 +293,13 @@ class TestAccountsAndQuota(unittest.TestCase):
             self.assertEqual(c5_act["reset_source"], "auto_first_drop")
             self.assertIsNotNone(c5_act["reset_time"])
             self.assertGreater(int(c5_act["reset_remaining_sec"]), 4 * 3600)
+            # And acc-2 must remain completely independent (still awaiting_first_drop)
+            acc2_g5_after = [
+                w for a in st_active if a["account_id"] == "acc-2"
+                for w in a["windows"] if w["pool"] == "gemini" and w["window_type"] == "5h"
+            ][0]
+            self.assertEqual(acc2_g5_after["reset_source"], "awaiting_first_drop")
+            self.assertIsNone(acc2_g5_after["reset_time"])
             conn.close()
 
             # 6. Renaming an account via handle_upsert_account preserves color_token & plan_tier

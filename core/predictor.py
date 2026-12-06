@@ -1490,7 +1490,7 @@ def compute_quota_forecast(
             if rt_dt is not None:
                 secs = (rt_dt - now_dt).total_seconds()
                 hours_to_reset = round(max(0.0, secs / 3600.0), 2)
-        elif calibrated_5h and w5.get("snapshot_ts"):
+        elif calibrated_5h and w5.get("reset_source") != "awaiting_first_drop" and w5.get("snapshot_ts"):
             snap_dt = _parse_iso(str(w5["snapshot_ts"]))
             if snap_dt is not None:
                 elapsed_h = max(0.0, (now_dt - snap_dt).total_seconds() / 3600.0)
@@ -1519,7 +1519,7 @@ def compute_quota_forecast(
             wrt = _parse_iso(str(ww["reset_time"]))
             if wrt is not None:
                 weekly_hours_to_reset = round(max(0.0, (wrt - now_dt).total_seconds() / 3600.0), 2)
-        elif calibrated_weekly and ww.get("snapshot_ts"):
+        elif calibrated_weekly and ww.get("reset_source") != "awaiting_first_drop" and ww.get("snapshot_ts"):
             wsdt = _parse_iso(str(ww["snapshot_ts"]))
             if wsdt is not None:
                 elapsed_h = max(0.0, (now_dt - wsdt).total_seconds() / 3600.0)

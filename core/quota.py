@@ -1538,17 +1538,6 @@ def compute_live_quota_status(
                                 eff_reset_dt = cand_reset
                                 reset_source = "estimated"
 
-                eff_reset_iso = (
-                    eff_reset_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-                    if eff_reset_dt is not None
-                    else None
-                )
-                reset_remaining_sec = (
-                    max(0, int((eff_reset_dt - now_dt).total_seconds()))
-                    if eff_reset_dt is not None
-                    else None
-                )
-
                 cons = _estimate_window_consumption(
                     conn, acc_id, pool, win, effective_since_ts
                 )
@@ -1560,6 +1549,24 @@ def compute_live_quota_status(
                 est_rem = round(
                     max(0.0, min(100.0, effective_base_pct - float(cons["est_drop_pct"]))), 1
                 )
+
+                # If quota is still effectively at 100% (>= 99.5%, displays as 100%) and no manual reset was set,
+                # do NOT start the countdown yet — wait for real usage to drop the quota.
+                if reset_source != "manual" and est_rem >= 99.5:
+                    eff_reset_dt = None
+                    reset_source = "awaiting_first_drop"
+
+                eff_reset_iso = (
+                    eff_reset_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if eff_reset_dt is not None
+                    else None
+                )
+                reset_remaining_sec = (
+                    max(0, int((eff_reset_dt - now_dt).total_seconds()))
+                    if eff_reset_dt is not None
+                    else None
+                )
+
                 possible_early_reset = (
                     not auto_rolled and est_rem <= 2.0 and tasks_since > 0
                 )

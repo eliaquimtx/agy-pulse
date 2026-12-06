@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core import accounts, db, paths, pricing, settings, transcript
+from core import accounts, db, intent, paths, pricing, quota, settings, transcript
 
 
 def _build_footer_markdown(summary: dict[str, object]) -> str:
@@ -54,6 +54,41 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
     try:
         account_id = accounts.get_active_account_id(conn)
 
+        if event_name == "PreInvocation":
+            raw_prompt = str(payload.get("lastUserInput") or "")
+            curr_model = str(payload.get("modelName") or "")
+            if raw_prompt and curr_model:
+                sess_ctx_row = conn.execute(
+                    "SELECT peak_context_tokens FROM sessions WHERE conversation_id = ?",
+                    (conv_id,),
+                ).fetchone()
+                ctx_now = int(sess_ctx_row["peak_context_tokens"]) if sess_ctx_row else 0
+                matrix = pricing.load_matrix()
+                advisory = intent.evaluate_live_advisory(
+                    conn=conn,
+                    matrix=matrix,
+                    current_model_id=curr_model,
+                    prompt_text=raw_prompt,
+                    context_tokens=ctx_now,
+                    settings_cfg=cfg,
+                    conversation_id=conv_id,
+                )
+                intent.save_live_advisory(advisory)
+                if advisory.get("should_notify"):
+                    return {
+                        "injectSteps": [
+                            {
+                                "systemMessage": {
+                                    "systemMessage": "",
+                                    "metadata": {
+                                        "user_markdown": f"💡 **Agy Pulse:** {advisory['message']}"
+                                    },
+                                }
+                            }
+                        ]
+                    }
+            return {}
+
         if event_name in ("PostInvocation", "Stop") and transcript_raw:
             tr_path = Path(transcript_raw)
             matrix = pricing.load_matrix()
@@ -70,6 +105,21 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
             )
 
             if event_name == "Stop":
+                # Auto-detect quota exhaustion (0%) from official Stop hook error payload
+                term_reason = str(payload.get("terminationReason") or "")
+                err_text = str(payload.get("error") or "")
+                q_err = quota.detect_quota_error_from_stop(
+                    term_reason, err_text, str(summary.get("model_id") or "")
+                )
+                if q_err is not None:
+                    quota.record_auto_exhaustion(
+                        conn=conn,
+                        account_id=account_id,
+                        pool=q_err["pool"],
+                        window_type=q_err["window_type"],
+                        note=f"Auto-detected from Stop ({term_reason})",
+                    )
+
                 mode = str(cfg.get("inlineFooterMode") or "alerts_only")
                 if mode == "off":
                     return {}

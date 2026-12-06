@@ -456,3 +456,53 @@ def backfill_task_archetypes(conn: sqlite3.Connection) -> dict[str, int]:
                 updated += 1
 
     return {"scanned": len(rows), "updated": updated}
+
+
+def backfill_task_quota(conn: sqlite3.Connection, matrix: dict[str, object]) -> dict[str, int]:
+    """Populate quota_pct_delta (5h), quota_source, and extra_json['quota_pct_weekly_delta'] on tasks."""
+    import json
+    from core import pricing, quota
+
+    rows = conn.execute(
+        """
+        SELECT id, account_id, model_id, usd_equivalent, subagent_usd_equivalent, extra_json
+        FROM tasks
+        WHERE usd_equivalent > 0 OR subagent_usd_equivalent > 0
+        """
+    ).fetchall()
+
+    updated = 0
+    with conn:
+        for r in rows:
+            spec = pricing.resolve_model(str(r["model_id"] or ""), matrix)
+            total_usd = float(r["usd_equivalent"] or 0.0) + float(r["subagent_usd_equivalent"] or 0.0)
+            q_deltas = quota.estimate_task_quota_deltas(
+                conn, str(r["account_id"] or "acc-1"), spec.pool, total_usd
+            )
+            extra: dict[str, object] = {}
+            if r["extra_json"]:
+                try:
+                    parsed = json.loads(str(r["extra_json"]))
+                    if isinstance(parsed, dict):
+                        extra = parsed
+                except json.JSONDecodeError:
+                    extra = {}
+            extra["quota_pct_weekly_delta"] = q_deltas["pct_weekly"]
+            extra["tasks_per_5h_cycle"] = q_deltas["tasks_per_5h_cycle"]
+            extra["pool"] = spec.pool
+            conn.execute(
+                """
+                UPDATE tasks
+                SET quota_pct_delta = ?, quota_source = ?, extra_json = ?
+                WHERE id = ?
+                """,
+                (
+                    float(q_deltas["pct_5h"]),
+                    str(q_deltas["source"]),
+                    json.dumps(extra),
+                    int(r["id"]),
+                ),
+            )
+            updated += 1
+
+    return {"scanned": len(rows), "updated": updated}

@@ -311,10 +311,26 @@ def app_update_settings(
     return queries.handle_update_settings(patch, settings_path=settings_path)
 
 
+def get_routing_profile(
+    project_name: str = "",
+    lambda_profile: str = "",
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    """Batch empirical routing profile for writing-plans, brainstorming, and model-cost-router."""
+    return queries.get_routing_profile(
+        {"project_name": project_name, "lambda_profile": lambda_profile},
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+
+
 def app_get_recommendation(
     task_archetype: str = "code_edit",
     context_tokens: int = 0,
     lambda_profile: str = "",
+    session_mode: str = "planned",
+    is_mixed_scope: bool = False,
     db_path: Path | None = None,
     settings_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -323,9 +339,83 @@ def app_get_recommendation(
             "task_archetype": task_archetype,
             "context_tokens": context_tokens,
             "lambda_profile": lambda_profile,
+            "session_mode": session_mode,
+            "is_mixed_scope": is_mixed_scope,
         },
         db_path=db_path,
         settings_path=settings_path,
+    )
+
+
+def app_explore_tasks(
+    period: str = "30d",
+    account_id: str = "",
+    project_name: str = "",
+    model_id: str = "",
+    tier: str = "",
+    pool: str = "",
+    task_archetype: str = "",
+    errors_only: bool = False,
+    limit: int = 50,
+    offset: int = 0,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.query_tasks_explorer(
+        {
+            "period": period,
+            "account_id": account_id,
+            "project_name": project_name,
+            "model_id": model_id,
+            "tier": tier,
+            "pool": pool,
+            "task_archetype": task_archetype,
+            "errors_only": errors_only,
+            "limit": limit,
+            "offset": offset,
+        },
+        db_path=db_path,
+    )
+
+
+def app_long_term_analytics(
+    horizon: str = "12m",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.get_long_term_analytics({"horizon": horizon}, db_path=db_path)
+
+
+def app_resolve_quota_anomaly(
+    resolution: str,
+    account_id: str = "",
+    pool: str = "gemini",
+    window_type: str = "5h",
+    target_account_id: str = "",
+    since_ts: str = "",
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.handle_resolve_quota_anomaly(
+        {
+            "resolution": resolution,
+            "account_id": account_id,
+            "pool": pool,
+            "window_type": window_type,
+            "target_account_id": target_account_id,
+            "since_ts": since_ts,
+        },
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+
+
+def app_task_feedback(
+    task_id: int,
+    rating: int,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.handle_task_feedback(
+        {"task_id": task_id, "rating": rating},
+        db_path=db_path,
     )
 
 
@@ -457,6 +547,11 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "meta": {},
         "handler": get_recommendation,
     },
+    "get_routing_profile": {
+        "title": "Get Empirical Routing Profile",
+        "meta": {},
+        "handler": get_routing_profile,
+    },
     "sync_catalog": {
         "title": "Sync Model Catalog",
         "meta": {},
@@ -517,6 +612,26 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "meta": APP_ONLY_META,
         "handler": app_run_rollup,
     },
+    "app_explore_tasks": {
+        "title": "App Explore Tasks",
+        "meta": APP_ONLY_META,
+        "handler": app_explore_tasks,
+    },
+    "app_long_term_analytics": {
+        "title": "App Long-Term Analytics",
+        "meta": APP_ONLY_META,
+        "handler": app_long_term_analytics,
+    },
+    "app_resolve_quota_anomaly": {
+        "title": "App Resolve Quota Anomaly",
+        "meta": APP_ONLY_META,
+        "handler": app_resolve_quota_anomaly,
+    },
+    "app_task_feedback": {
+        "title": "App Record Task Feedback",
+        "meta": APP_ONLY_META,
+        "handler": app_task_feedback,
+    },
 }
 
 
@@ -575,6 +690,16 @@ def build_fastmcp_server() -> Any:
             task_archetype=task_archetype,
             tier=tier,
             context_tokens=context_tokens,
+            lambda_profile=lambda_profile,
+        )
+
+    @server.tool(name="get_routing_profile", title="Get Empirical Routing Profile")
+    def _tool_get_routing_profile(
+        project_name: str = "",
+        lambda_profile: str = "",
+    ) -> dict[str, Any]:
+        return get_routing_profile(
+            project_name=project_name,
             lambda_profile=lambda_profile,
         )
 
@@ -647,12 +772,68 @@ def build_fastmcp_server() -> Any:
         task_archetype: str = "code_edit",
         context_tokens: int = 0,
         lambda_profile: str = "",
+        session_mode: str = "planned",
+        is_mixed_scope: bool = False,
     ) -> dict[str, Any]:
         return app_get_recommendation(
             task_archetype=task_archetype,
             context_tokens=context_tokens,
             lambda_profile=lambda_profile,
+            session_mode=session_mode,
+            is_mixed_scope=is_mixed_scope,
         )
+
+    @server.tool(name="app_explore_tasks", meta=APP_ONLY_META)
+    def _tool_app_explore_tasks(
+        period: str = "30d",
+        account_id: str = "",
+        project_name: str = "",
+        model_id: str = "",
+        tier: str = "",
+        pool: str = "",
+        task_archetype: str = "",
+        errors_only: bool = False,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return app_explore_tasks(
+            period=period,
+            account_id=account_id,
+            project_name=project_name,
+            model_id=model_id,
+            tier=tier,
+            pool=pool,
+            task_archetype=task_archetype,
+            errors_only=errors_only,
+            limit=limit,
+            offset=offset,
+        )
+
+    @server.tool(name="app_long_term_analytics", meta=APP_ONLY_META)
+    def _tool_app_long_term_analytics(horizon: str = "12m") -> dict[str, Any]:
+        return app_long_term_analytics(horizon=horizon)
+
+    @server.tool(name="app_resolve_quota_anomaly", meta=APP_ONLY_META)
+    def _tool_app_resolve_quota_anomaly(
+        resolution: str,
+        account_id: str = "",
+        pool: str = "gemini",
+        window_type: str = "5h",
+        target_account_id: str = "",
+        since_ts: str = "",
+    ) -> dict[str, Any]:
+        return app_resolve_quota_anomaly(
+            resolution=resolution,
+            account_id=account_id,
+            pool=pool,
+            window_type=window_type,
+            target_account_id=target_account_id,
+            since_ts=since_ts,
+        )
+
+    @server.tool(name="app_task_feedback", meta=APP_ONLY_META)
+    def _tool_app_task_feedback(task_id: int, rating: int) -> dict[str, Any]:
+        return app_task_feedback(task_id=task_id, rating=rating)
 
     @server.tool(name="app_preview_price_sync", meta=APP_ONLY_META)
     def _tool_app_preview_price_sync(source_url: str = "") -> dict[str, Any]:

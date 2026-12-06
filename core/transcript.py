@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
-from core import counterfactual, pricing
+from core import counterfactual, pricing, quota
 
 
 def _utc_now_iso() -> str:
@@ -125,6 +126,34 @@ def classify_archetype(tool_counts: dict[str, int], tool_error_count: int) -> st
     return "chat"
 
 
+_TEST_CMD_RE = re.compile(
+    r"\b(pytest|unittest|vitest|jest|playwright|tsc|cargo\s+test|go\s+test|pnpm\s+test|npm\s+test|node\s+--test)\b",
+    re.IGNORECASE,
+)
+_COMMIT_CMD_RE = re.compile(r"\bgit\s+commit\b", re.IGNORECASE)
+_FAIL_TEXT_RE = re.compile(
+    r"(\bFAILED\b|\bERROR\b|Command exited with code [1-9]|AssertionError|Traceback)",
+    re.IGNORECASE,
+)
+_PASS_TEXT_RE = re.compile(
+    r"(\bOK\b|\bpassed\b|Command exited with code 0|\bpass\s+[1-9]\d*\b)",
+    re.IGNORECASE,
+)
+
+
+def _extract_tool_target_path(tc: dict[str, object]) -> str | None:
+    args = tc.get("arguments") or tc.get("args") or tc.get("input")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError:
+            return None
+    if isinstance(args, dict):
+        for k in ("Path", "path", "file_path", "TargetFile", "relative_path"):
+            v = args.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip().lower()
+    return None
 _TIER_RANK: dict[str, int] = {"T4": 1, "T3": 2, "T2": 3, "T1": 4}
 _QUICK_CORRECTION_SEC = 45.0
 
@@ -270,7 +299,11 @@ def ingest_delta(
     last_model_id = prev_model
     tool_counts: dict[str, int] = {}
     tool_bytes: dict[str, int] = {}
+    file_edit_counts: dict[str, int] = {}
     timestamps: list[str] = []
+    exec_outcome = "unknown"
+    committed = False
+    saw_test_cmd = False
 
     for ev in events:
         ev_ts = str(ev.get("created_at") or now)
@@ -280,6 +313,15 @@ def ingest_delta(
 
         if ev.get("is_error") or ev.get("error"):
             tool_error_count += 1
+
+        # Implicit execution feedback from tool results (no raw stdout persisted)
+        if ev_type in ("TOOL_RESULT", "TOOL_RESPONSE", "COMMAND_RESULT") or "result" in ev_type.lower():
+            content_str = str(ev.get("content") or "")
+            if saw_test_cmd or _TEST_CMD_RE.search(content_str):
+                if ev.get("is_error") or _FAIL_TEXT_RE.search(content_str):
+                    exec_outcome = "fail"
+                elif _PASS_TEXT_RE.search(content_str):
+                    exec_outcome = "pass"
 
         if ev_type == "PLANNER_RESPONSE":
             inference_calls += 1
@@ -319,8 +361,17 @@ def ingest_delta(
                             first_tool = tname
                         tool_calls_count += 1
                         tool_counts[tname] = tool_counts.get(tname, 0) + 1
-                        tc_size = len(json.dumps(tc))
-                        tool_bytes[tname] = tool_bytes.get(tname, 0) + tc_size
+                        tc_json = json.dumps(tc)
+                        tool_bytes[tname] = tool_bytes.get(tname, 0) + len(tc_json)
+                        if tname in _EDIT_TOOLS:
+                            fpath = _extract_tool_target_path(tc)
+                            if fpath:
+                                file_edit_counts[fpath] = file_edit_counts.get(fpath, 0) + 1
+                        if tname in _OPS_TOOLS:
+                            if _TEST_CMD_RE.search(tc_json):
+                                saw_test_cmd = True
+                            if _COMMIT_CMD_RE.search(tc_json):
+                                committed = True
 
             conn.execute(
                 """
@@ -390,10 +441,45 @@ def ingest_delta(
     )
 
     existing_task = conn.execute(
-        "SELECT task_archetype, tool_error_count, tier FROM tasks "
+        "SELECT task_archetype, tool_error_count, tier, extra_json, usd_equivalent FROM tasks "
         "WHERE conversation_id = ? AND task_seq = ?",
         (conversation_id, task_seq),
     ).fetchone()
+    existing_extra: dict[str, object] = {}
+    if existing_task is not None and existing_task["extra_json"]:
+        try:
+            parsed_ex = json.loads(str(existing_task["extra_json"]))
+            if isinstance(parsed_ex, dict):
+                existing_extra = parsed_ex
+        except json.JSONDecodeError:
+            existing_extra = {}
+
+    cum_usd = usd_equiv + (
+        float(existing_task["usd_equivalent"]) if existing_task is not None else 0.0
+    )
+    q_deltas = quota.estimate_task_quota_deltas(conn, account_id, spec.pool, cum_usd)
+    file_thrash = max(
+        int(existing_extra.get("file_thrash") or 0),
+        max(file_edit_counts.values(), default=0),
+    )
+    final_exec_outcome = (
+        exec_outcome
+        if exec_outcome != "unknown"
+        else str(existing_extra.get("exec_outcome") or "unknown")
+    )
+    final_committed = bool(existing_extra.get("committed")) or committed
+    if final_committed and final_exec_outcome == "unknown":
+        final_exec_outcome = "pass"
+
+    merged_extra: dict[str, object] = {
+        **existing_extra,
+        "quota_pct_weekly_delta": q_deltas["pct_weekly"],
+        "tasks_per_5h_cycle": q_deltas["tasks_per_5h_cycle"],
+        "exec_outcome": final_exec_outcome,
+        "file_thrash": file_thrash,
+        "committed": final_committed,
+        "pool": spec.pool,
+    }
     cum_tool_errors = tool_error_count + (
         int(existing_task["tool_error_count"]) if existing_task is not None else 0
     )
@@ -468,12 +554,13 @@ def ingest_delta(
             cache_hit_ratio, cache_miss_events,
             context_before_tokens, context_after_tokens, context_delta_tokens,
             task_archetype, inference_calls, tool_calls, tool_error_count,
-            inference_to_tool_ratio, usd_equivalent, compaction_epoch,
+            inference_to_tool_ratio, usd_equivalent, quota_pct_delta, quota_source,
+            compaction_epoch,
             context_growth_per_turn, subagent_count, subagent_usd_equivalent,
             user_correction_flag,
             top_heavy_tools_json, baseline_model_id, savings_usd_vs_baseline,
-            project_name, model_matrix_version
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            project_name, model_matrix_version, extra_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(conversation_id, task_seq) DO UPDATE SET
             ended_at = COALESCE(excluded.ended_at, tasks.ended_at),
             duration_sec = tasks.duration_sec + excluded.duration_sec,
@@ -505,6 +592,8 @@ def ingest_delta(
             tool_error_count = tasks.tool_error_count + excluded.tool_error_count,
             inference_to_tool_ratio = excluded.inference_to_tool_ratio,
             usd_equivalent = tasks.usd_equivalent + excluded.usd_equivalent,
+            quota_pct_delta = excluded.quota_pct_delta,
+            quota_source = excluded.quota_source,
             compaction_epoch = excluded.compaction_epoch,
             context_growth_per_turn = excluded.context_growth_per_turn,
             subagent_count = tasks.subagent_count + excluded.subagent_count,
@@ -514,7 +603,8 @@ def ingest_delta(
                 WHEN excluded.top_heavy_tools_json != '[]' THEN excluded.top_heavy_tools_json
                 ELSE tasks.top_heavy_tools_json
             END,
-            savings_usd_vs_baseline = tasks.savings_usd_vs_baseline + excluded.savings_usd_vs_baseline
+            savings_usd_vs_baseline = tasks.savings_usd_vs_baseline + excluded.savings_usd_vs_baseline,
+            extra_json = excluded.extra_json
         """,
         (
             conversation_id,
@@ -541,6 +631,8 @@ def ingest_delta(
             tool_error_count,
             inf_to_tool,
             usd_equiv,
+            float(q_deltas["pct_5h"]),
+            str(q_deltas["source"]),
             compaction_count,
             ctx_growth,
             subagent_count,
@@ -551,6 +643,7 @@ def ingest_delta(
             cf["savings_usd"],
             project_name,
             str(matrix.get("last_verified") or ""),
+            json.dumps(merged_extra),
         ),
     )
 

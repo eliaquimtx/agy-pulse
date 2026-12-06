@@ -7,7 +7,7 @@
   <script src="/preload.js"></script>
   <link rel="stylesheet" href="/tokens.css" />
   <style>
-    .wrap { padding: 12px 12px 24px; display: flex; flex-direction: column; gap: 12px; max-width: 820px; margin: 0 auto; }
+    .wrap { padding: 12px 12px 44px; display: flex; flex-direction: column; gap: 12px; max-width: 820px; margin: 0 auto; }
     .hero { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
     .hero h1 { margin: 0; font-size: 20px; font-weight: 900; letter-spacing: -0.02em; }
     .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -61,6 +61,15 @@
       <button class="filter-btn" data-view="telemetry" aria-pressed="false" type="button">Telemetria</button>
       <button class="filter-btn" data-view="chat" aria-pressed="false" type="button">Chat Atual</button>
     </nav>
+
+    <!-- Live Proactive Advisory Banner -->
+    <div id="live-advisory-banner" class="glass-card card" style="display:none;border-color:var(--status-warn);" role="status">
+      <div class="row">
+        <span class="meta-label">Alerta de Modelo (Tarefa Atual)</span>
+        <span id="live-advisory-badge" class="badge badge-warn">Sugestão</span>
+      </div>
+      <div id="live-advisory-text" style="font-size:12px;"></div>
+    </div>
 
     <!-- Dedicated Recommendations Hub (Adaptive Bandit) -->
     <section id="recommendations-hub" class="glass-card hover-glow card" data-group="recommendations" aria-label="Área de Recomendações">
@@ -377,12 +386,22 @@
         const health = state.model_matrix_health || {};
         const daysOld = Number(health.days_old ?? health.days_since_verified ?? 0);
         const ttlBadge = document.getElementById('matrix-ttl-badge');
-        if (health.ttl_expired || (health.sunset_models && health.sunset_models.length)) {
+        if (Boolean(health.needs_attention ?? health.ttl_expired)) {
           ttlBadge.className = 'badge badge-warn';
           ttlBadge.textContent = `Atenção (${daysOld}d)`;
         } else {
           ttlBadge.className = 'badge badge-ok';
           ttlBadge.textContent = `OK (${daysOld}d)`;
+        }
+
+        const adv = state.live_advisory;
+        const advEl = document.getElementById('live-advisory-banner');
+        if (advEl && adv && adv.should_notify && adv.message) {
+          advEl.style.display = '';
+          document.getElementById('live-advisory-badge').textContent = `Melhor: ${adv.recommended_model_id || ''}`;
+          document.getElementById('live-advisory-text').textContent = adv.message;
+        } else if (advEl) {
+          advEl.style.display = 'none';
         }
 
         const tiersList = document.getElementById('tiers-list');

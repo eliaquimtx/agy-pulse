@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core import accounts, db, paths, quota
+from core import accounts, db, paths, quota, settings
 
 
 def _classify_bucket(bucket_key: str) -> tuple[str, str]:
@@ -32,15 +32,23 @@ def main() -> None:
         if not db_path.exists():
             db.init_db(db_path)
 
+        cfg = settings.load_settings()
+        email_map = cfg.get("cliEmailAccountMap")
         conn = db.connect(db_path)
         try:
-            account_id = accounts.get_active_account_id(conn)
+            # App Desktop owns active account; CLI maps its email hash without switching App account.
             email = str(payload.get("email") or "").strip().lower()
             email_hash = (
                 hashlib.sha256(email.encode("utf-8")).hexdigest()[:12]
                 if email
                 else ""
             )
+            mapped_acc = (
+                str(email_map.get(email_hash) or "").strip()
+                if isinstance(email_map, dict) and email_hash
+                else ""
+            )
+            account_id = mapped_acc or accounts.get_active_account_id(conn)
 
             quota_map = payload.get("quota")
             quota_parts: list[str] = []

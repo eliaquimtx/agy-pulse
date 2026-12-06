@@ -17,6 +17,8 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "baselineModelId": "gemini-4-neon-high",
     "contextBudgetTokens": 256_000,
     "lambdaProfile": "balanced",
+    "proactiveNotificationMode": "strong_mismatch",
+    "cliEmailAccountMap": {},
     "popupMode": "pill",
     "popupPosition": None,
 }

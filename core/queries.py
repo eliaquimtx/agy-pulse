@@ -10,7 +10,7 @@ _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
-from core import accounts, bandit, db, pricing, quota, settings, transcript
+from core import accounts, bandit, db, intent, pricing, quota, settings, transcript
 
 
 def get_chat_state(
@@ -242,6 +242,8 @@ def get_global_state(
                 t.tier,
                 COUNT(*) AS task_count,
                 ROUND(AVG(t.usd_equivalent + t.subagent_usd_equivalent), 6) AS avg_usd,
+                ROUND(AVG((t.usd_equivalent + t.subagent_usd_equivalent) / MAX(1, t.inference_calls)), 6) AS avg_usd_per_turn,
+                ROUND(AVG(t.quota_pct_delta), 3) AS avg_quota_5h_pct,
                 ROUND(AVG(t.duration_sec), 2) AS avg_duration_sec,
                 ROUND(AVG(t.tool_error_count), 2) AS avg_tool_errors,
                 ROUND(AVG(t.cache_hit_ratio), 4) AS avg_cache_hit_ratio
@@ -341,6 +343,8 @@ def get_global_state(
             }
 
         live_quota = quota.compute_live_quota_status(conn, acc_list)
+        pending_quota_anomaly = quota.detect_post_exhaustion_anomaly(conn, active_acc_id)
+        live_advisory = intent.load_live_advisory()
 
         rollup_rows = conn.execute(
             """
@@ -368,13 +372,40 @@ def get_global_state(
             if dom_arch:
                 rec_archetype = dom_arch
 
+        ctx_for_rec = int(latest_chat["totals"]["peak_context_tokens"] or 0)  # type: ignore[index]
         recommendation = bandit.recommend_model(
             conn,
             task_archetype=rec_archetype,
-            context_tokens=int(latest_chat["totals"]["peak_context_tokens"] or 0),  # type: ignore[index]
+            context_tokens=ctx_for_rec,
             matrix=matrix,
             lambda_profile=lambda_profile,
         )
+
+        # Precompute automatic overview map across key archetypes for zero-click Recommendations tab
+        archetype_guide: list[dict[str, object]] = []
+        for arch_name in ("plan", "code_edit", "debug", "refactor", "ops", "research", "chat"):
+            a_rec = bandit.recommend_model(
+                conn,
+                task_archetype=arch_name,
+                context_tokens=50_000,
+                matrix=matrix,
+                lambda_profile=lambda_profile,
+                rng_seed=17,
+            )
+            archetype_guide.append(
+                {
+                    "task_archetype": arch_name,
+                    "mode": a_rec["mode"],
+                    "maturity": a_rec.get("maturity", "learning"),
+                    "recommended_model_id": a_rec["recommended_model_id"],
+                    "recommended_tier": a_rec["recommended_tier"],
+                    "recommended_pool": a_rec.get("recommended_pool", "gemini"),
+                    "arm_samples": a_rec.get("arm_samples", 0),
+                    "confidence": a_rec.get("confidence", 0.0),
+                    "estimated_savings_pct": a_rec.get("estimated_savings_pct", 0.0),
+                    "estimated_quota_5h_per_turn_pct": a_rec.get("estimated_quota_5h_per_turn_pct", 0.0),
+                }
+            )
 
         return {
             "kpis": kpis,
@@ -388,7 +419,10 @@ def get_global_state(
             "autonomy": autonomy,
             "quota_snapshots": latest_snapshots,
             "live_quota": live_quota,
+            "pending_quota_anomaly": pending_quota_anomaly,
+            "live_advisory": live_advisory,
             "archetype_matrix": archetype_matrix,
+            "archetype_guide": archetype_guide,
             "monthly_rollups": monthly_rollups,
             "recommendation": recommendation,
             "recent_sessions": recent_sessions,
@@ -537,6 +571,8 @@ def handle_get_recommendation(
     ).strip().lower()
     min_tasks = int(payload.get("min_tasks") or 25)
     refresh_state = bool(payload.get("refresh_state", False))
+    session_mode = str(payload.get("session_mode") or "planned").strip().lower()
+    is_mixed_scope = bool(payload.get("is_mixed_scope", False))
 
     conn = db.connect(db_path)
     try:
@@ -549,6 +585,8 @@ def handle_get_recommendation(
             matrix=matrix,
             lambda_profile=lambda_profile,
             min_tasks=min_tasks,
+            session_mode=session_mode,
+            is_mixed_scope=is_mixed_scope,
         )
     finally:
         conn.close()
@@ -600,6 +638,467 @@ def handle_run_rollup(
         conn.close()
 
 
+def handle_resolve_quota_anomaly(
+    payload: dict[str, object],
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, object]:
+    db.init_db(db_path)
+    resolution = str(payload.get("resolution") or "").strip()
+    pool = str(payload.get("pool") or "gemini").strip()
+    window_type = str(payload.get("window_type") or "5h").strip()
+    target_account_id = str(payload.get("target_account_id") or "").strip() or None
+    since_ts = str(payload.get("since_ts") or "").strip() or None
+
+    conn = db.connect(db_path)
+    try:
+        account_id = (
+            str(payload.get("account_id") or "").strip()
+            or accounts.get_active_account_id(conn)
+        )
+        res = quota.resolve_quota_anomaly(
+            conn,
+            account_id=account_id,
+            resolution=resolution,
+            pool=pool,
+            window_type=window_type,
+            target_account_id=target_account_id,
+            since_ts=since_ts,
+        )
+        if resolution == "switch_account" and res.get("target_account_id"):
+            settings.save_settings(
+                {"activeAccountId": str(res["target_account_id"])}, settings_path
+            )
+        return res
+    finally:
+        conn.close()
+
+
+def handle_task_feedback(
+    payload: dict[str, object],
+    db_path: Path | None = None,
+) -> dict[str, object]:
+    db.init_db(db_path)
+    task_id = int(payload.get("task_id") or 0)
+    rating = int(payload.get("rating") or 0)
+    conn = db.connect(db_path)
+    try:
+        return bandit.record_task_feedback(conn, task_id, rating)
+    finally:
+        conn.close()
+
+
+def query_tasks_explorer(
+    payload: dict[str, object],
+    db_path: Path | None = None,
+) -> dict[str, object]:
+    """Filterable task explorer supporting period, account, project, model, tier, pool, archetype, errors."""
+    db.init_db(db_path)
+    period = str(payload.get("period") or "30d").strip().lower()
+    account_id = str(payload.get("account_id") or "").strip()
+    project_name = str(payload.get("project_name") or "").strip()
+    model_id = str(payload.get("model_id") or "").strip().lower()
+    tier = str(payload.get("tier") or "").strip().upper()
+    pool = str(payload.get("pool") or "").strip().lower()
+    archetype = str(payload.get("task_archetype") or "").strip().lower()
+    errors_only = bool(payload.get("errors_only", False))
+    limit = max(1, min(200, int(payload.get("limit") or 50)))
+    offset = max(0, int(payload.get("offset") or 0))
+
+    where: list[str] = ["COALESCE(s.is_subagent, 0) = 0"]
+    params: list[object] = []
+
+    now_utc = datetime.now(timezone.utc)
+    if period == "today":
+        cutoff = now_utc.strftime("%Y-%m-%dT00:00:00Z")
+        where.append("COALESCE(t.ended_at, t.started_at) >= ?")
+        params.append(cutoff)
+    elif period in ("7d", "30d", "90d"):
+        days = int(period[:-1])
+        cutoff = (now_utc - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        where.append("COALESCE(t.ended_at, t.started_at) >= ?")
+        params.append(cutoff)
+
+    if account_id:
+        where.append("t.account_id = ?")
+        params.append(account_id)
+    if project_name:
+        where.append("COALESCE(t.project_name, '') = ?")
+        params.append(project_name)
+    if model_id:
+        where.append("LOWER(t.model_id) = ?")
+        params.append(model_id)
+    if tier:
+        where.append("UPPER(t.tier) = ?")
+        params.append(tier)
+    if pool == "claude_gpt":
+        where.append("(LOWER(t.model_id) LIKE '%claude%' OR LOWER(t.model_id) LIKE '%gpt%')")
+    elif pool == "gemini":
+        where.append("(LOWER(t.model_id) NOT LIKE '%claude%' AND LOWER(t.model_id) NOT LIKE '%gpt%')")
+    if archetype:
+        where.append("LOWER(t.task_archetype) = ?")
+        params.append(archetype)
+    if errors_only:
+        where.append("(t.tool_error_count > 0 OR t.user_correction_flag = 1)")
+
+    where_sql = " AND ".join(where)
+
+    conn = db.connect(db_path)
+    try:
+        all_rows = [
+            dict(r)
+            for r in conn.execute(
+                f"""
+                SELECT
+                    t.id, t.conversation_id, t.task_seq, t.account_id,
+                    t.started_at, t.ended_at, t.duration_sec,
+                    t.model_id, t.tier, t.task_archetype, t.project_name,
+                    t.input_tokens, t.cache_read_tokens, t.output_tokens,
+                    t.cache_hit_ratio, t.context_after_tokens,
+                    t.inference_calls, t.tool_calls, t.tool_error_count,
+                    t.user_correction_flag, t.usd_equivalent, t.subagent_usd_equivalent,
+                    t.savings_usd_vs_baseline, t.quota_pct_delta, t.quota_source, t.extra_json
+                FROM tasks t
+                LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+                WHERE {where_sql}
+                ORDER BY COALESCE(t.ended_at, t.started_at) DESC, t.id DESC
+                """,
+                params,
+            ).fetchall()
+        ]
+
+        total_count = len(all_rows)
+        per_turn_costs: list[float] = []
+        total_usd = 0.0
+        total_savings = 0.0
+        total_q5h = 0.0
+        total_qwk = 0.0
+        total_dur_sec = 0.0
+        first_pass = 0
+
+        enriched: list[dict[str, object]] = []
+        for r in all_rows:
+            usd = float(r.get("usd_equivalent") or 0.0) + float(r.get("subagent_usd_equivalent") or 0.0)
+            turns = max(1, int(r.get("inference_calls") or 0))
+            per_turn = round(usd / turns, 4)
+            per_turn_costs.append(per_turn)
+            total_usd += usd
+            total_savings += float(r.get("savings_usd_vs_baseline") or 0.0)
+            total_dur_sec += float(r.get("duration_sec") or 0.0)
+            q5 = float(r.get("quota_pct_delta") or 0.0)
+            extra_obj: dict[str, object] = {}
+            if r.get("extra_json"):
+                try:
+                    p = json.loads(str(r["extra_json"]))
+                    if isinstance(p, dict):
+                        extra_obj = p
+                except json.JSONDecodeError:
+                    pass
+            qwk = float(extra_obj.get("quota_pct_weekly_delta") or 0.0)
+            total_q5h += q5
+            total_qwk += qwk
+            if int(r.get("tool_error_count") or 0) == 0 and int(r.get("user_correction_flag") or 0) == 0:
+                first_pass += 1
+            enriched.append(
+                {
+                    **r,
+                    "total_usd": round(usd, 4),
+                    "usd_per_turn": per_turn,
+                    "quota_pct_5h": round(q5, 3),
+                    "quota_pct_weekly": round(qwk, 3),
+                    "exec_outcome": extra_obj.get("exec_outcome", "unknown"),
+                    "user_rating": extra_obj.get("user_rating"),
+                }
+            )
+
+        per_turn_costs.sort()
+        median_per_turn = (
+            per_turn_costs[len(per_turn_costs) // 2] if per_turn_costs else 0.0
+        )
+        avg_per_turn = (
+            round(sum(per_turn_costs) / len(per_turn_costs), 4)
+            if per_turn_costs
+            else 0.0
+        )
+
+        # Facets for UI filter dropdowns
+        projects = sorted(
+            {
+                str(r["project_name"])
+                for r in conn.execute(
+                    "SELECT DISTINCT project_name FROM tasks WHERE project_name IS NOT NULL AND project_name != ''"
+                )
+            }
+        )
+        models = sorted(
+            {
+                str(r["model_id"])
+                for r in conn.execute(
+                    "SELECT DISTINCT model_id FROM tasks WHERE model_id IS NOT NULL AND model_id != ''"
+                )
+            }
+        )
+        archetypes = sorted(
+            {
+                str(r["task_archetype"])
+                for r in conn.execute(
+                    "SELECT DISTINCT task_archetype FROM tasks WHERE task_archetype IS NOT NULL AND task_archetype != ''"
+                )
+            }
+        )
+
+        return {
+            "summary": {
+                "total_tasks": total_count,
+                "total_usd": round(total_usd, 4),
+                "total_savings_usd": round(total_savings, 4),
+                "total_quota_5h_pct": round(total_q5h, 2),
+                "total_quota_weekly_pct": round(total_qwk, 2),
+                "total_hours": round(total_dur_sec / 3600.0, 2),
+                "first_pass_rate": round(first_pass / total_count, 4) if total_count else 1.0,
+                "avg_usd_per_turn": avg_per_turn,
+                "median_usd_per_turn": round(median_per_turn, 4),
+            },
+            "facets": {
+                "projects": projects,
+                "models": models,
+                "archetypes": archetypes,
+            },
+            "total": total_count,
+            "offset": offset,
+            "limit": limit,
+            "rows": enriched[offset : offset + limit],
+        }
+    finally:
+        conn.close()
+
+
+def get_long_term_analytics(
+    payload: dict[str, object],
+    db_path: Path | None = None,
+) -> dict[str, object]:
+    """Unified long-term monthly analytics merging raw tasks + monthly_rollups + account_events."""
+    db.init_db(db_path)
+    horizon = str(payload.get("horizon") or "12m").strip().lower()
+    now_utc = datetime.now(timezone.utc)
+    cutoff_month = ""
+    if horizon == "30d":
+        cutoff_month = (now_utc - timedelta(days=31)).strftime("%Y-%m")
+    elif horizon == "90d":
+        cutoff_month = (now_utc - timedelta(days=92)).strftime("%Y-%m")
+    elif horizon == "6m":
+        cutoff_month = (now_utc - timedelta(days=185)).strftime("%Y-%m")
+    elif horizon == "12m":
+        cutoff_month = (now_utc - timedelta(days=366)).strftime("%Y-%m")
+
+    conn = db.connect(db_path)
+    try:
+        matrix = pricing.load_matrix()
+        months_map: dict[str, dict[str, object]] = {}
+
+        def _ensure_month(mk: str) -> dict[str, object]:
+            if mk not in months_map:
+                months_map[mk] = {
+                    "month_key": mk,
+                    "task_count": 0,
+                    "first_pass_tasks": 0,
+                    "raw_tasks_for_fp": 0,
+                    "total_usd": 0.0,
+                    "total_savings_usd": 0.0,
+                    "total_hours": 0.0,
+                    "hours_by_account": {},
+                    "tier_counts": {"T1": 0, "T2": 0, "T3": 0, "T4": 0, "other": 0},
+                    "pool_counts": {"gemini": 0, "claude_gpt": 0},
+                    "exhaustions_5h": 0,
+                    "exhaustions_weekly": 0,
+                }
+            return months_map[mk]
+
+        # 1. Raw tasks (primary only)
+        raw_rows = conn.execute(
+            """
+            SELECT
+                substr(COALESCE(t.ended_at, t.started_at), 1, 7) AS mk,
+                t.account_id, t.model_id, t.tier,
+                t.duration_sec, t.usd_equivalent, t.subagent_usd_equivalent,
+                t.savings_usd_vs_baseline, t.tool_error_count, t.user_correction_flag
+            FROM tasks t
+            LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+            WHERE COALESCE(s.is_subagent, 0) = 0
+            """
+        ).fetchall()
+        for r in raw_rows:
+            mk = str(r["mk"] or "")
+            if not mk or (cutoff_month and mk < cutoff_month):
+                continue
+            m = _ensure_month(mk)
+            m["task_count"] = int(m["task_count"]) + 1
+            m["raw_tasks_for_fp"] = int(m["raw_tasks_for_fp"]) + 1
+            if int(r["tool_error_count"] or 0) == 0 and int(r["user_correction_flag"] or 0) == 0:
+                m["first_pass_tasks"] = int(m["first_pass_tasks"]) + 1
+            usd = float(r["usd_equivalent"] or 0.0) + float(r["subagent_usd_equivalent"] or 0.0)
+            m["total_usd"] = float(m["total_usd"]) + usd
+            m["total_savings_usd"] = float(m["total_savings_usd"]) + float(r["savings_usd_vs_baseline"] or 0.0)
+            hrs = max(0.0, float(r["duration_sec"] or 0.0)) / 3600.0
+            m["total_hours"] = float(m["total_hours"]) + hrs
+            h_acc = m["hours_by_account"]
+            assert isinstance(h_acc, dict)
+            aid = str(r["account_id"] or "acc-1")
+            h_acc[aid] = round(float(h_acc.get(aid, 0.0)) + hrs, 3)
+
+            spec = pricing.resolve_model(str(r["model_id"] or ""), matrix)
+            tier_k = str(r["tier"] or spec.tier).upper()
+            tc = m["tier_counts"]
+            assert isinstance(tc, dict)
+            tc[tier_k if tier_k in ("T1", "T2", "T3", "T4") else "other"] += 1
+            pc = m["pool_counts"]
+            assert isinstance(pc, dict)
+            pc[spec.pool if spec.pool in ("gemini", "claude_gpt") else "gemini"] += 1
+
+        # 2. Rolled-up historical months (> 90d)
+        roll_rows = conn.execute("SELECT * FROM monthly_rollups").fetchall()
+        for r in roll_rows:
+            mk = str(r["month_key"] or "")
+            if not mk or (cutoff_month and mk < cutoff_month):
+                continue
+            m = _ensure_month(mk)
+            cnt = int(r["task_count"] or 0)
+            m["task_count"] = int(m["task_count"]) + cnt
+            m["total_usd"] = float(m["total_usd"]) + float(r["total_usd_equivalent"] or 0.0)
+            m["total_savings_usd"] = float(m["total_savings_usd"]) + float(r["total_savings_usd"] or 0.0)
+            hrs = max(0.0, float(r["total_duration_sec"] or 0.0)) / 3600.0
+            m["total_hours"] = float(m["total_hours"]) + hrs
+            h_acc = m["hours_by_account"]
+            assert isinstance(h_acc, dict)
+            aid = str(r["account_id"] or "acc-1")
+            h_acc[aid] = round(float(h_acc.get(aid, 0.0)) + hrs, 3)
+
+            spec = pricing.resolve_model(str(r["model_id"] or ""), matrix)
+            tc = m["tier_counts"]
+            assert isinstance(tc, dict)
+            tc[spec.tier if spec.tier in ("T1", "T2", "T3", "T4") else "other"] += cnt
+            pc = m["pool_counts"]
+            assert isinstance(pc, dict)
+            pc[spec.pool if spec.pool in ("gemini", "claude_gpt") else "gemini"] += cnt
+
+        # 3. Exhaustion events by month
+        ev_rows = conn.execute(
+            """
+            SELECT substr(ts, 1, 7) AS mk, event_type
+            FROM account_events
+            WHERE event_type IN ('quota_exhausted_5h', 'quota_exhausted_weekly')
+            """
+        ).fetchall()
+        for r in ev_rows:
+            mk = str(r["mk"] or "")
+            if not mk or (cutoff_month and mk < cutoff_month):
+                continue
+            m = _ensure_month(mk)
+            if r["event_type"] == "quota_exhausted_weekly":
+                m["exhaustions_weekly"] = int(m["exhaustions_weekly"]) + 1
+            else:
+                m["exhaustions_5h"] = int(m["exhaustions_5h"]) + 1
+
+        ordered = []
+        for mk in sorted(months_map.keys()):
+            m = months_map[mk]
+            raw_n = int(m["raw_tasks_for_fp"])
+            fp_rate = round(int(m["first_pass_tasks"]) / raw_n, 4) if raw_n > 0 else 1.0
+            ordered.append(
+                {
+                    "month_key": mk,
+                    "task_count": int(m["task_count"]),
+                    "total_usd": round(float(m["total_usd"]), 4),
+                    "total_savings_usd": round(float(m["total_savings_usd"]), 4),
+                    "total_hours": round(float(m["total_hours"]), 2),
+                    "hours_by_account": m["hours_by_account"],
+                    "tier_counts": m["tier_counts"],
+                    "pool_counts": m["pool_counts"],
+                    "first_pass_rate": fp_rate,
+                    "exhaustions_5h": int(m["exhaustions_5h"]),
+                    "exhaustions_weekly": int(m["exhaustions_weekly"]),
+                }
+            )
+
+        return {
+            "horizon": horizon,
+            "months": ordered,
+            "accounts": accounts.list_accounts(conn),
+        }
+    finally:
+        conn.close()
+
+
+def get_routing_profile(
+    payload: dict[str, object],
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, object]:
+    """Batch empirical routing profile for skills (writing-plans, brainstorming, model-cost-router)."""
+    db.init_db(db_path)
+    cfg = settings.load_settings(settings_path)
+    matrix = pricing.load_matrix()
+    project_name = str(payload.get("project_name") or "").strip()
+    lambda_profile = str(payload.get("lambda_profile") or cfg.get("lambdaProfile") or "balanced")
+
+    conn = db.connect(db_path)
+    try:
+        archetypes = ("plan", "review", "code_edit", "debug", "refactor", "ops", "research", "chat")
+        by_archetype: dict[str, dict[str, object]] = {}
+        for arch in archetypes:
+            rec = bandit.recommend_model(
+                conn,
+                task_archetype=arch,
+                context_tokens=50_000,
+                matrix=matrix,
+                lambda_profile=lambda_profile,
+                rng_seed=42,
+            )
+            by_archetype[arch] = {
+                "mode": rec["mode"],
+                "maturity": rec.get("maturity", "learning"),
+                "recommended_tier": rec["recommended_tier"],
+                "recommended_model_id": rec["recommended_model_id"],
+                "recommended_pool": rec.get("recommended_pool", "gemini"),
+                "confidence": rec.get("confidence", 0.0),
+                "estimated_quota_5h_per_turn_pct": rec.get("estimated_quota_5h_per_turn_pct", 0.0),
+                "estimated_savings_pct": rec.get("estimated_savings_pct", 0.0),
+            }
+
+        project_insights: dict[str, object] = {}
+        if project_name:
+            p_row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS tasks,
+                    ROUND(AVG(t.tool_error_count), 2) AS avg_errors,
+                    ROUND(AVG(CASE WHEN t.context_after_tokens >= 130000 THEN t.tool_error_count END), 2) AS high_ctx_errors,
+                    ROUND(AVG(t.quota_pct_delta), 3) AS avg_quota_5h_pct
+                FROM tasks t
+                LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+                WHERE COALESCE(s.is_subagent, 0) = 0 AND t.project_name = ?
+                """,
+                (project_name,),
+            ).fetchone()
+            if p_row is not None:
+                project_insights = {
+                    "project_name": project_name,
+                    "tasks": int(p_row["tasks"] or 0),
+                    "avg_tool_errors": float(p_row["avg_errors"] or 0.0),
+                    "high_context_avg_errors": float(p_row["high_ctx_errors"] or 0.0),
+                    "avg_quota_5h_pct_per_task": float(p_row["avg_quota_5h_pct"] or 0.0),
+                }
+
+        return {
+            "lambda_profile": lambda_profile,
+            "by_archetype": by_archetype,
+            "project_insights": project_insights,
+            "model_matrix_health": pricing.check_matrix_health(matrix),
+        }
+    finally:
+        conn.close()
+
+
 def _parse_cli_payload(argv: list[str]) -> dict[str, object]:
     if len(argv) < 3:
         return {}
@@ -646,6 +1145,16 @@ def main(argv: list[str] | None = None) -> int:
             out = handle_apply_price_sync(payload)
         elif cmd == "run-rollup":
             out = handle_run_rollup(payload)
+        elif cmd == "explore":
+            out = query_tasks_explorer(payload)
+        elif cmd == "long-term":
+            out = get_long_term_analytics(payload)
+        elif cmd == "routing-profile":
+            out = get_routing_profile(payload)
+        elif cmd == "resolve-quota-anomaly":
+            out = handle_resolve_quota_anomaly(payload)
+        elif cmd == "task-feedback":
+            out = handle_task_feedback(payload)
         else:
             raise ValueError(f"Unknown command: {cmd}")
     except Exception as exc:

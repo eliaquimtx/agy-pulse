@@ -214,23 +214,37 @@ def check_matrix_health(
     days_old = (today - verified_date).days
 
     sunset_models: list[str] = []
+    active_tier_sunset_models: list[str] = []
     pareto_dominated_models: list[str] = []
+    tiers_cfg = matrix.get("tiers")
+    primary_tier_ids: set[str] = set()
+    if isinstance(tiers_cfg, dict):
+        for t_info in tiers_cfg.values():
+            if isinstance(t_info, dict) and t_info.get("primary"):
+                primary_tier_ids.add(str(t_info["primary"]).strip().lower())
+
     models = matrix.get("models")
     if isinstance(models, dict):
         for mid, entry in models.items():
             if not isinstance(entry, dict):
                 continue
+            mid_l = str(mid).lower()
             if entry.get("status") == "sunset":
                 sunset_models.append(str(mid))
+                if mid_l in primary_tier_ids:
+                    active_tier_sunset_models.append(str(mid))
             if entry.get("pareto_dominated"):
                 pareto_dominated_models.append(str(mid))
 
+    ttl_expired = days_old > ttl_days
     return {
-        "ttl_expired": days_old > ttl_days,
+        "ttl_expired": ttl_expired,
+        "needs_attention": ttl_expired or bool(active_tier_sunset_models),
         "days_old": days_old,
         "ttl_days": ttl_days,
         "last_verified": last_verified_str,
         "sunset_models": sorted(sunset_models),
+        "active_tier_sunset_models": sorted(active_tier_sunset_models),
         "pareto_dominated_models": sorted(pareto_dominated_models),
     }
 

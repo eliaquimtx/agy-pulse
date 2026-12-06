@@ -452,6 +452,21 @@ export async function startLoopbackServer(options = {}) {
     async runRollup(body) {
       return runQuery('run-rollup', body || {}, envOverrides);
     },
+    async explore(body) {
+      return runQuery('explore', body || {}, envOverrides);
+    },
+    async longTerm(body) {
+      return runQuery('long-term', body || {}, envOverrides);
+    },
+    async routingProfile(body) {
+      return runQuery('routing-profile', body || {}, envOverrides);
+    },
+    async resolveQuotaAnomaly(body) {
+      return runQuery('resolve-quota-anomaly', body || {}, envOverrides);
+    },
+    async taskFeedback(body) {
+      return runQuery('task-feedback', body || {}, envOverrides);
+    },
   };
 
   const server = http.createServer(async (req, res) => {
@@ -531,6 +546,10 @@ export async function startLoopbackServer(options = {}) {
         const lambdaProfile = parsed.searchParams.get('lambdaProfile')
           || parsed.searchParams.get('lambda_profile')
           || '';
+        const sessionMode = parsed.searchParams.get('sessionMode')
+          || parsed.searchParams.get('session_mode')
+          || 'planned';
+        const isMixed = (parsed.searchParams.get('isMixedScope') || parsed.searchParams.get('is_mixed_scope') || '') === 'true';
         sendJson(
           res,
           200,
@@ -538,8 +557,32 @@ export async function startLoopbackServer(options = {}) {
             task_archetype: archetype,
             context_tokens: Number.isFinite(contextTokens) ? contextTokens : 0,
             lambda_profile: lambdaProfile,
+            session_mode: sessionMode,
+            is_mixed_scope: isMixed,
           }),
         );
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/explore') {
+        sendJson(res, 200, await handlers.explore(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/long-term') {
+        const horizon = parsed.searchParams.get('horizon') || '12m';
+        sendJson(res, 200, await handlers.longTerm({ horizon }));
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/routing-profile') {
+        const projectName = parsed.searchParams.get('project_name') || '';
+        sendJson(res, 200, await handlers.routingProfile({ project_name: projectName }));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/quota/resolve-anomaly') {
+        sendJson(res, 200, await handlers.resolveQuotaAnomaly(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/tasks/feedback') {
+        sendJson(res, 200, await handlers.taskFeedback(await readJsonBody(req)));
         return;
       }
       if (method === 'POST' && pathname === '/api/pricing/sync-preview') {
@@ -658,6 +701,11 @@ if (isMain) {
   app.api('/api/pricing/sync-preview', async (data) => loopback.handlers.previewPriceSync(data || {}), 'POST');
   app.api('/api/pricing/sync-apply', async (data) => loopback.handlers.applyPriceSync(data || {}), 'POST');
   app.api('/api/maintenance/rollup', async (data) => loopback.handlers.runRollup(data || {}), 'POST');
+  app.api('/api/explore', async (data) => loopback.handlers.explore(data || {}), 'POST');
+  app.api('/api/long-term', async (data) => loopback.handlers.longTerm(data || {}), 'GET');
+  app.api('/api/routing-profile', async (data) => loopback.handlers.routingProfile(data || {}), 'GET');
+  app.api('/api/quota/resolve-anomaly', async (data) => loopback.handlers.resolveQuotaAnomaly(data || {}), 'POST');
+  app.api('/api/tasks/feedback', async (data) => loopback.handlers.taskFeedback(data || {}), 'POST');
 
   app.run();
   refreshCatalog();

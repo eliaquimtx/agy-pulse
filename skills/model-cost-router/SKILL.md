@@ -17,7 +17,9 @@ Um modelo mais inteligente em esforço `low` que acerta na 1ª tentativa frequen
 
 ## Camada Estável: Os 4 Tiers Funcionais Abstratos
 
-As regras abaixo **nunca** mencionam nomes de modelos específicos. Para mapear cada Tier ao modelo + effort vigente hoje, leia **`references/model-matrix.md`**.
+As regras abaixo **nunca** mencionam nomes de modelos específicos. Para mapear cada Tier ao modelo + effort vigente hoje:
+1. **Camada 1 (Evidência Real do Projeto — preferencial quando disponível):** ao iniciar `writing-plans`, `brainstorming` ou escolha de bloco, chame a tool MCP `agy-pulse_get_routing_profile(project_name=...)` para obter recomendações empíricas do Bandit por arquétipo, maturidade (`learning`/`partial`/`reliable`) e estimativa de `% da cota 5h` por turno;
+2. **Camada 2 (Prior / Fallback):** leia **`references/model-matrix.md`** sempre que a maturidade empírica for `learning` ou o MCP estiver indisponível.
 
 | Tier | Papel Funcional | Quando usar |
 | :---: | :--- | :--- |

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import json
 import random
 import sqlite3
 from datetime import datetime, timezone
 
-from core import pricing
+from core import pricing, quota
 
 LAMBDA_PROFILES: dict[str, float] = {
     "economic": 0.60,
@@ -116,20 +117,50 @@ def _prior_model_for_tier(tier: str, matrix: dict[str, object]) -> tuple[str, st
     return resolved_tier, "gemini-4-neon-low"
 
 
+def _parse_extra(raw: object) -> dict[str, object]:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
 def compute_task_reward(
     task: dict[str, object],
     max_cost_ref: float,
     lam: float,
 ) -> tuple[float, float]:
-    """Compute (estimated_success_0_1, pareto_reward) for a single task observation."""
+    """Compute (estimated_success_0_1, pareto_reward) using execution & implicit signals."""
     tool_errors = max(0, int(task.get("tool_error_count") or 0))
     user_corrected = bool(int(task.get("user_correction_flag") or 0))
+    extra = _parse_extra(task.get("extra_json"))
+    exec_outcome = str(extra.get("exec_outcome") or "unknown")
+    file_thrash = max(0, int(extra.get("file_thrash") or 0))
+    user_rating = extra.get("user_rating")
 
     success = 1.0
     if user_corrected:
-        success -= 0.45
+        success -= 0.40
     if tool_errors > 0:
         success -= min(0.45, 0.15 * tool_errors)
+    if exec_outcome == "fail":
+        success -= 0.35
+    elif exec_outcome == "pass" and not user_corrected:
+        success = min(1.0, success + 0.10)
+    if file_thrash >= 3:
+        success -= min(0.25, 0.08 * (file_thrash - 2))
+
+    # Optional explicit 1-click user rating overrides noisy heuristics
+    if user_rating in (1, "1", True):
+        success = max(success, 0.95)
+    elif user_rating in (-1, "-1", False):
+        success = min(success, 0.15)
+
     success = max(0.0, min(1.0, success))
 
     cost = max(
@@ -140,6 +171,30 @@ def compute_task_reward(
     norm_cost = min(1.0, cost / max_cost_ref) if max_cost_ref > 0.0 else 0.0
     pareto_reward = max(0.0, min(1.0, success - float(lam) * norm_cost))
     return round(success, 6), round(pareto_reward, 6)
+
+
+def record_task_feedback(
+    conn: sqlite3.Connection,
+    task_id: int,
+    rating: int,
+) -> dict[str, object]:
+    """Record optional 1-click user rating (+1 thumbs up, -1 thumbs down) in extra_json."""
+    if rating not in (1, -1):
+        raise ValueError("rating must be 1 or -1")
+    row = conn.execute("SELECT extra_json FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
+    if row is None:
+        raise ValueError(f"Task {task_id} not found")
+    extra = _parse_extra(row["extra_json"])
+    extra["user_rating"] = int(rating)
+    extra["user_rating_at"] = _utc_now_iso()
+    with conn:
+        conn.execute(
+            "UPDATE tasks SET extra_json = ?, user_correction_flag = CASE WHEN ? = -1 THEN 1 ELSE user_correction_flag END WHERE id = ?",
+            (json.dumps(extra), int(rating), int(task_id)),
+        )
+        # Invalidate bandit_state so next recommendation reflects the feedback
+        conn.execute("DELETE FROM bandit_state")
+    return {"ok": True, "task_id": int(task_id), "rating": int(rating)}
 
 
 def update_bandit_state(
@@ -162,7 +217,8 @@ def update_bandit_state(
             t.subagent_usd_equivalent,
             t.duration_sec,
             t.started_at,
-            t.ended_at
+            t.ended_at,
+            t.extra_json
         FROM tasks t
         LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
         WHERE COALESCE(s.is_subagent, 0) = 0
@@ -376,6 +432,14 @@ def _tier_aggregate_priors(
     return result
 
 
+def _maturity_for_samples(arm_samples: int) -> str:
+    if arm_samples >= 8:
+        return "reliable"
+    if arm_samples >= 3:
+        return "partial"
+    return "learning"
+
+
 def recommend_model(
     conn: sqlite3.Connection,
     task_archetype: str,
@@ -384,13 +448,16 @@ def recommend_model(
     lambda_profile: str = "balanced",
     min_tasks: int = 25,
     rng_seed: int | None = None,
+    session_mode: str = "planned",
+    is_mixed_scope: bool = False,
 ) -> dict[str, object]:
     """Recommend an active non-dominated model using Discounted Thompson Sampling."""
     archetype = (task_archetype or "code_edit").strip().lower() or "code_edit"
     bucket = context_bucket_for_tokens(context_tokens)
     profile = lambda_profile if lambda_profile in LAMBDA_PROFILES else "balanced"
     lam = LAMBDA_PROFILES[profile]
-    default_tier = ARCHETYPE_DEFAULT_TIER.get(archetype, "T2")
+    mode_norm = "adhoc" if session_mode == "adhoc" else "planned"
+    default_tier = "T2" if (mode_norm == "adhoc" and is_mixed_scope) else ARCHETYPE_DEFAULT_TIER.get(archetype, "T2")
     total_tasks, latest_task_ts = _count_primary_tasks_and_latest(conn)
 
     if total_tasks < min_tasks:
@@ -398,6 +465,9 @@ def recommend_model(
         prior_spec = pricing.resolve_model(prior_model, matrix)
         return {
             "mode": "prior",
+            "maturity": "learning",
+            "session_mode": mode_norm,
+            "is_mixed_scope": bool(is_mixed_scope),
             "task_archetype": archetype,
             "context_bucket": bucket,
             "lambda_profile": profile,
@@ -405,10 +475,12 @@ def recommend_model(
             "recommended_model_id": prior_model,
             "recommended_pool": prior_spec.pool,
             "confidence": 0.0,
+            "arm_samples": 0,
             "evidence_summary": (
                 f"Prior from model-matrix ({total_tasks}/{min_tasks} primary tasks collected)."
             ),
             "estimated_savings_pct": 0.0,
+            "estimated_quota_5h_per_turn_pct": 0.0,
             "cold_start_candidate": None,
             "rankings": [],
             "observed_tasks": total_tasks,
@@ -429,6 +501,9 @@ def recommend_model(
         prior_spec = pricing.resolve_model(prior_model, matrix)
         return {
             "mode": "prior",
+            "maturity": "learning",
+            "session_mode": mode_norm,
+            "is_mixed_scope": bool(is_mixed_scope),
             "task_archetype": archetype,
             "context_bucket": bucket,
             "lambda_profile": profile,
@@ -436,10 +511,12 @@ def recommend_model(
             "recommended_model_id": prior_model,
             "recommended_pool": prior_spec.pool,
             "confidence": 0.0,
+            "arm_samples": 0,
             "evidence_summary": (
                 f"Sem observações elegíveis para {archetype}/{bucket}; usando prior da model-matrix ({prior_model})."
             ),
             "estimated_savings_pct": 0.0,
+            "estimated_quota_5h_per_turn_pct": 0.0,
             "cold_start_candidate": None,
             "rankings": [],
             "observed_tasks": total_tasks,
@@ -472,15 +549,18 @@ def recommend_model(
         sample_n = int(arm.get("sample_count") or 0)
         observed_counts[mid] = sample_n
 
-        # Cold-start shrinkage: models with < 10 samples blend with their Tier prior (n0 = 3).
+        # Hierarchical shrinkage: stronger Tier prior when < 3 samples, moderate when 3..9
         if sample_n < _COLD_START_MIN_SAMPLES and arm_tier in tier_priors:
             tier_mean, _ = tier_priors[arm_tier]
-            alpha = alpha + tier_mean * _COLD_START_PSEUDO_COUNT
-            beta = beta + (1.0 - tier_mean) * _COLD_START_PSEUDO_COUNT
+            n0 = 5.0 if sample_n < 3 else _COLD_START_PSEUDO_COUNT
+            alpha = alpha + tier_mean * n0
+            beta = beta + (1.0 - tier_mean) * n0
 
         sampled_success = rng.betavariate(alpha, beta)
         norm_cost = (eff_cost / max_cost_ref) if max_cost_ref > 0.0 else 0.0
-        pareto_score = sampled_success - lam * norm_cost
+        # In adhoc mixed-scope work, slightly penalize fragile T3/T4 models to avoid cache-breaking escalations
+        mixed_penalty = 0.12 if (mode_norm == "adhoc" and is_mixed_scope and arm_tier in ("T3", "T4")) else 0.0
+        pareto_score = sampled_success - lam * norm_cost - mixed_penalty
         mean_success = alpha / (alpha + beta)
         scored.append((pareto_score, arm, mean_success, raw_cost, eff_cost, arm_pool))
 
@@ -498,18 +578,26 @@ def recommend_model(
         estimated_savings_pct = 0.0
 
     confidence = round(min(0.99, best_n / (best_n + 5.0)), 3)
+    maturity = _maturity_for_samples(best_n)
+
+    active_acc_row = conn.execute("SELECT id FROM accounts WHERE is_active = 1 LIMIT 1").fetchone()
+    active_acc_id = str(active_acc_row["id"]) if active_acc_row else "acc-1"
+    best_quota_turn = quota.estimate_task_quota_deltas(conn, active_acc_id, best_pool, best_raw_cost)
 
     rankings: list[dict[str, object]] = []
     for p_score, arm, m_succ, r_cost, e_cost, a_pool in scored[:5]:
         n_obs = int(arm.get("sample_count") or 0)
+        q_arm = quota.estimate_task_quota_deltas(conn, active_acc_id, a_pool, r_cost)
         rankings.append(
             {
                 "model_id": str(arm["model_id"]),
                 "tier": str(arm["tier"]),
                 "pool": a_pool,
                 "sample_count": n_obs,
+                "maturity": _maturity_for_samples(n_obs),
                 "success_rate_pct": round(m_succ * 100.0, 1),
                 "ewma_cost_per_turn_usd": round(r_cost, 4),
+                "quota_5h_per_turn_pct": q_arm["pct_5h"],
                 "effective_cost_ratio": round(
                     (e_cost / max_cost_ref) if max_cost_ref > 0.0 else 0.0, 3
                 ),
@@ -544,15 +632,19 @@ def recommend_model(
     cold_start_candidate = cold_candidates[0][1] if cold_candidates else None
 
     pool_note = " [Pool Claude — cota semanal restrita]" if best_pool == "claude_gpt" else ""
+    mode_tag = "Avulso/Misto" if (mode_norm == "adhoc" and is_mixed_scope) else ("Avulso" if mode_norm == "adhoc" else "Plano")
     evidence_summary = (
-        f"Bandit ({profile}, λ={lam:.2f}) escolheu {best_model} ({best_tier}){pool_note} "
+        f"Bandit ({profile}, λ={lam:.2f}, {mode_tag}) escolheu {best_model} ({best_tier}){pool_note} "
         f"para {archetype}/{bucket}: {best_n} tarefas, "
         f"{best_mean_success * 100:.0f}% sucesso est., "
-        f"EWMA ${best_raw_cost:.3f}/turno ({estimated_savings_pct:.1f}% economia est. vs mais caro)."
+        f"~{best_quota_turn['pct_5h']:.2f}% da 5h/turno (${best_raw_cost:.3f}/turno · {estimated_savings_pct:.1f}% economia est.)."
     )
 
     return {
         "mode": "bandit",
+        "maturity": maturity,
+        "session_mode": mode_norm,
+        "is_mixed_scope": bool(is_mixed_scope),
         "task_archetype": archetype,
         "context_bucket": bucket,
         "lambda_profile": profile,
@@ -560,8 +652,10 @@ def recommend_model(
         "recommended_model_id": best_model,
         "recommended_pool": best_pool,
         "confidence": confidence,
+        "arm_samples": best_n,
         "evidence_summary": evidence_summary,
         "estimated_savings_pct": estimated_savings_pct,
+        "estimated_quota_5h_per_turn_pct": best_quota_turn["pct_5h"],
         "cold_start_candidate": cold_start_candidate,
         "rankings": rankings,
         "observed_tasks": total_tasks,

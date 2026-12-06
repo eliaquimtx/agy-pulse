@@ -355,13 +355,23 @@
           const pct = Math.min(100, Math.round((ctx / budget) * 100));
           const zone = ctxZone(ctx);
           const last = chat.last_task || {};
-
+          const adv = glob.live_advisory;
+          const deltaEl = document.getElementById('pill-delta');
           document.getElementById('pill-model').textContent = last.model_id || 'Agy Pulse';
           document.getElementById('pill-ctx-txt').textContent = `${fmtK(ctx)} / ${fmtK(modelWindow)}`;
           const bar = document.getElementById('pill-ctx-bar');
           bar.style.width = `${pct}%`;
           bar.className = `progress-fill ${zone.cls}`.trim();
-          document.getElementById('pill-delta').textContent = fmtUsd(last.usd_equivalent || 0);
+          if (adv && adv.should_notify && adv.recommended_model_id) {
+            deltaEl.className = 'badge badge-warn tabular-nums';
+            deltaEl.textContent = `💡 ${adv.recommended_tier || 'T2'}`;
+            deltaEl.title = adv.message || '';
+          } else {
+            deltaEl.className = 'badge badge-subtle tabular-nums';
+            const q5 = Number(last.quota_pct_delta || 0);
+            deltaEl.textContent = q5 > 0 ? `${q5.toFixed(1)}% 5h` : fmtUsd(last.usd_equivalent || 0);
+            deltaEl.title = `Última tarefa: ${fmtUsd(last.usd_equivalent || 0)}`;
+          }
 
           const zBadge = document.getElementById('chat-zone');
           zBadge.className = `badge ${zone.badge}`;

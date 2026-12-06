@@ -199,6 +199,15 @@
           <div id="hud-live-quota" style="display:flex;flex-direction:column;gap:6px;"></div>
         </div>
 
+        <div id="hud-pred-card" class="glass-card card" style="border-color:var(--pred-border);display:none;">
+          <div class="row">
+            <span class="meta-label" style="color:var(--pred-accent);">Previsão &amp; Runway</span>
+            <span id="hud-pred-badge" class="pred-pill">—</span>
+          </div>
+          <div id="hud-pred-summary" class="tabular-nums" style="font-size:11.5px;">—</div>
+          <div id="hud-pred-chat" style="font-size:11px;color:var(--muted-fg);">—</div>
+        </div>
+
         <div class="glass-card card">
           <span class="meta-label">Troca Rápida de Conta / Esgotamento</span>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
@@ -245,6 +254,11 @@
             <button id="ess-notif-test" class="btn btn-xs" type="button">Testar</button>
             <button id="ess-notif-allread" class="btn btn-xs" type="button">Lidas</button>
           </div>
+        </div>
+        <div class="notif-filter-bar" role="group" aria-label="Filtro de notificações">
+          <button class="notif-filter-btn active" type="button" data-hud-kind="all">Todas</button>
+          <button class="notif-filter-btn" type="button" data-hud-kind="reactive">Reativas</button>
+          <button class="notif-filter-btn" type="button" data-hud-kind="predictive">Previsões</button>
         </div>
         <div id="ess-notif-list" style="display:flex;flex-direction:column;gap:8px;"></div>
       </section>
@@ -560,6 +574,20 @@
 
         renderEssentialRec(g.recommendation || {});
 
+        const predCard = document.getElementById('hud-pred-card');
+        if (predCard && g.predictions) {
+          predCard.style.display = 'flex';
+          const pools = Object.values((g.predictions.runway && g.predictions.runway.pools) || g.predictions.runway || {});
+          const p0 = pools[0] || {};
+          const p50 = p0.p50_hours != null ? `${Number(p0.p50_hours).toFixed(1)}h` : '—';
+          const p85 = p0.p85_hours != null ? `${Number(p0.p85_hours).toFixed(1)}h` : '—';
+          const pace = g.predictions.pacing || {};
+          document.getElementById('hud-pred-badge').textContent = pace.surplus_pct != null ? `Sobra +${Number(pace.surplus_pct).toFixed(0)}%` : (p0.risk_level || 'ok');
+          document.getElementById('hud-pred-summary').textContent = `Runway P50–P85: ${p50} – ${p85}`;
+          const bf = (c && c.behavior_forecast) || {};
+          document.getElementById('hud-pred-chat').textContent = bf.turns_until_compact != null ? `~${bf.turns_until_compact} turnos p/ /compact` : 'Contexto livre';
+        }
+
         const notif = g.notifications || {};
         const unread = Number(notif.unread_count || 0);
         const pBadge = document.getElementById('pill-bell-badge');
@@ -568,13 +596,15 @@
         document.getElementById('ess-alert-count').textContent = unread > 0 ? `(${unread})` : '';
 
         const nList = document.getElementById('ess-notif-list');
-        const items = notif.items || [];
+        const activeKind = window.__hudNotifKind || 'all';
+        const items = (notif.items || []).filter((x) => activeKind === 'all' || (x.kind || 'reactive') === activeKind);
         nList.innerHTML = items.length ? '' : '<div class="meta-label">Nenhum alerta ativo.</div>';
         items.forEach((item) => {
+          const isPred = (item.kind || 'reactive') === 'predictive';
           const card = document.createElement('div');
-          card.className = `notif-card sev-${esc(item.severity || 'info')} ${item.read ? 'read' : 'unread'}`;
+          card.className = `notif-card sev-${esc(item.severity || 'info')} ${isPred ? 'notif-predictive' : ''} ${item.read ? 'read' : 'unread'}`;
           card.innerHTML =
-            `<div class="notif-card-head"><span class="notif-card-title">${esc(item.title)}</span><button class="btn btn-xs n-dis" type="button">✕</button></div>` +
+            `<div class="notif-card-head"><span class="notif-card-title">${esc(item.title)}</span><span style="display:flex;gap:4px;align-items:center;"><span class="notif-kind-pill ${isPred ? 'predictive' : 'reactive'}">${isPred ? 'Previsão' : 'Reativa'}</span><button class="btn btn-xs n-dis" type="button">✕</button></span></div>` +
             `<div class="notif-card-body">${esc(item.body)}</div>` +
             `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(item.timestamp))}</span>` +
             `${!item.read ? '<button class="btn btn-xs n-read" type="button">Lida</button>' : ''}</div>`;
@@ -601,6 +631,14 @@
         document.getElementById('hud-lambdaProfile').value = cfg.lambdaProfile || 'balanced';
         document.getElementById('hud-themeMode').value = cfg.themeMode || 'system';
       }
+
+      document.querySelectorAll('[data-hud-kind]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          window.__hudNotifKind = btn.getAttribute('data-hud-kind') || 'all';
+          document.querySelectorAll('[data-hud-kind]').forEach((b) => b.classList.toggle('active', b.getAttribute('data-hud-kind') === window.__hudNotifKind));
+          if (typeof refresh === 'function') refresh();
+        });
+      });
     })();
   </script>
 </body>

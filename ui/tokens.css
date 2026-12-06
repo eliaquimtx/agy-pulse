@@ -28,6 +28,10 @@
   --dur-fast: 180ms;
   --dur-med: 240ms;
   --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --pred-accent: #7c3aed;
+  --pred-bg: rgba(124, 58, 237, 0.08);
+  --pred-border: rgba(124, 58, 237, 0.30);
+  --pred-pill-bg: rgba(124, 58, 237, 0.14);
 }
 
 [data-theme="dark"] {
@@ -51,6 +55,10 @@
   --glass-border: rgba(52, 209, 191, 0.16);
   --shadow-soft: 0 10px 28px rgba(0, 0, 0, 0.36);
   --grad-end: var(--accent);
+  --pred-accent: #a78bfa;
+  --pred-bg: rgba(167, 139, 250, 0.10);
+  --pred-border: rgba(167, 139, 250, 0.34);
+  --pred-pill-bg: rgba(167, 139, 250, 0.18);
 }
 
 *,
@@ -669,6 +677,129 @@ button:focus-visible {
   align-items: center;
   gap: 4px;
   cursor: help;
+}
+
+/* Predictive Engine & Differentiated Notifications */
+.notif-card.notif-predictive {
+  border-left: 3px dashed var(--pred-accent);
+  background: color-mix(in srgb, var(--pred-bg) 55%, var(--card-muted));
+}
+.notif-kind-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.notif-kind-pill.predictive {
+  background: var(--pred-pill-bg);
+  color: var(--pred-accent);
+  border: 1px solid var(--pred-border);
+}
+.notif-kind-pill.reactive {
+  background: var(--card-muted);
+  color: var(--muted-fg);
+  border: 1px solid var(--border);
+}
+.notif-filter-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--card-muted);
+  border: 1px solid var(--border);
+}
+.notif-filter-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted-fg);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.notif-filter-btn.active {
+  background: var(--primary);
+  color: #fff;
+}
+.notif-filter-btn.active[data-kind="predictive"] {
+  background: var(--pred-accent);
+  color: #fff;
+}
+.pred-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--pred-bg);
+  border: 1px solid var(--pred-border);
+}
+.pred-kpi-card {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pred-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--pred-pill-bg);
+  color: var(--pred-accent);
+  border: 1px solid var(--pred-border);
+}
+.sim-result-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+.sim-result-table th,
+.sim-result-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+.sim-result-table th {
+  font-size: 10px;
+  text-transform: uppercase;
+  color: var(--muted-fg);
+}
+.runway-range-bar {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--card-muted);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.runway-range-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--primary), var(--pred-accent));
+}
+.runway-reset-marker {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  background: var(--status-warn);
 }
 .task-tip-icon {
   font-size: 10.5px;

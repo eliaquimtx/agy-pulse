@@ -233,6 +233,7 @@
 
       <nav class="nav-tabs" role="tablist" aria-label="Seções do Agy Pulse">
         <button class="nav-tab" role="tab" data-tab="now" aria-selected="true" type="button">Agora</button>
+        <button class="nav-tab" role="tab" data-tab="predict" aria-selected="false" type="button">Previsões</button>
         <button class="nav-tab" role="tab" data-tab="rec" aria-selected="false" type="button">Recomendações</button>
         <button class="nav-tab" role="tab" data-tab="explore" aria-selected="false" type="button">Explorar</button>
         <button class="nav-tab" role="tab" data-tab="longterm" aria-selected="false" type="button">Longo Prazo</button>
@@ -291,6 +292,27 @@
             <span id="live-quota-acc" class="badge badge-subtle">acc-1</span>
           </div>
           <div id="live-quota-grid" class="quota-grid"></div>
+        </section>
+
+        <section id="agora-pred-strip" class="pred-kpi-strip" aria-label="KPIs Preditivos" style="display:none;">
+          <div class="pred-kpi-card">
+            <span class="meta-label">Runway P50–P85</span>
+            <div id="agora-pred-runway" class="tabular-nums" style="font-size:13px;font-weight:700;">—</div>
+            <div id="agora-pred-runway-sub" style="font-size:10.5px;color:var(--muted-fg);">—</div>
+          </div>
+          <div class="pred-kpi-card">
+            <span class="meta-label">Envelope 5h vs Semanal</span>
+            <div id="agora-pred-envelope" class="tabular-nums" style="font-size:13px;font-weight:700;">—</div>
+            <div id="agora-pred-envelope-sub" style="font-size:10.5px;color:var(--muted-fg);">—</div>
+          </div>
+          <div class="pred-kpi-card">
+            <span class="meta-label">Saúde do Chat</span>
+            <div id="agora-pred-chat" class="tabular-nums" style="font-size:13px;font-weight:700;">—</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px;">
+              <span id="agora-pred-chat-sub" style="font-size:10.5px;color:var(--muted-fg);">—</span>
+              <button id="btn-agora-open-sim" class="btn btn-xs" type="button" style="color:var(--pred-accent);border-color:var(--pred-border);">Abrir Simulador →</button>
+            </div>
+          </div>
         </section>
 
         <section id="pool-concurrency-card" class="glass-card hover-glow card" aria-label="Concorrência e Ritmo do Pool" style="display:none;">
@@ -355,6 +377,101 @@
             <div id="chat-task-list" class="task-list"><div class="meta-label">Nenhuma tarefa registrada ainda.</div></div>
           </section>
         </div>
+      </section>
+
+      <!-- TAB: PREVISÕES -->
+      <section id="pane-predict" class="tab-pane" role="tabpanel">
+        <section class="glass-card card" aria-label="Simulador Pré-Voo">
+          <div class="row">
+            <div>
+              <span class="meta-label">Simulador Pré-Voo (Camada A/B Local + Camada C Opt-in)</span>
+              <div style="font-size:11.5px;color:var(--muted-fg);">Estime custo, tokens e impacto na cota antes de enviar o prompt.</div>
+            </div>
+            <div class="preset-bar" style="gap:4px;">
+              <button class="preset-btn active" type="button" data-sim-mode="single">Prompt Único</button>
+              <button class="preset-btn" type="button" data-sim-mode="batch">Bloco/Lista</button>
+              <button class="preset-btn" type="button" data-sim-mode="concurrency">+N Chats</button>
+            </div>
+          </div>
+          <textarea id="sim-prompt-input" class="input" rows="3" placeholder="Cole seu prompt, lista de blocos (1 por linha) ou cenário de concorrência..." style="width:100%;resize:vertical;font-family:inherit;font-size:12px;"></textarea>
+          <div class="filter-grid">
+            <label style="font-size:11px;color:var(--muted-fg);">Projeto
+              <select id="sim-project" class="select" style="width:100%;margin-top:3px;"><option value="">Auto / Global</option></select>
+            </label>
+            <label style="font-size:11px;color:var(--muted-fg);">Contexto
+              <select id="sim-context-preset" class="select" style="width:100%;margin-top:3px;">
+                <option value="fresh">Novo (0%)</option>
+                <option value="mid">Médio (45%)</option>
+                <option value="heavy">Pesado (80%)</option>
+              </select>
+            </label>
+            <label style="font-size:11px;color:var(--muted-fg);">Categoria
+              <select id="sim-category" class="select" style="width:100%;margin-top:3px;">
+                <option value="">Auto</option>
+                <option value="code_edit">code_edit</option>
+                <option value="debug">debug</option>
+                <option value="research">research</option>
+                <option value="plan">plan</option>
+                <option value="qa">qa</option>
+              </select>
+            </label>
+            <label style="font-size:11px;color:var(--muted-fg);">Escala
+              <select id="sim-scale" class="select" style="width:100%;margin-top:3px;">
+                <option value="">Auto</option>
+                <option value="S">S</option>
+                <option value="M">M</option>
+                <option value="L">L</option>
+                <option value="XL">XL</option>
+              </select>
+            </label>
+            <label style="font-size:11px;color:var(--muted-fg);">Modo
+              <select id="sim-mode" class="select" style="width:100%;margin-top:3px;">
+                <option value="Fast">Fast</option>
+                <option value="Planning">Planning</option>
+              </select>
+            </label>
+          </div>
+          <div class="row">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button id="btn-sim-run" class="btn btn-primary btn-xs" type="button">Simular (0 tokens)</button>
+              <button id="btn-sim-llm" class="btn btn-xs" type="button" style="border-color:var(--pred-border);color:var(--pred-accent);">✨ Refinar c/ LLM</button>
+            </div>
+            <span id="sim-status" class="status-line"></span>
+          </div>
+          <div id="sim-result-box" style="display:none;flex-direction:column;gap:8px;margin-top:4px;"></div>
+        </section>
+
+        <div class="grid-2">
+          <section class="glass-card card" aria-label="Runway e Burn-down">
+            <div class="row">
+              <span class="meta-label">Runway P50–P85 por Pool</span>
+              <span id="pred-runway-badge" class="pred-pill">—</span>
+            </div>
+            <div id="pred-runway-grid" style="display:flex;flex-direction:column;gap:8px;"></div>
+            <span class="meta-label" style="margin-top:6px;">Burn-down dos Planos Ativos</span>
+            <div id="pred-burndown-list" style="display:flex;flex-direction:column;gap:5px;font-size:11.5px;"></div>
+          </section>
+
+          <section class="glass-card card" aria-label="Pacing e Sobra Multi-Conta">
+            <div class="row">
+              <span class="meta-label">Pacing, Sobra ("Use ou Perca") &amp; Spillover</span>
+              <span id="pred-pacing-badge" class="badge badge-subtle">—</span>
+            </div>
+            <div id="pred-pacing-box" style="display:flex;flex-direction:column;gap:6px;font-size:11.5px;"></div>
+          </section>
+        </div>
+
+        <section class="glass-card card" aria-label="Perfis por Projeto e Auto-Validação">
+          <div class="row">
+            <div>
+              <span class="meta-label">Perfis por Projeto × Categoria &amp; Auto-Validação</span>
+              <div id="pred-accuracy-summary" style="font-size:11.5px;color:var(--muted-fg);">—</div>
+            </div>
+            <button id="btn-pred-refine-history" class="btn btn-xs" type="button" style="border-color:var(--pred-border);color:var(--pred-accent);">✨ Refinar priors históricos</button>
+          </div>
+          <div id="pred-profiles-table" class="table-wrap"></div>
+          <div id="pred-accuracy-box" class="table-wrap" style="margin-top:6px;"></div>
+        </section>
       </section>
 
       <!-- TAB 2: RECOMENDAÇÕES -->
@@ -641,7 +758,58 @@
             <label class="notif-toggle-row"><span><strong>Calibração desatualizada</strong><small>Lembra de registrar % restante</small></span><input id="ncat-calibrationStale" type="checkbox" /></label>
             <label class="notif-toggle-row"><span><strong>Matriz de modelos vencida</strong><small>Avisa quando TTL de preços expira</small></span><input id="ncat-matrixExpired" type="checkbox" /></label>
           </div>
+          <span class="meta-label" style="margin-top:6px;color:var(--pred-accent);">Notificações Preditivas</span>
+          <div class="notif-cfg-grid">
+            <label class="notif-toggle-row"><span><strong>Risco de Runway (5h/Semanal)</strong><small>Avisa quando P85 cruza o reset</small></span><input id="ncat-quotaRunwayRisk" type="checkbox" /></label>
+            <label class="notif-toggle-row"><span><strong>Sobra de Cota (Use ou Perca)</strong><small>Indica margem ociosa antes do reset</small></span><input id="ncat-quotaSurplus" type="checkbox" /></label>
+            <label class="notif-toggle-row"><span><strong>Previsão de /compact</strong><small>Estima turnos restantes até o teto</small></span><input id="ncat-contextForecast" type="checkbox" /></label>
+            <label class="notif-toggle-row"><span><strong>Loop de Retrabalho</strong><small>Detecta edições repetidas sem avanço</small></span><input id="ncat-reworkLoopRisk" type="checkbox" /></label>
+            <label class="notif-toggle-row"><span><strong>Som preditivo</strong><small>Toca chime para alertas preditivos</small></span><input id="ncfg-predictiveSoundEnabled" type="checkbox" /></label>
+            <label style="font-size:11px;color:var(--muted-fg);">Toast Preditivo
+              <select id="ncfg-predictiveToastPolicy" class="select" style="width:100%;margin-top:3px;">
+                <option value="high_only">Apenas alta severidade</option>
+                <option value="all">Todos preditivos</option>
+                <option value="off">Desligado</option>
+              </select>
+            </label>
+          </div>
           <span id="notif-settings-status" class="status-line"></span>
+        </section>
+
+        <section class="glass-card card" aria-label="Motor Preditivo e Refinador LLM">
+          <div class="row">
+            <div>
+              <span class="meta-label" style="color:var(--pred-accent);">Motor Preditivo &amp; Refinador LLM (Camada C Opt-In)</span>
+              <div style="font-size:11px;color:var(--muted-fg);">Zero texto bruto salvo em banco; fallback automático para Camada A.</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button id="btn-predcfg-test" class="btn btn-xs" type="button">Testar Conexão</button>
+              <button id="btn-predcfg-save" class="btn btn-primary btn-xs" type="button">Salvar Refinador</button>
+            </div>
+          </div>
+          <div class="notif-cfg-grid">
+            <label class="notif-toggle-row"><span><strong>Ativar Refinador LLM</strong><small>Habilita Camada C no Simulador</small></span><input id="predcfg-enabled" type="checkbox" /></label>
+          </div>
+          <div class="filter-grid">
+            <label style="font-size:11px;color:var(--muted-fg);">Modo
+              <select id="predcfg-mode" class="select" style="width:100%;margin-top:3px;">
+                <option value="on_demand">Sob demanda</option>
+                <option value="hybrid">Híbrido</option>
+              </select>
+            </label>
+            <label style="font-size:11px;color:var(--muted-fg);">Provider
+              <select id="predcfg-provider" class="select" style="width:100%;margin-top:3px;">
+                <option value="ollama">Ollama (Local)</option>
+                <option value="openai_compat">OpenAI-compatible</option>
+                <option value="gemini">Gemini API</option>
+              </select>
+            </label>
+            <label style="font-size:11px;color:var(--muted-fg);">Endpoint<input id="predcfg-endpoint" class="input" type="text" placeholder="http://127.0.0.1:11434" style="width:100%;margin-top:3px;" /></label>
+            <label style="font-size:11px;color:var(--muted-fg);">Modelo<input id="predcfg-model" class="input" type="text" placeholder="qwen2.5:3b" style="width:100%;margin-top:3px;" /></label>
+            <label style="font-size:11px;color:var(--muted-fg);">Env Var Chave<input id="predcfg-apiKeyEnvVar" class="input" type="text" placeholder="GEMINI_API_KEY" style="width:100%;margin-top:3px;" /></label>
+            <label style="font-size:11px;color:var(--muted-fg);">Timeout (s)<input id="predcfg-timeoutSec" class="input tabular-nums" type="number" min="1" max="30" value="4" style="width:100%;margin-top:3px;" /></label>
+          </div>
+          <span id="predcfg-status" class="status-line"></span>
         </section>
 
         <section class="glass-card hover-glow card" aria-label="Resumo Arquétipo x Modelo">
@@ -702,6 +870,11 @@
         <div class="preset-bar" style="gap:6px;">
           <button id="btn-notif-tab-active" class="preset-btn active" type="button">Ativas (0)</button>
           <button id="btn-notif-tab-history" class="preset-btn" type="button">Histórico (0)</button>
+        </div>
+        <div class="notif-filter-bar" role="group" aria-label="Filtro de tipo de notificação">
+          <button class="notif-filter-btn active" type="button" data-kind="all">Todas</button>
+          <button class="notif-filter-btn" type="button" data-kind="reactive">Reativas</button>
+          <button class="notif-filter-btn" type="button" data-kind="predictive">Previsões</button>
         </div>
         <div class="actions" style="display:flex;gap:6px;flex-wrap:wrap;">
           <button id="btn-notif-mark-all" class="btn btn-xs" type="button">Marcar todas lidas</button>
@@ -848,6 +1021,9 @@
     const optimisticRead = new Set();
     let notifInitialized = false;
     let notifDrawerTab = String(uiPrefs.notifDrawerTab || 'active');
+    let notifKindFilter = String(uiPrefs.notifKindFilter || 'all');
+    let predictSubMode = String(uiPrefs.predictSubMode || 'single');
+    let predictLoaded = false;
     let notifCfgLockUntil = 0;
     let notifSaveTimer = null;
 
@@ -858,6 +1034,7 @@
       if (persist) saveUiPrefs({ activeTab: target });
       if (target === 'explore' && !exploreLoaded) loadExplorer();
       if (target === 'longterm' && !longTermLoaded) loadLongTerm();
+      if (target === 'predict' && !predictLoaded) loadPredictOverview();
     }
 
     qa('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab, true)));
@@ -1037,16 +1214,17 @@
       if (clrBtn) clrBtn.style.display = isHist ? 'inline-flex' : 'none';
 
       if (isHist) {
-        const hist = Array.isArray(notif.history) ? notif.history : [];
+        const hist = (Array.isArray(notif.history) ? notif.history : []).filter((h) => notifKindFilter === 'all' || (h.kind || 'reactive') === notifKindFilter);
         list.innerHTML = hist.length ? '' : '<div class="meta-label" style="padding:12px 0;">Nenhuma notificação registrada no histórico ainda.</div>';
         hist.forEach((h) => {
+          const isPred = (h.kind || 'reactive') === 'predictive';
           const st = optimisticDismissed.has(h.id) ? 'dismissed' : optimisticRead.has(h.id) ? 'read' : (h.status || 'active');
           const stLbl = st === 'dismissed' ? 'Dispensada' : st === 'read' ? 'Lida' : 'Ativa';
           const stCls = st === 'dismissed' ? 'badge-subtle' : st === 'read' ? 'badge-info' : 'badge-ok';
           const card = document.createElement('div');
-          card.className = `notif-card sev-${esc(h.severity || 'info')} ${st === 'active' ? 'unread' : 'read'}`;
+          card.className = `notif-card sev-${esc(h.severity || 'info')} ${isPred ? 'notif-predictive' : ''} ${st === 'active' ? 'unread' : 'read'}`;
           card.innerHTML =
-            `<div class="notif-card-head"><span class="notif-card-title">${esc(h.title)}</span><span class="badge ${stCls}">${stLbl}</span></div>` +
+            `<div class="notif-card-head"><span class="notif-card-title">${esc(h.title)}</span><span style="display:flex;gap:4px;align-items:center;"><span class="notif-kind-pill ${isPred ? 'predictive' : 'reactive'}">${isPred ? 'Previsão' : 'Reativa'}</span><span class="badge ${stCls}">${stLbl}</span></span></div>` +
             renderNotifChatRow(h.chat) +
             `<div class="notif-card-body">${esc(h.body)}</div>` +
             `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(h.sent_at || h.timestamp))}</span>` +
@@ -1058,15 +1236,16 @@
         return;
       }
 
-      const items = (Array.isArray(notif.items) ? notif.items : []).filter((x) => !optimisticDismissed.has(x.id));
+      const items = (Array.isArray(notif.items) ? notif.items : []).filter((x) => !optimisticDismissed.has(x.id) && (notifKindFilter === 'all' || (x.kind || 'reactive') === notifKindFilter));
       list.innerHTML = items.length ? '' : '<div class="meta-label" style="padding:12px 0;">Nenhum alerta ativo no momento.</div>';
       items.forEach((item) => {
+        const isPred = (item.kind || 'reactive') === 'predictive';
         const isRead = Boolean(item.read) || optimisticRead.has(item.id);
         const card = document.createElement('div');
-        card.className = `notif-card sev-${esc(item.severity || 'info')} ${isRead ? 'read' : 'unread'}`;
+        card.className = `notif-card sev-${esc(item.severity || 'info')} ${isPred ? 'notif-predictive' : ''} ${isRead ? 'read' : 'unread'}`;
         card.innerHTML =
           `<div class="notif-card-head"><span class="notif-card-title">${esc(item.title)}</span>` +
-          `<button class="btn btn-xs notif-dismiss" type="button" title="Dispensar">✕</button></div>` +
+          `<span style="display:flex;gap:4px;align-items:center;"><span class="notif-kind-pill ${isPred ? 'predictive' : 'reactive'}">${isPred ? 'Previsão' : 'Reativa'}</span><button class="btn btn-xs notif-dismiss" type="button" title="Dispensar">✕</button></span></div>` +
           renderNotifChatRow(item.chat) +
           `<div class="notif-card-body">${esc(item.body)}</div>` +
           `<div class="notif-card-foot"><span class="notif-card-time">${esc(fmtSpDateTime(item.timestamp))}</span>` +
@@ -1192,20 +1371,33 @@
         setChk('ncat-contextCompact', cats.contextCompact !== false);
         setChk('ncat-calibrationStale', cats.calibrationStale !== false);
         setChk('ncat-matrixExpired', Boolean(cats.matrixExpired));
+        setChk('ncat-quotaRunwayRisk', cats.quotaRunwayRisk !== false);
+        setChk('ncat-quotaSurplus', cats.quotaSurplus !== false);
+        setChk('ncat-contextForecast', cats.contextForecast !== false);
+        setChk('ncat-reworkLoopRisk', cats.reworkLoopRisk !== false);
+        setChk('ncfg-predictiveSoundEnabled', Boolean(ncfg.predictiveSoundEnabled));
+        setVal('ncfg-predictiveToastPolicy', ncfg.predictiveToastPolicy || 'high_only');
       }
 
       const canToast = Boolean(notif.enabled) && Boolean(ncfg.showToastCards !== false) && !notif.quiet_active;
-      let newCount = 0;
+      const predPolicy = String(ncfg.predictiveToastPolicy || 'high_only');
+      let newReactiveCount = 0;
+      let newPredCount = 0;
       items.forEach((item) => {
         if (!item.read && !optimisticRead.has(item.id) && !seenToastIds.has(item.id)) {
           seenToastIds.add(item.id);
-          if (canToast && (notifInitialized || String(item.id).startsWith('test:') || item.severity === 'critical')) {
+          const isPred = (item.kind || 'reactive') === 'predictive';
+          const predAllowed = !isPred || (predPolicy === 'all') || (predPolicy === 'high_only' && (item.severity === 'critical' || item.severity === 'warn'));
+          if (canToast && predAllowed && (notifInitialized || String(item.id).startsWith('test:') || item.severity === 'critical')) {
             showToastCard(item, Number(ncfg.toastDurationSec ?? 8));
-            newCount += 1;
+            if (isPred) newPredCount += 1;
+            else newReactiveCount += 1;
           }
         }
       });
-      if (newCount > 0 && ncfg.soundEnabled) playNotifSound(ncfg.soundPreset || 'chime', ncfg.soundVolume ?? 0.5);
+      if ((newReactiveCount > 0 && ncfg.soundEnabled) || (newPredCount > 0 && ncfg.predictiveSoundEnabled)) {
+        playNotifSound(ncfg.soundPreset || 'chime', ncfg.soundVolume ?? 0.5);
+      }
       notifInitialized = true;
     }
 
@@ -1573,6 +1765,7 @@
 
     function renderGlobal(state) {
       lastGlobal = state;
+      renderPredictionStrip(state);
       if (!uiPrefsHydratedFromServer) {
         uiPrefsHydratedFromServer = true;
         const serverPrefs = state?.settings?.uiPrefs && state.settings.uiPrefs[surface];
@@ -2846,6 +3039,8 @@
           enabled: q('#ncfg-enabled').checked,
           showToastCards: q('#ncfg-showToastCards').checked,
           soundEnabled: q('#ncfg-soundEnabled').checked,
+          predictiveSoundEnabled: q('#ncfg-predictiveSoundEnabled').checked,
+          predictiveToastPolicy: q('#ncfg-predictiveToastPolicy').value || 'high_only',
           soundPreset: q('#ncfg-soundPreset').value || 'chime',
           soundVolume: vol,
           quietHoursEnabled: q('#ncfg-quietHoursEnabled').checked,
@@ -2859,6 +3054,10 @@
             contextCompact: q('#ncat-contextCompact').checked,
             calibrationStale: q('#ncat-calibrationStale').checked,
             matrixExpired: q('#ncat-matrixExpired').checked,
+            quotaRunwayRisk: q('#ncat-quotaRunwayRisk').checked,
+            quotaSurplus: q('#ncat-quotaSurplus').checked,
+            contextForecast: q('#ncat-contextForecast').checked,
+            reworkLoopRisk: q('#ncat-reworkLoopRisk').checked,
           },
           thresholds: {
             quota5hWarnPct: Math.max(5, Math.min(90, Number(q('#ncfg-quota5hWarnPct').value) || 25)),
@@ -2936,6 +3135,8 @@
       'ncfg-quietHoursEnd', 'ncfg-quota5hWarnPct', 'ncfg-quota5hCriticalPct', 'ncfg-contextWarnPct',
       'ncat-modelMismatch', 'ncat-quotaLow', 'ncat-quotaAnomaly', 'ncat-contextCompact',
       'ncat-calibrationStale', 'ncat-matrixExpired',
+      'ncat-quotaRunwayRisk', 'ncat-quotaSurplus', 'ncat-contextForecast', 'ncat-reworkLoopRisk',
+      'ncfg-predictiveSoundEnabled', 'ncfg-predictiveToastPolicy',
     ].forEach((id) => {
       const el = q(`#${id}`);
       if (!el) return;
@@ -2944,6 +3145,176 @@
         clearTimeout(notifSaveTimer);
         notifSaveTimer = setTimeout(() => saveNotifConfig(true).catch(() => {}), 200);
       });
+    });
+
+    // Notification kind filter
+    qa('.notif-filter-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.kind === notifKindFilter);
+      btn.addEventListener('click', () => {
+        notifKindFilter = btn.dataset.kind || 'all';
+        qa('.notif-filter-btn').forEach((b) => b.classList.toggle('active', b.dataset.kind === notifKindFilter));
+        saveUiPrefs({ notifKindFilter });
+        renderNotifDrawerBody();
+      });
+    });
+
+    // Predictive Engine & Pre-Flight Simulator
+    const btnOpenSim = q('#btn-agora-open-sim');
+    if (btnOpenSim) btnOpenSim.addEventListener('click', () => switchTab('predict', true));
+
+    qa('[data-sim-mode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.simMode === predictSubMode);
+      btn.addEventListener('click', () => {
+        predictSubMode = btn.dataset.simMode || 'single';
+        qa('[data-sim-mode]').forEach((b) => b.classList.toggle('active', b.dataset.simMode === predictSubMode));
+        saveUiPrefs({ predictSubMode });
+      });
+    });
+
+    function renderPredictionStrip(gState) {
+      const strip = q('#agora-pred-strip');
+      if (!strip) return;
+      const pred = (gState && gState.predictions) || null;
+      if (!pred) { strip.style.display = 'none'; return; }
+      strip.style.display = 'grid';
+      const rw = pred.runway || {};
+      const pools = Object.values(rw.pools || rw || {});
+      const firstPool = pools[0] || {};
+      const p50 = firstPool.p50_hours != null ? `${Number(firstPool.p50_hours).toFixed(1)}h` : '—';
+      const p85 = firstPool.p85_hours != null ? `${Number(firstPool.p85_hours).toFixed(1)}h` : '—';
+      q('#agora-pred-runway').textContent = `${p50} – ${p85}`;
+      q('#agora-pred-runway-sub').textContent = firstPool.risk_level ? `Risco: ${firstPool.risk_level}` : 'Estável';
+      const pace = pred.pacing || {};
+      const surplus = pace.surplus_pct != null ? `+${Number(pace.surplus_pct).toFixed(0)}% sobra` : 'Em dia';
+      q('#agora-pred-envelope').textContent = surplus;
+      q('#agora-pred-envelope-sub').textContent = pace.recommendation || 'Ritmo equilibrado';
+      const chatBeh = (lastChat && lastChat.behavior_forecast) || {};
+      const turns = chatBeh.turns_until_compact != null ? `~${chatBeh.turns_until_compact} turnos p/ /compact` : 'Contexto livre';
+      q('#agora-pred-chat').textContent = turns;
+      q('#agora-pred-chat-sub').textContent = chatBeh.rework_risk ? `Retrabalho: ${chatBeh.rework_risk}` : 'Sem loop detectado';
+    }
+
+    async function loadPredictOverview() {
+      try {
+        const res = await fetch('/api/predict/overview');
+        if (!res.ok) return;
+        const data = await res.json();
+        predictLoaded = true;
+        const rwGrid = q('#pred-runway-grid');
+        const pools = data.runway || {};
+        const poolEntries = Object.entries(pools);
+        q('#pred-runway-badge').textContent = `${poolEntries.length} pools`;
+        rwGrid.innerHTML = poolEntries.length ? poolEntries.map(([name, p]) => {
+          const p50 = Number(p.p50_hours || 0);
+          const p85 = Number(p.p85_hours || 0);
+          const resetH = Number(p.hours_until_reset || 5);
+          const pct = Math.min(100, Math.max(5, (p50 / Math.max(1, resetH)) * 100));
+          return `<div class="kpi-mini"><div class="row"><strong>${esc(name)}</strong><span class="badge ${p.risk_level === 'high' ? 'badge-danger' : 'badge-subtle'}">${esc(p.risk_level || 'low')}</span></div>` +
+            `<div class="tabular-nums" style="font-size:11px;margin:3px 0;">P50: ${p50.toFixed(1)}h · P85: ${p85.toFixed(1)}h · Reset: ${resetH.toFixed(1)}h</div>` +
+            `<div class="runway-range-bar"><div class="runway-range-fill" style="width:${pct.toFixed(0)}%;"></div><div class="runway-reset-marker" style="left:85%;"></div></div></div>`;
+        }).join('') : '<div class="meta-label">Sem dados de runway ainda.</div>';
+
+        const bdList = q('#pred-burndown-list');
+        const plans = Array.isArray(data.burndown) ? data.burndown : [];
+        bdList.innerHTML = plans.length ? plans.map((b) =>
+          `<div class="kpi-mini"><div class="row"><strong>${esc(b.project_name || b.conversation_id || 'Plano')}</strong><span class="tabular-nums">${Number(b.remaining_pct || 0).toFixed(1)}% cota</span></div>` +
+          `<div style="font-size:10.5px;color:var(--muted-fg);">${b.remaining_steps || 0} passos restantes</div></div>`
+        ).join('') : '<div class="meta-label">Nenhum plano ativo em andamento.</div>';
+
+        const paceBox = q('#pred-pacing-box');
+        const pace = data.pacing || {};
+        q('#pred-pacing-badge').textContent = pace.status || 'ok';
+        paceBox.innerHTML = `<div class="kpi-mini"><div><strong>Recomendação:</strong> ${esc(pace.recommendation || 'Manter ritmo atual')}</div>` +
+          `<div style="font-size:11px;color:var(--muted-fg);margin-top:3px;">Sobra estimada: ${Number(pace.surplus_pct || 0).toFixed(1)}% · Spillover: ${esc(pace.spillover_target || 'nenhum')}</div></div>`;
+
+        const profs = Array.isArray(data.project_profiles) ? data.project_profiles : [];
+        q('#pred-profiles-table').innerHTML = profs.length ? `<table class="sim-result-table"><thead><tr><th>Projeto</th><th>Categoria</th><th>Amostras</th><th>Custo Médio</th></tr></thead><tbody>` +
+          profs.slice(0, 10).map((r) => `<tr><td>${esc(r.project_name)}</td><td>${esc(r.category)}</td><td class="tabular-nums">${r.count}</td><td class="tabular-nums">${Number(r.avg_quota_pct || 0).toFixed(2)}%</td></tr>`).join('') +
+          `</tbody></table>` : '<div class="meta-label">Sem perfis por projeto ainda.</div>';
+
+        const acc = data.accuracy || {};
+        q('#pred-accuracy-summary').textContent = `MAE: ${Number(acc.mae_quota_pct || 0).toFixed(2)}% · Cobertura P85: ${Number(acc.p85_coverage_pct || 0).toFixed(0)}% (${acc.total_reconciled || 0} tarefas)`;
+
+        const refCfg = (data.llm_refiner || {});
+        setChk('predcfg-enabled', Boolean(refCfg.enabled));
+        setVal('predcfg-mode', refCfg.mode || 'on_demand');
+        setVal('predcfg-provider', refCfg.provider || 'ollama');
+        setVal('predcfg-endpoint', refCfg.endpoint || '');
+        setVal('predcfg-model', refCfg.model || '');
+        setVal('predcfg-apiKeyEnvVar', refCfg.apiKeyEnvVar || 'GEMINI_API_KEY');
+        setVal('predcfg-timeoutSec', refCfg.timeoutSec ?? 4);
+      } catch (_) {}
+    }
+
+    async function runSimulation(useLlm) {
+      const prompt = (q('#sim-prompt-input').value || '').trim();
+      if (!prompt) { q('#sim-status').textContent = 'Digite um prompt para simular.'; return; }
+      q('#sim-status').textContent = useLlm ? 'Refinando com LLM...' : 'Simulando...';
+      try {
+        const res = await apiPost('/api/predict/simulate', {
+          prompt,
+          sub_mode: predictSubMode,
+          project_name: q('#sim-project').value || undefined,
+          context_preset: q('#sim-context-preset').value || 'fresh',
+          category: q('#sim-category').value || undefined,
+          scale: q('#sim-scale').value || undefined,
+          mode: q('#sim-mode').value || 'Fast',
+          use_llm: Boolean(useLlm),
+        });
+        q('#sim-status').textContent = res.refiner_status === 'fallback' ? `Fallback local (${res.refiner_error || 'offline'})` : 'Concluído.';
+        const box = q('#sim-result-box');
+        box.style.display = 'flex';
+        const rows = Array.isArray(res.model_comparison) ? res.model_comparison : [];
+        box.innerHTML = `<div class="kpi-mini"><div class="row"><strong>${esc(res.category || '—')} · Escala ${esc(res.scale || '—')}</strong><span class="pred-pill">P50: ${Number(res.p50_quota_pct || 0).toFixed(2)}% · P85: ${Number(res.p85_quota_pct || 0).toFixed(2)}%</span></div>` +
+          `<div style="font-size:11px;color:var(--muted-fg);margin-top:3px;">Tokens est.: ${res.estimated_tokens || 0} · Vizinhos k-NN: ${(res.neighbors || []).length}</div></div>` +
+          (rows.length ? `<table class="sim-result-table"><thead><tr><th>Modelo</th><th>Modo</th><th>P50 Cota</th><th>P85 Cota</th></tr></thead><tbody>` +
+            rows.slice(0, 6).map((m) => `<tr><td>${esc(m.model)}</td><td>${esc(m.mode)}</td><td class="tabular-nums">${Number(m.p50_quota_pct || 0).toFixed(2)}%</td><td class="tabular-nums">${Number(m.p85_quota_pct || 0).toFixed(2)}%</td></tr>`).join('') +
+            `</tbody></table>` : '');
+      } catch (err) {
+        q('#sim-status').textContent = `Erro: ${err.message || err}`;
+      }
+    }
+
+    const btnSimRun = q('#btn-sim-run');
+    if (btnSimRun) btnSimRun.addEventListener('click', () => runSimulation(false));
+    const btnSimLlm = q('#btn-sim-llm');
+    if (btnSimLlm) btnSimLlm.addEventListener('click', () => runSimulation(true));
+
+    const btnRefineHist = q('#btn-pred-refine-history');
+    if (btnRefineHist) btnRefineHist.addEventListener('click', async () => {
+      btnRefineHist.disabled = true;
+      try {
+        await apiPost('/api/predict/refine-history', {});
+        await loadPredictOverview();
+      } finally { btnRefineHist.disabled = false; }
+    });
+
+    const btnPredTest = q('#btn-predcfg-test');
+    if (btnPredTest) btnPredTest.addEventListener('click', async () => {
+      q('#predcfg-status').textContent = 'Testando...';
+      try {
+        const res = await apiPost('/api/predict/test-refiner', {});
+        q('#predcfg-status').textContent = res.ok ? `Conectado (${res.provider || 'ok'})` : `Falha: ${res.error || 'erro'}`;
+      } catch (e) { q('#predcfg-status').textContent = `Erro: ${e.message || e}`; }
+    });
+
+    const btnPredSave = q('#btn-predcfg-save');
+    if (btnPredSave) btnPredSave.addEventListener('click', async () => {
+      await apiPost('/api/settings', {
+        predictor: {
+          llmRefiner: {
+            enabled: q('#predcfg-enabled').checked,
+            mode: q('#predcfg-mode').value || 'on_demand',
+            provider: q('#predcfg-provider').value || 'ollama',
+            endpoint: q('#predcfg-endpoint').value || '',
+            model: q('#predcfg-model').value || '',
+            apiKeyEnvVar: q('#predcfg-apiKeyEnvVar').value || 'GEMINI_API_KEY',
+            timeoutSec: Math.max(1, Math.min(30, Number(q('#predcfg-timeoutSec').value) || 4)),
+          },
+        },
+      });
+      q('#predcfg-status').textContent = 'Salvo.';
+      setTimeout(() => { q('#predcfg-status').textContent = ''; }, 2000);
     });
 
     // Instant Sidecar active-chat & workspace tracking (propagates to Popup HUD via loopback SSE)

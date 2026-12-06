@@ -216,6 +216,7 @@
     <!-- Dedicated Navigation Tabs -->
     <nav class="nav-tabs" role="tablist" aria-label="Seções do Agy Pulse">
       <button class="nav-tab" role="tab" data-tab="now" aria-selected="true" type="button">Agora</button>
+      <button class="nav-tab" role="tab" data-tab="predict" aria-selected="false" type="button">Previsões</button>
       <button class="nav-tab" role="tab" data-tab="rec" aria-selected="false" type="button">Recomendações</button>
       <button class="nav-tab" role="tab" data-tab="explore" aria-selected="false" type="button">Explorar</button>
       <button class="nav-tab" role="tab" data-tab="longterm" aria-selected="false" type="button">Longo Prazo</button>
@@ -279,6 +280,27 @@
           <button id="btn-goto-config-quota" class="btn btn-sm" type="button">Calibrar / Trocar</button>
         </div>
         <div id="live-quota-grid" class="quota-grid" aria-label="Cota restante por conta e pool"></div>
+      </section>
+
+      <section id="agora-pred-strip" class="pred-kpi-strip" aria-label="KPIs Preditivos" style="display:none;">
+        <div class="pred-kpi-card">
+          <span class="meta-label">Runway P50–P85</span>
+          <div id="agora-pred-runway" class="tabular-nums" style="font-size:13px;font-weight:700;">—</div>
+          <div id="agora-pred-runway-sub" style="font-size:10.5px;color:var(--muted-fg);">—</div>
+        </div>
+        <div class="pred-kpi-card">
+          <span class="meta-label">Envelope 5h vs Semanal</span>
+          <div id="agora-pred-envelope" class="tabular-nums" style="font-size:13px;font-weight:700;">—</div>
+          <div id="agora-pred-envelope-sub" style="font-size:10.5px;color:var(--muted-fg);">—</div>
+        </div>
+        <div class="pred-kpi-card">
+          <span class="meta-label">Saúde do Chat</span>
+          <div id="agora-pred-chat" class="tabular-nums" style="font-size:13px;font-weight:700;">—</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px;">
+            <span id="agora-pred-chat-sub" style="font-size:10.5px;color:var(--muted-fg);">—</span>
+            <button id="btn-agora-open-sim" class="btn btn-xs" type="button" style="color:var(--pred-accent);border-color:var(--pred-border);">Abrir Simulador →</button>
+          </div>
+        </div>
       </section>
 
       <!-- Pool Concurrency & Pacing Monitor (Phase A) -->
@@ -347,6 +369,64 @@
     </section>
 
     <!-- TAB 2: RECOMENDAÇÕES (Dedicated Adaptive Bandit Area) -->
+    <!-- TAB: PREVISÕES -->
+    <section id="pane-predict" class="tab-pane" role="tabpanel">
+      <section class="glass-card card" aria-label="Simulador Pré-Voo">
+        <div class="row">
+          <div>
+            <span class="meta-label">Simulador Pré-Voo (Camada A/B Local + Camada C Opt-in)</span>
+            <div style="font-size:11.5px;color:var(--muted-fg);">Estime custo, tokens e impacto na cota antes de enviar o prompt.</div>
+          </div>
+          <div class="preset-bar" style="gap:4px;">
+            <button class="preset-btn active" type="button" data-sim-mode="single">Prompt Único</button>
+            <button class="preset-btn" type="button" data-sim-mode="batch">Bloco/Lista</button>
+            <button class="preset-btn" type="button" data-sim-mode="concurrency">+N Chats</button>
+          </div>
+        </div>
+        <textarea id="sim-prompt-input" class="input" rows="3" placeholder="Cole seu prompt, lista de blocos (1 por linha) ou cenário de concorrência..." style="width:100%;resize:vertical;font-family:inherit;font-size:12px;"></textarea>
+        <div class="filter-grid">
+          <label style="font-size:11px;color:var(--muted-fg);">Contexto
+            <select id="sim-context-preset" class="select" style="width:100%;margin-top:3px;">
+              <option value="fresh">Novo (0%)</option>
+              <option value="mid">Médio (45%)</option>
+              <option value="heavy">Pesado (80%)</option>
+            </select>
+          </label>
+          <label style="font-size:11px;color:var(--muted-fg);">Modo
+            <select id="sim-mode" class="select" style="width:100%;margin-top:3px;">
+              <option value="Fast">Fast</option>
+              <option value="Planning">Planning</option>
+            </select>
+          </label>
+        </div>
+        <div class="row">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button id="btn-sim-run" class="btn btn-primary btn-xs" type="button">Simular (0 tokens)</button>
+            <button id="btn-sim-llm" class="btn btn-xs" type="button" style="border-color:var(--pred-border);color:var(--pred-accent);">✨ Refinar c/ LLM</button>
+          </div>
+          <span id="sim-status" class="status-line"></span>
+        </div>
+        <div id="sim-result-box" style="display:none;flex-direction:column;gap:8px;margin-top:4px;"></div>
+      </section>
+      <div class="grid-2">
+        <section class="glass-card card" aria-label="Runway e Burn-down">
+          <div class="row">
+            <span class="meta-label">Runway P50–P85 por Pool</span>
+            <span id="pred-runway-badge" class="pred-pill">—</span>
+          </div>
+          <div id="pred-runway-grid" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </section>
+        <section class="glass-card card" aria-label="Pacing e Auto-Validação">
+          <div class="row">
+            <span class="meta-label">Pacing &amp; Auto-Validação</span>
+            <button id="btn-pred-refine-history" class="btn btn-xs" type="button" style="border-color:var(--pred-border);color:var(--pred-accent);">✨ Refinar priors</button>
+          </div>
+          <div id="pred-pacing-box" style="font-size:11.5px;"></div>
+          <div id="pred-accuracy-summary" style="font-size:11.5px;color:var(--muted-fg);">—</div>
+        </section>
+      </div>
+    </section>
+
     <section id="pane-rec" class="tab-pane" role="tabpanel">
       <section class="glass-card hover-glow card" aria-label="Mapa Automático de Recomendações">
         <div class="row">
@@ -784,6 +864,11 @@
         <button id="btn-notif-clear-hist" class="btn btn-xs" type="button" style="display:none;">Limpar histórico</button>
         <button id="btn-notif-go-cfg" class="btn btn-xs" type="button">Configurar</button>
       </div>
+      <div class="notif-filter-bar" role="group" aria-label="Filtro de notificações">
+        <button class="notif-filter-btn active" type="button" data-dash-kind="all">Todas</button>
+        <button class="notif-filter-btn" type="button" data-dash-kind="reactive">Reativas</button>
+        <button class="notif-filter-btn" type="button" data-dash-kind="predictive">Previsões</button>
+      </div>
       <div id="notif-drawer-list" class="notif-drawer-list"></div>
     </aside>
   </div>
@@ -989,6 +1074,7 @@
         }
       }
 
+      let predictLoaded = false;
       function switchTab(tabName, persist = true) {
         const target = tabName === 'config' ? 'settings' : (tabName || 'now');
         document.querySelectorAll('.nav-tab').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === target)));
@@ -996,7 +1082,59 @@
         if (persist) saveDashUiPrefs({ activeTab: target });
         if (target === 'explore' && !exploreLoaded) loadExplorer();
         if (target === 'longterm' && !longTermLoaded) loadLongTerm();
+        if (target === 'predict' && !predictLoaded) loadDashPredictOverview();
       }
+      async function loadDashPredictOverview() {
+        try {
+          const data = await callTool('app_get_prediction_overview', {});
+          predictLoaded = true;
+          const rwGrid = document.getElementById('pred-runway-grid');
+          const pools = (data && data.runway) || {};
+          const entries = Object.entries(pools);
+          document.getElementById('pred-runway-badge').textContent = `${entries.length} pools`;
+          rwGrid.innerHTML = entries.length ? entries.map(([name, p]) =>
+            `<div class="kpi-mini"><div class="row"><strong>${esc(name)}</strong><span class="badge badge-subtle">${esc(p.risk_level || 'low')}</span></div>` +
+            `<div class="tabular-nums" style="font-size:11px;">P50: ${Number(p.p50_hours || 0).toFixed(1)}h · P85: ${Number(p.p85_hours || 0).toFixed(1)}h</div></div>`
+          ).join('') : '<div class="meta-label">Sem dados de runway.</div>';
+          const pace = (data && data.pacing) || {};
+          document.getElementById('pred-pacing-box').textContent = pace.recommendation || 'Ritmo equilibrado';
+          const acc = (data && data.accuracy) || {};
+          document.getElementById('pred-accuracy-summary').textContent = `MAE: ${Number(acc.mae_quota_pct || 0).toFixed(2)}% · Cobertura P85: ${Number(acc.p85_coverage_pct || 0).toFixed(0)}%`;
+        } catch (_) {}
+      }
+      const btnDashOpenSim = document.getElementById('btn-agora-open-sim');
+      if (btnDashOpenSim) btnDashOpenSim.addEventListener('click', () => switchTab('predict', true));
+      const btnDashSimRun = document.getElementById('btn-sim-run');
+      if (btnDashSimRun) btnDashSimRun.addEventListener('click', async () => {
+        const prompt = (document.getElementById('sim-prompt-input').value || '').trim();
+        if (!prompt) return;
+        document.getElementById('sim-status').textContent = 'Simulando...';
+        try {
+          const res = await callTool('app_simulate_prompt', { prompt, mode: document.getElementById('sim-mode').value || 'Fast', context_preset: document.getElementById('sim-context-preset').value || 'fresh', use_llm: false });
+          document.getElementById('sim-status').textContent = 'Concluído.';
+          const box = document.getElementById('sim-result-box');
+          box.style.display = 'flex';
+          box.innerHTML = `<div class="kpi-mini"><strong>${esc(res.category || '—')} · Escala ${esc(res.scale || '—')}</strong> · P50: ${Number(res.p50_quota_pct || 0).toFixed(2)}% · P85: ${Number(res.p85_quota_pct || 0).toFixed(2)}%</div>`;
+        } catch (e) { document.getElementById('sim-status').textContent = `Erro: ${e.message || e}`; }
+      });
+      const btnDashSimLlm = document.getElementById('btn-sim-llm');
+      if (btnDashSimLlm) btnDashSimLlm.addEventListener('click', async () => {
+        const prompt = (document.getElementById('sim-prompt-input').value || '').trim();
+        if (!prompt) return;
+        document.getElementById('sim-status').textContent = 'Refinando c/ LLM...';
+        try {
+          const res = await callTool('app_simulate_prompt', { prompt, mode: document.getElementById('sim-mode').value || 'Fast', context_preset: document.getElementById('sim-context-preset').value || 'fresh', use_llm: true });
+          document.getElementById('sim-status').textContent = res.refiner_status === 'fallback' ? 'Fallback local' : 'Refinado.';
+          const box = document.getElementById('sim-result-box');
+          box.style.display = 'flex';
+          box.innerHTML = `<div class="kpi-mini"><strong>${esc(res.category || '—')} · Escala ${esc(res.scale || '—')}</strong> · P50: ${Number(res.p50_quota_pct || 0).toFixed(2)}% · P85: ${Number(res.p85_quota_pct || 0).toFixed(2)}%</div>`;
+        } catch (e) { document.getElementById('sim-status').textContent = `Erro: ${e.message || e}`; }
+      });
+      const btnDashRefineHist = document.getElementById('btn-pred-refine-history');
+      if (btnDashRefineHist) btnDashRefineHist.addEventListener('click', async () => {
+        await callTool('app_refine_history', {});
+        await loadDashPredictOverview();
+      });
       document.querySelectorAll('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab, true)));
       document.getElementById('btn-goto-config-quota').addEventListener('click', () => switchTab('accounts'));
 

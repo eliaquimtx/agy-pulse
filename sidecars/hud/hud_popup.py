@@ -223,6 +223,67 @@ def sanitize_window_state(
     return out
 
 
+def resolve_icon_path() -> Path | None:
+    """Locate the plugin's multi-resolution Windows .ico asset."""
+    candidates = [
+        _PLUGIN_ROOT / "assets" / "agy_pulse.ico",
+        _PLUGIN_ROOT / "ui" / "agy_pulse.ico",
+    ]
+    for path in candidates:
+        if path.exists() and path.is_file():
+            return path
+    return None
+
+
+def _set_win32_app_id(app_id: str = "AgyPulse.HUD.Popup") -> None:
+    """Detach the HUD popup from python.exe in the Windows taskbar so it uses its own icon."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(str(app_id))
+    except Exception:
+        pass
+
+
+def _apply_win32_window_icon(window: Any, icon_path: Path | None) -> None:
+    """Apply both small (title bar) and big (taskbar/Alt+Tab) Win32 icons to the WebView window."""
+    if sys.platform != "win32" or icon_path is None or not icon_path.exists():
+        return
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = 0
+        native = getattr(window, "native", None)
+        if native is not None:
+            handle = getattr(native, "Handle", None)
+            if handle is not None:
+                try:
+                    hwnd = int(handle.ToInt64())
+                except Exception:
+                    try:
+                        hwnd = int(handle)
+                    except Exception:
+                        hwnd = 0
+        if not hwnd:
+            hwnd = int(user32.FindWindowW(None, "Agy Pulse") or 0)
+        if not hwnd:
+            return
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x0010
+        LR_DEFAULTSIZE = 0x0040
+        WM_SETICON = 0x0080
+        ICON_SMALL = 0
+        ICON_BIG = 1
+        icon_str = str(icon_path)
+        hicon_small = user32.LoadImageW(None, icon_str, IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+        hicon_big = user32.LoadImageW(None, icon_str, IMAGE_ICON, 48, 48, LR_LOADFROMFILE | LR_DEFAULTSIZE)
+        if hicon_small:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon_small)
+        if hicon_big:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon_big)
+    except Exception:
+        pass
+
+
 def _append_mode_to_url(url: str, mode: str) -> str:
     if "mode=" in url:
         return url
@@ -551,6 +612,9 @@ def run_popup(url: str, settings_path: Path | None = None) -> int:
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return 0
 
+    _set_win32_app_id("AgyPulse.HUD.Popup")
+    icon_path = resolve_icon_path()
+
     stop_event = threading.Event()
     bridge = PopupBridge(
         settings_path=cfg_path,
@@ -574,25 +638,29 @@ def run_popup(url: str, settings_path: Path | None = None) -> int:
     window = webview.create_window("Agy Pulse", launch_url, **kwargs)
     bridge.attach_window(window)
 
-    if want_maximized:
-        events = getattr(window, "events", None)
-        shown_ev = getattr(events, "shown", None) if events is not None else None
-        if shown_ev is not None:
-            def _ensure_max() -> None:
+    events = getattr(window, "events", None)
+    shown_ev = getattr(events, "shown", None) if events is not None else None
+    if shown_ev is not None:
+        def _on_shown() -> None:
+            _apply_win32_window_icon(window, icon_path)
+            if want_maximized:
                 try:
                     window.maximize()
                 except Exception:
                     pass
-            try:
-                shown_ev += _ensure_max
-            except Exception:
-                pass
+        try:
+            shown_ev += _on_shown
+        except Exception:
+            pass
 
     hotkey_thread = _Win32HotkeyThread(bridge, cfg_path, stop_event)
     hotkey_thread.start()
 
     try:
-        webview.start()
+        if icon_path is not None:
+            webview.start(icon=str(icon_path))
+        else:
+            webview.start()
     finally:
         stop_event.set()
     return 0

@@ -483,6 +483,10 @@ export async function startLoopbackServer(options = {}) {
         serveStaticFile(res, join(uiDir, 'pulse_app.js'), 'application/javascript; charset=utf-8');
         return;
       }
+      if (method === 'GET' && pathname === '/favicon.ico') {
+        serveStaticFile(res, join(pluginRoot, 'assets', 'agy_pulse.ico'), 'image/x-icon');
+        return;
+      }
       if (method === 'GET' && pathname === '/preload.js') {
         res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end('// loopback preload stub\n');

@@ -55,6 +55,15 @@ class TestHudPopupHelpers(unittest.TestCase):
             saved = settings.load_settings(cfg_path).get("popupPosition")
             self.assertEqual(saved, {"x": 2100, "y": 80, "width": 1100, "height": 760, "maximized": True})
 
+    def test_resolve_icon_path_finds_valid_ico(self) -> None:
+        ico = hud_popup.resolve_icon_path()
+        self.assertIsNotNone(ico)
+        assert ico is not None
+        raw = ico.read_bytes()
+        # ICO magic header: reserved=0, type=1 (icon)
+        self.assertEqual(raw[:4], b"\x00\x00\x01\x00")
+        self.assertGreater(len(raw), 1000)
+
 
 if __name__ == "__main__":
     unittest.main()

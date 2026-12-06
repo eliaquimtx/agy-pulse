@@ -274,8 +274,8 @@ def app_switch_account(
 def app_upsert_account(
     account_id: str,
     label: str,
-    color_token: str = "#2A9D8F",
-    plan_tier: str = "pro",
+    color_token: str = "",
+    plan_tier: str = "",
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     return queries.handle_upsert_account(
@@ -295,6 +295,7 @@ def app_calibrate_quota(
     window_type: str = "5h",
     remaining_fraction: float = 1.0,
     reset_time: str = "",
+    reset_only: bool = False,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     return queries.handle_calibrate_quota(
@@ -304,6 +305,7 @@ def app_calibrate_quota(
             "window_type": window_type,
             "remaining_fraction": remaining_fraction,
             "reset_time": reset_time or None,
+            "reset_only": reset_only,
         },
         db_path=db_path,
     )
@@ -995,8 +997,8 @@ def build_fastmcp_server() -> Any:
     def _tool_app_upsert_account(
         account_id: str,
         label: str,
-        color_token: str = "#2A9D8F",
-        plan_tier: str = "pro",
+        color_token: str = "",
+        plan_tier: str = "",
     ) -> dict[str, Any]:
         return app_upsert_account(
             account_id=account_id,
@@ -1012,6 +1014,7 @@ def build_fastmcp_server() -> Any:
         window_type: str = "5h",
         remaining_fraction: float = 1.0,
         reset_time: str = "",
+        reset_only: bool = False,
     ) -> dict[str, Any]:
         return app_calibrate_quota(
             account_id=account_id,
@@ -1019,6 +1022,7 @@ def build_fastmcp_server() -> Any:
             window_type=window_type,
             remaining_fraction=remaining_fraction,
             reset_time=reset_time,
+            reset_only=reset_only,
         )
 
     @server.tool(name="app_update_settings", meta=APP_ONLY_META)

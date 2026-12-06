@@ -29,6 +29,204 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+_RESET_REL_TOKEN_RE = re.compile(
+    r"(\d+(?:[.,]\d+)?)\s*(d(?:ias?|ays?)?|h(?:oras?|rs?)?|m(?:in(?:utos?|s)?)?)",
+    re.IGNORECASE,
+)
+_RESET_DATE_TIME_RE = re.compile(
+    r"^(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\s+(\d{1,2}):(\d{2})$"
+)
+_RESET_CLOCK_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
+
+
+def parse_reset_input(
+    raw: str | None,
+    *,
+    now_dt: datetime | None = None,
+    tz_offset_hours: int = -3,
+) -> str | None:
+    """Parse flexible reset input into UTC ISO-8601.
+
+    Supports:
+    - ISO-8601 timestamps (e.g. '2026-12-06T22:00:00Z')
+    - Relative durations (e.g. '4h30', '4h 30m', '5d 12h', '45m', '2d')
+    - Local clock time in SP (UTC-3) (e.g. '19:30' -> today or tomorrow)
+    - Local date + time in SP (e.g. '13/12 09:00')
+    """
+    if not raw or not str(raw).strip():
+        return None
+    text = str(raw).strip()
+    iso_dt = _parse_iso(text)
+    if iso_dt is not None:
+        return iso_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    base_utc = now_dt or datetime.now(timezone.utc)
+    local_tz = timezone(timedelta(hours=tz_offset_hours))
+
+    # DD/MM[/YYYY] HH:MM
+    m_dt = _RESET_DATE_TIME_RE.match(text)
+    if m_dt:
+        day, month, yr_s, hh, mm = m_dt.groups()
+        base_local = base_utc.astimezone(local_tz)
+        year = base_local.year
+        if yr_s:
+            year = int(yr_s) + (2000 if len(yr_s) == 2 else 0)
+        try:
+            cand = datetime(year, int(month), int(day), int(hh), int(mm), tzinfo=local_tz)
+            if not yr_s and cand < base_local - timedelta(hours=1):
+                cand = datetime(year + 1, int(month), int(day), int(hh), int(mm), tzinfo=local_tz)
+            return cand.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except ValueError:
+            return None
+
+    # HH:MM (today or next day if already passed)
+    m_clk = _RESET_CLOCK_RE.match(text)
+    if m_clk:
+        hh, mm = int(m_clk.group(1)), int(m_clk.group(2))
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            base_local = base_utc.astimezone(local_tz)
+            cand = base_local.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            if cand <= base_local:
+                cand += timedelta(days=1)
+            return cand.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return None
+
+    # Relative duration: '4h30', '4h 30m', '5d 12h', '45m', '3h'
+    compact = re.sub(r"\b(\d+)\s*h\s*(\d{1,2})\b(?!\s*[dhm])", r"\1h \2m", text, flags=re.IGNORECASE)
+    matches = _RESET_REL_TOKEN_RE.findall(compact)
+    if matches:
+        total_sec = 0.0
+        for num_s, unit in matches:
+            val = float(num_s.replace(",", "."))
+            u = unit.lower()[0]
+            if u == "d":
+                total_sec += val * 86400.0
+            elif u == "h":
+                total_sec += val * 3600.0
+            elif u == "m":
+                total_sec += val * 60.0
+        if total_sec > 0:
+            return (base_utc + timedelta(seconds=total_sec)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return None
+
+
+def _first_spend_ts_since(
+    conn: sqlite3.Connection,
+    account_id: str,
+    pool: str,
+    since_ts: str,
+    *,
+    until_ts: str | None = None,
+) -> str | None:
+    """Return the earliest timestamp of real consumption (tasks or steps_rollup) for (account, pool) since since_ts."""
+    candidates: list[str] = []
+    task_pool_expr = _pool_sql_expr("t")
+    t_upper = "AND COALESCE(t.ended_at, t.started_at) <= ?" if until_ts else ""
+    t_params: list[object] = [account_id, since_ts]
+    if until_ts:
+        t_params.append(until_ts)
+    t_params.append(pool)
+    t_row = conn.execute(
+        f"""
+        SELECT MIN(t.started_at) AS first_ts
+        FROM tasks t
+        LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+        WHERE COALESCE(s.is_subagent, 0) = 0
+          AND t.account_id = ?
+          AND COALESCE(t.ended_at, t.started_at) > ?
+          {t_upper}
+          AND {task_pool_expr} = ?
+          AND (COALESCE(t.usd_equivalent, 0.0) + COALESCE(t.subagent_usd_equivalent, 0.0) > 0.0 OR COALESCE(t.output_tokens, 0) > 0)
+        """,
+        tuple(t_params),
+    ).fetchone()
+    if t_row and t_row["first_ts"]:
+        candidates.append(str(t_row["first_ts"]))
+
+    try:
+        step_pool_expr = _pool_sql_expr("sr", has_pool_col=True)
+        s_upper = "AND sr.ts <= ?" if until_ts else ""
+        s_params: list[object] = [account_id, since_ts]
+        if until_ts:
+            s_params.append(until_ts)
+        s_params.append(pool)
+        s_row = conn.execute(
+            f"""
+            SELECT MIN(sr.ts) AS first_ts
+            FROM steps_rollup sr
+            LEFT JOIN sessions s ON s.conversation_id = sr.conversation_id
+            WHERE COALESCE(s.is_subagent, 0) = 0
+              AND sr.account_id = ?
+              AND sr.ts > ?
+              {s_upper}
+              AND {step_pool_expr} = ?
+              AND COALESCE(sr.step_usd, 0.0) > 0.0
+            """,
+            tuple(s_params),
+        ).fetchone()
+        if s_row and s_row["first_ts"]:
+            candidates.append(str(s_row["first_ts"]))
+    except sqlite3.OperationalError:
+        pass
+
+    return min(candidates) if candidates else None
+
+
+def update_latest_reset_time(
+    conn: sqlite3.Connection,
+    account_id: str,
+    pool: str,
+    window_type: str,
+    reset_time: str | None,
+    *,
+    ts: str | None = None,
+) -> dict[str, object]:
+    """Update only reset_time on the latest snapshot for (account_id, pool, window_type) without adding noise to EWMA."""
+    now_iso = ts or _utc_now_iso()
+    now_dt = _parse_iso(now_iso) or datetime.now(timezone.utc)
+    parsed_reset = parse_reset_input(reset_time, now_dt=now_dt) if reset_time else None
+
+    row = conn.execute(
+        """
+        SELECT id, ts, remaining_fraction, source
+        FROM quota_snapshots
+        WHERE account_id = ? AND pool = ? AND window_type = ?
+        ORDER BY ts DESC, id DESC LIMIT 1
+        """,
+        (account_id, pool, window_type),
+    ).fetchone()
+
+    if row is None:
+        return record_snapshot(
+            conn,
+            account_id=account_id,
+            pool=pool,
+            window_type=window_type,
+            remaining_fraction=1.0,
+            source="manual",
+            reset_time=parsed_reset,
+            ts=now_iso,
+        )
+
+    conn.execute(
+        "UPDATE quota_snapshots SET reset_time = ? WHERE id = ?",
+        (parsed_reset, int(row["id"])),
+    )
+    conn.commit()
+    return {
+        "id": int(row["id"]),
+        "ts": str(row["ts"]),
+        "account_id": account_id,
+        "pool": pool,
+        "window_type": window_type,
+        "remaining_fraction": float(row["remaining_fraction"]),
+        "reset_time": parsed_reset,
+        "source": str(row["source"]),
+        "reset_only_updated": True,
+    }
+
+
 def score_inference_accuracy(
     real_pct: float,
     inferred_pct: float | None,
@@ -497,8 +695,10 @@ def record_snapshot(
     ts: str | None = None,
 ) -> dict[str, object]:
     snap_ts = ts or _utc_now_iso()
+    snap_dt_parsed = _parse_iso(snap_ts) or datetime.now(timezone.utc)
     clamped = max(0.0, min(1.0, float(remaining_fraction)))
     real_pct = round(clamped * 100.0, 1)
+    effective_reset_time = parse_reset_input(reset_time, now_dt=snap_dt_parsed) if reset_time else None
 
     is_manual_src = str(source or "").strip().lower() in (
         "manual",
@@ -517,7 +717,7 @@ def record_snapshot(
     if is_manual_src:
         prev_row = conn.execute(
             """
-            SELECT ts, remaining_fraction
+            SELECT ts, remaining_fraction, reset_time
             FROM quota_snapshots
             WHERE account_id = ? AND pool = ? AND window_type = ? AND ts < ?
             ORDER BY ts DESC, id DESC LIMIT 1
@@ -529,16 +729,26 @@ def record_snapshot(
             prev_pct = round(float(prev_row["remaining_fraction"]) * 100.0, 1)
             is_reset = real_pct > prev_pct
             prev_dt = _parse_iso(prev_ts)
-            snap_dt = _parse_iso(snap_ts)
+            snap_dt = snap_dt_parsed
             window_delta = timedelta(days=7) if window_type == "weekly" else timedelta(hours=5)
+            prev_reset_dt = _parse_iso(str(prev_row["reset_time"] or ""))
+            # Carry forward a still-future manual reset_time when user calibrates % without re-entering reset
+            if effective_reset_time is None and not is_reset and real_pct < 99.9:
+                if prev_reset_dt is not None and prev_reset_dt > snap_dt:
+                    effective_reset_time = prev_reset_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
             auto_rolled = (
-                prev_dt is not None and snap_dt is not None and (snap_dt - prev_dt) >= window_delta
+                (prev_reset_dt is not None and snap_dt >= prev_reset_dt)
+                or (prev_dt is not None and (snap_dt - prev_dt) >= window_delta)
             )
             eff_base_pct = 100.0 if auto_rolled else prev_pct
             eff_since_ts = (
-                (snap_dt - window_delta).strftime("%Y-%m-%dT%H:%M:%SZ")
-                if (auto_rolled and snap_dt is not None)
-                else prev_ts
+                prev_reset_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                if (prev_reset_dt is not None and snap_dt >= prev_reset_dt)
+                else (
+                    (snap_dt - window_delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if auto_rolled
+                    else prev_ts
+                )
             )
             cons = _estimate_window_consumption(
                 conn, account_id, pool, window_type, eff_since_ts, until_ts=snap_ts
@@ -568,7 +778,7 @@ def record_snapshot(
                 pool,
                 window_type,
                 clamped,
-                reset_time,
+                effective_reset_time,
                 source,
                 inferred_frac,
                 inferred_err,
@@ -583,7 +793,7 @@ def record_snapshot(
                 ts, account_id, pool, window_type, remaining_fraction, reset_time, source
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (snap_ts, account_id, pool, window_type, clamped, reset_time, source),
+            (snap_ts, account_id, pool, window_type, clamped, effective_reset_time, source),
         )
         new_id = int(cur.lastrowid or 0)
     conn.commit()
@@ -626,7 +836,7 @@ def record_snapshot(
         "pool": pool,
         "window_type": window_type,
         "remaining_fraction": clamped,
-        "reset_time": reset_time,
+        "reset_time": effective_reset_time,
         "source": source,
         "inferred_remaining_pct": inferred_pct,
         "inferred_error_pct": inferred_err,
@@ -1235,6 +1445,8 @@ def compute_live_quota_status(
                             "source": "uncalibrated",
                             "snapshot_ts": None,
                             "reset_time": None,
+                            "reset_source": "unknown",
+                            "reset_remaining_sec": None,
                             "possible_early_reset": False,
                         }
                     )
@@ -1244,15 +1456,97 @@ def compute_live_quota_status(
                 snap_dt = _parse_iso(snap_ts)
                 snap_pct = round(float(snap["remaining_fraction"]) * 100.0, 1)
                 source = str(snap.get("source") or "manual_calibration")
+                stored_reset_iso = str(snap.get("reset_time") or "") or None
+                stored_reset_dt = _parse_iso(stored_reset_iso)
 
-                # Natural window roll-over: if > 5h (or > 7d) elapsed since snapshot, treat as reset to 100%
+                # Natural or scheduled window roll-over
                 window_delta = timedelta(days=7) if win == "weekly" else timedelta(hours=5)
-                auto_rolled = snap_dt is not None and (now_dt - snap_dt) >= window_delta
+                if stored_reset_dt is not None and now_dt >= stored_reset_dt:
+                    auto_rolled = True
+                    cycle_floor_dt = stored_reset_dt
+                elif stored_reset_dt is None and snap_dt is not None and (now_dt - snap_dt) >= window_delta:
+                    auto_rolled = True
+                    cycle_floor_dt = now_dt - window_delta
+                else:
+                    auto_rolled = False
+                    cycle_floor_dt = snap_dt or now_dt
+
                 effective_base_pct = 100.0 if auto_rolled else snap_pct
                 effective_since_ts = (
-                    (now_dt - window_delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    cycle_floor_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
                     if auto_rolled
                     else snap_ts
+                )
+
+                # Resolve effective reset_time & auto-start countdown on first drop
+                eff_reset_dt: datetime | None = None
+                reset_source = "unknown"
+
+                if stored_reset_dt is not None and now_dt < stored_reset_dt:
+                    eff_reset_dt = stored_reset_dt
+                    reset_source = "manual"
+                elif auto_rolled or snap_pct >= 99.9:
+                    # Window was full (100% or just rolled over): advance cycles if needed & start counting on 1st drop
+                    cursor_ts = effective_since_ts
+                    for _ in range(16):
+                        first_ts = _first_spend_ts_since(conn, acc_id, pool, cursor_ts)
+                        if not first_ts:
+                            eff_reset_dt = None
+                            reset_source = "awaiting_first_drop"
+                            effective_since_ts = cursor_ts
+                            effective_base_pct = 100.0
+                            break
+                        first_dt = _parse_iso(first_ts)
+                        if first_dt is None:
+                            break
+                        cand_reset = first_dt + window_delta
+                        if now_dt < cand_reset:
+                            eff_reset_dt = cand_reset
+                            reset_source = "auto_first_drop"
+                            effective_since_ts = cursor_ts
+                            break
+                        # That auto cycle also elapsed -> roll forward to next cycle
+                        auto_rolled = True
+                        effective_base_pct = 100.0
+                        cursor_ts = cand_reset.strftime("%Y-%m-%dT%H:%M:%SZ")
+                else:
+                    # Mid-window calibration without explicit reset_time: check for a 100% anchor in the last window
+                    floor_iso = (now_dt - window_delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    full_anchor = conn.execute(
+                        """
+                        SELECT ts FROM quota_snapshots
+                        WHERE account_id = ? AND pool = ? AND window_type = ?
+                          AND remaining_fraction >= 0.999 AND ts >= ?
+                        ORDER BY ts DESC, id DESC LIMIT 1
+                        """,
+                        (acc_id, pool, win, floor_iso),
+                    ).fetchone()
+                    if full_anchor and full_anchor["ts"]:
+                        first_ts = _first_spend_ts_since(conn, acc_id, pool, str(full_anchor["ts"]))
+                        first_dt = _parse_iso(first_ts) if first_ts else None
+                        if first_dt is not None:
+                            cand_reset = first_dt + window_delta
+                            if now_dt < cand_reset:
+                                eff_reset_dt = cand_reset
+                                reset_source = "auto_first_drop"
+                    if eff_reset_dt is None:
+                        first_ts = _first_spend_ts_since(conn, acc_id, pool, floor_iso)
+                        first_dt = _parse_iso(first_ts) if first_ts else None
+                        if first_dt is not None:
+                            cand_reset = first_dt + window_delta
+                            if now_dt < cand_reset:
+                                eff_reset_dt = cand_reset
+                                reset_source = "estimated"
+
+                eff_reset_iso = (
+                    eff_reset_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if eff_reset_dt is not None
+                    else None
+                )
+                reset_remaining_sec = (
+                    max(0, int((eff_reset_dt - now_dt).total_seconds()))
+                    if eff_reset_dt is not None
+                    else None
                 )
 
                 cons = _estimate_window_consumption(
@@ -1289,7 +1583,9 @@ def compute_live_quota_status(
                         "origin_kind": origin_kind,
                         "origin_label": origin_label,
                         "snapshot_ts": snap_ts,
-                        "reset_time": snap.get("reset_time"),
+                        "reset_time": eff_reset_iso,
+                        "reset_source": reset_source,
+                        "reset_remaining_sec": reset_remaining_sec,
                         "possible_early_reset": possible_early_reset,
                     }
                 )

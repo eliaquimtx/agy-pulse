@@ -182,6 +182,107 @@ class TestAccountsAndQuota(unittest.TestCase):
             self.assertIn("estáveis", str(good_ev["impact_tooltip"]))
             conn.close()
 
+    def test_parse_reset_input_formats(self) -> None:
+        from datetime import datetime, timezone
+        from core import quota
+
+        now = datetime(2026, 12, 6, 18, 0, 0, tzinfo=timezone.utc)  # 15:00 SP
+        self.assertEqual(
+            quota.parse_reset_input("4h30", now_dt=now),
+            "2026-12-06T22:30:00Z",
+        )
+        self.assertEqual(
+            quota.parse_reset_input("5d 12h", now_dt=now),
+            "2026-12-12T06:00:00Z",
+        )
+        # 19:30 SP -> 22:30 UTC same day
+        self.assertEqual(
+            quota.parse_reset_input("19:30", now_dt=now),
+            "2026-12-06T22:30:00Z",
+        )
+        # 14:00 SP already passed (now is 15:00 SP) -> next day 17:00 UTC
+        self.assertEqual(
+            quota.parse_reset_input("14:00", now_dt=now),
+            "2026-12-07T17:00:00Z",
+        )
+        # Explicit DD/MM HH:MM SP
+        self.assertEqual(
+            quota.parse_reset_input("13/12 09:00", now_dt=now),
+            "2026-12-13T12:00:00Z",
+        )
+
+    def test_reset_carry_forward_auto_first_drop_and_account_rename(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from core import db, queries, quota
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+
+            now = datetime.now(timezone.utc)
+            t_base = (now - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t_next = (now - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            reset_iso = (now + timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+            # 1. Manual calibration with reset_time
+            s1 = quota.record_snapshot(
+                conn, "acc-1", "gemini", "5h", 0.80, "manual", reset_time=reset_iso, ts=t_base
+            )
+            self.assertEqual(s1["reset_time"], reset_iso)
+
+            # 2. Subsequent calibration without reset_time carries forward the future reset_time
+            s2 = quota.record_snapshot(
+                conn, "acc-1", "gemini", "5h", 0.70, "manual", ts=t_next
+            )
+            self.assertEqual(s2["reset_time"], reset_iso)
+
+            # 3. reset_only update replaces reset_time without adding a new snapshot row
+            count_before = conn.execute("SELECT COUNT(*) FROM quota_snapshots").fetchone()[0]
+            upd = quota.update_latest_reset_time(conn, "acc-1", "gemini", "5h", "2h")
+            count_after = conn.execute("SELECT COUNT(*) FROM quota_snapshots").fetchone()[0]
+            self.assertEqual(count_before, count_after)
+            self.assertTrue(upd["reset_only_updated"])
+            self.assertIsNotNone(upd["reset_time"])
+
+            # 4. Reset to 100% clears reset_time -> awaiting_first_drop until spend begins
+            from core import accounts
+
+            t_full = (now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            quota.record_snapshot(conn, "acc-1", "claude_gpt", "5h", 1.0, "manual", ts=t_full)
+            st_idle = quota.compute_live_quota_status(conn, accounts.list_accounts(conn))
+            c5_idle = [w for w in st_idle[0]["windows"] if w["pool"] == "claude_gpt" and w["window_type"] == "5h"][0]
+            self.assertEqual(c5_idle["reset_source"], "awaiting_first_drop")
+            self.assertIsNone(c5_idle["reset_time"])
+
+            # 5. Once first spend occurs after 100%, auto_first_drop starts 5h countdown automatically
+            t_spend = (now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            conn.execute(
+                """
+                INSERT INTO tasks(conversation_id, task_seq, account_id, model_id, started_at, ended_at,
+                                  duration_sec, input_tokens, output_tokens, cache_read_tokens,
+                                  usd_equivalent)
+                VALUES ('c1', 1, 'acc-1', 'claude-sonnet-4-6', ?, ?, 10, 1000, 500, 0, 0.25)
+                """,
+                (t_spend, t_spend),
+            )
+            conn.commit()
+            st_active = quota.compute_live_quota_status(conn, accounts.list_accounts(conn))
+            c5_act = [w for w in st_active[0]["windows"] if w["pool"] == "claude_gpt" and w["window_type"] == "5h"][0]
+            self.assertEqual(c5_act["reset_source"], "auto_first_drop")
+            self.assertIsNotNone(c5_act["reset_time"])
+            self.assertGreater(int(c5_act["reset_remaining_sec"]), 4 * 3600)
+            conn.close()
+
+            # 6. Renaming an account via handle_upsert_account preserves color_token & plan_tier
+            res = queries.handle_upsert_account(
+                {"account_id": "acc-1", "label": "Eliaquim Pro"},
+                db_path=db_path,
+            )
+            self.assertEqual(res["account"]["label"], "Eliaquim Pro")
+            self.assertTrue(bool(res["account"]["color_token"]))
+            self.assertTrue(bool(res["account"]["plan_tier"]))
+
 
 if __name__ == "__main__":
     unittest.main()

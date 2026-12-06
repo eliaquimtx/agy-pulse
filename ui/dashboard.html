@@ -716,6 +716,7 @@
             </select>
             <button id="btn-exhaust" class="btn btn-accent btn-sm" type="button">Cota acabou → Trocar</button>
             <input id="cal-pct" class="input tabular-nums" type="number" min="0" max="100" value="80" style="width:68px" aria-label="Cota restante %" />
+            <input id="cal-reset" class="input" type="text" placeholder="Reset: 4h30 / 19:30" title="Opcional: em quanto tempo reseta (ex: 4h30, 5d 12h, 19:30). Se vazio, mantém atual ou conta ao descer." style="width:136px" aria-label="Tempo até reset" />
             <button id="btn-cal" class="btn btn-sm" type="button">Calibrar</button>
           </div>
         </div>
@@ -1006,8 +1007,13 @@
         </select>
         <input id="qcal-pct" class="input tabular-nums" type="number" min="0" max="100" value="80" placeholder="% restante" aria-label="% restante" />
       </div>
-      <div class="row" style="justify-content:flex-end;gap:6px;">
+      <div style="display:flex;flex-direction:column;gap:4px;">
+        <input id="qcal-reset" class="input" type="text" placeholder="Reseta em: ex. 4h30, 5d 12h ou 19:30 (opcional)" aria-label="Quando a cota reseta" />
+        <span class="meta-label" style="font-size:10.5px;">Opcional: vazio mantém o reset atual; após voltar a 100%, a contagem começa sozinha na 1ª queda.</span>
+      </div>
+      <div class="row" style="justify-content:flex-end;gap:6px;flex-wrap:wrap;">
         <button id="btn-qcal-cancel" class="btn btn-sm" type="button">Cancelar</button>
+        <button id="btn-qcal-reset-only" class="btn btn-sm" type="button" title="Atualizar apenas o horário do reset sem alterar a % nem o histórico EWMA">Só atualizar reset</button>
         <button id="btn-qcal-save" class="btn btn-primary btn-sm" type="button">Salvar Calibração</button>
       </div>
     </div>
@@ -2048,7 +2054,9 @@
               const resetBtn = w.possible_early_reset
                 ? ` <button class="btn btn-xs btn-early-reset" data-acc="${esc(accQ.account_id)}" data-pool="${esc(w.pool)}" data-win="${esc(w.window_type)}" type="button">Resetou 100%?</button>`
                 : '';
-              html += `<div class="quota-win quota-clickable" data-qacc="${esc(accQ.account_id)}" data-qpool="${esc(w.pool)}" data-qwin="${esc(w.window_type)}" data-qpct="${Math.round(rem)}" title="Clique para calibrar esta cota"><div class="row"><span>${pLbl} ${wLbl} ${originBadge}${resetBtn}</span><strong class="tabular-nums">${rem.toFixed(0)}% rest.</strong></div><div class="progress-track"><div class="progress-fill" style="width:${Math.max(0, Math.min(100, rem))}%;background:${barColor}"></div></div></div>`;
+              const resetPill = renderResetPillHtml(w);
+              const resetHint = w.reset_remaining_sec != null && w.reset_remaining_sec > 0 ? fmtResetDuration(w.reset_remaining_sec) : '';
+              html += `<div class="quota-win quota-clickable" data-qacc="${esc(accQ.account_id)}" data-qpool="${esc(w.pool)}" data-qwin="${esc(w.window_type)}" data-qpct="${Math.round(rem)}" data-qreset="${esc(resetHint)}" title="Clique para calibrar esta cota ou informar reset"><div class="row"><span>${pLbl} ${wLbl} ${originBadge}${resetBtn}</span><strong class="tabular-nums">${rem.toFixed(0)}% rest.</strong></div><div class="progress-track"><div class="progress-fill" style="width:${Math.max(0, Math.min(100, rem))}%;background:${barColor}"></div></div><div class="row" style="margin-top:3px;justify-content:flex-end;">${resetPill}</div></div>`;
             }
           });
           box.innerHTML = html;
@@ -2067,7 +2075,7 @@
           });
         });
         qGrid.querySelectorAll('.quota-clickable').forEach((el) => {
-          el.addEventListener('click', () => openQuickCal(el.dataset.qacc, el.dataset.qpool, el.dataset.qwin, el.dataset.qpct));
+          el.addEventListener('click', () => openQuickCal(el.dataset.qacc, el.dataset.qpool, el.dataset.qwin, el.dataset.qpct, el.dataset.qreset || ''));
         });
 
         // Calibration History Table
@@ -2256,6 +2264,8 @@
         const prevAccVal = expAccSel.value;
         expAccSel.innerHTML = '<option value="">Todas as contas</option>';
         (state.accounts || []).forEach((acc) => {
+          const wrap = document.createElement('div');
+          wrap.style.cssText = 'display:inline-flex;align-items:center;gap:2px;';
           const b = document.createElement('button');
           b.type = 'button';
           const isAct = acc.id === state.active_account_id;
@@ -2271,7 +2281,58 @@
               b.disabled = false;
             }
           });
-          chips.appendChild(b);
+          const editBtn = document.createElement('button');
+          editBtn.type = 'button';
+          editBtn.className = 'btn btn-xs';
+          editBtn.title = `Renomear ${acc.label}`;
+          editBtn.textContent = '✎';
+          editBtn.style.cssText = 'padding:3px 6px;opacity:0.8;';
+          editBtn.addEventListener('click', () => {
+            wrap.innerHTML = '';
+            const inp = document.createElement('input');
+            inp.type = 'text';
+            inp.className = 'input';
+            inp.value = acc.label || acc.id;
+            inp.style.cssText = 'width:130px;padding:3px 7px;font-size:11.5px;height:28px;';
+            inp.setAttribute('aria-label', `Novo nome para ${acc.id}`);
+            const saveBtn = document.createElement('button');
+            saveBtn.type = 'button';
+            saveBtn.className = 'btn btn-primary btn-xs';
+            saveBtn.textContent = '✓';
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'btn btn-xs';
+            cancelBtn.textContent = '✕';
+            const commitRename = async () => {
+              const nextLabel = inp.value.trim();
+              if (!nextLabel || nextLabel === acc.label) {
+                loadDashboard();
+                return;
+              }
+              saveBtn.disabled = true;
+              await callTool('app_upsert_account', {
+                account_id: acc.id,
+                label: nextLabel,
+                color_token: acc.color_token || '',
+                plan_tier: acc.plan_tier || '',
+              });
+              loadDashboard();
+            };
+            saveBtn.addEventListener('click', commitRename);
+            cancelBtn.addEventListener('click', () => loadDashboard());
+            inp.addEventListener('keydown', (ev) => {
+              if (ev.key === 'Enter') { ev.preventDefault(); commitRename(); }
+              if (ev.key === 'Escape') { ev.preventDefault(); loadDashboard(); }
+            });
+            wrap.appendChild(inp);
+            wrap.appendChild(saveBtn);
+            wrap.appendChild(cancelBtn);
+            inp.focus();
+            inp.select();
+          });
+          wrap.appendChild(b);
+          wrap.appendChild(editBtn);
+          chips.appendChild(wrap);
           const opt = document.createElement('option');
           opt.value = acc.id; opt.textContent = acc.label;
           expAccSel.appendChild(opt);
@@ -2942,12 +3003,16 @@
       });
       document.getElementById('btn-cal').addEventListener('click', async () => {
         const pct = Math.max(0, Math.min(100, Number(document.getElementById('cal-pct').value) || 0));
-        const res = await callTool('app_calibrate_quota', {
+        const rawReset = String(document.getElementById('cal-reset')?.value || '').trim();
+        const args = {
           account_id: (lastState && lastState.active_account_id) || 'acc-1',
           pool: document.getElementById('cal-pool').value,
           window_type: document.getElementById('exhaust-win').value,
           remaining_fraction: pct / 100,
-        });
+        };
+        if (rawReset) args.reset_time = rawReset;
+        const res = await callTool('app_calibrate_quota', args);
+        if (document.getElementById('cal-reset')) document.getElementById('cal-reset').value = '';
         if (res && res.snapshot && res.snapshot.inference_eval && res.snapshot.inference_eval.score != null) {
           lastManualCalEval = res.snapshot.inference_eval;
         }
@@ -3085,8 +3150,47 @@
         });
       }
 
+      function fmtResetDuration(sec) {
+        const s = Math.max(0, Math.floor(Number(sec) || 0));
+        if (s <= 0) return 'agora';
+        const d = Math.floor(s / 86400);
+        const h = Math.floor((s % 86400) / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        if (d > 0) return h > 0 ? `${d}d ${h}h` : `${d}d`;
+        if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+        return `${Math.max(1, m)}m`;
+      }
+      function fmtResetClockSP(iso) {
+        if (!iso) return '';
+        try {
+          const dt = new Date(iso);
+          if (Number.isNaN(dt.getTime())) return '';
+          const now = new Date();
+          const sameDay = dt.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }) === now.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+          if (sameDay) return dt.toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
+          return dt.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+        } catch { return ''; }
+      }
+      function renderResetPillHtml(w) {
+        const src = String((w && w.reset_source) || 'unknown');
+        let remSec = w && w.reset_remaining_sec != null ? Number(w.reset_remaining_sec) : null;
+        if (w && w.reset_time) {
+          const parsed = Date.parse(w.reset_time);
+          if (!Number.isNaN(parsed)) remSec = Math.max(0, Math.floor((parsed - Date.now()) / 1000));
+        }
+        const clock = w && w.reset_time ? fmtResetClockSP(w.reset_time) : '';
+        if (remSec != null && remSec > 0) {
+          const dur = fmtResetDuration(remSec);
+          if (src === 'manual') return `<span class="meta-label tabular-nums" style="font-size:10.5px;" title="Reset manual (${esc(clock)} SP). Após zerar, a próxima contagem inicia automaticamente na 1ª queda.">⏱ ${esc(dur)}${clock ? ` (${esc(clock)})` : ''}</span>`;
+          if (src === 'auto_first_drop') return `<span class="meta-label tabular-nums" style="font-size:10.5px;color:var(--primary);" title="Contagem automática iniciada na 1ª queda (${esc(clock)} SP). Clique para ajustar manualmente.">⏱ ${esc(dur)} · auto${clock ? ` (${esc(clock)})` : ''}</span>`;
+          return `<span class="meta-label tabular-nums" style="font-size:10.5px;" title="Reset estimado pela 1ª atividade recente (${esc(clock)} SP). Clique para informar o reset exato.">⏱ ~${esc(dur)} · est.</span>`;
+        }
+        if (src === 'awaiting_first_drop') return `<span class="meta-label" style="font-size:10.5px;color:var(--status-ok);" title="Cota cheia: o contador de reset começa automaticamente assim que começar a descer.">⏱ 100% · conta ao descer</span>`;
+        return `<span class="meta-label" style="font-size:10.5px;opacity:0.75;" title="Clique para informar em quanto tempo esta cota reseta (ex: 4h30 ou 19:30)">⏱ Definir reset</span>`;
+      }
+
       const qcalBackdrop = document.getElementById('quick-cal-backdrop');
-      function openQuickCal(accId, pool, win, pct) {
+      function openQuickCal(accId, pool, win, pct, resetHint) {
         const accSel = document.getElementById('qcal-acc');
         accSel.innerHTML = '';
         ((lastState && lastState.accounts) || []).forEach((a) => {
@@ -3099,6 +3203,13 @@
         if (pool) document.getElementById('qcal-pool').value = pool;
         if (win) document.getElementById('qcal-win').value = win;
         if (pct !== undefined && pct !== null) document.getElementById('qcal-pct').value = String(pct);
+        const resetInput = document.getElementById('qcal-reset');
+        if (resetInput) {
+          resetInput.value = '';
+          resetInput.placeholder = resetHint
+            ? `Atual: ${resetHint} · digite novo (ex: 4h30 ou 19:30)`
+            : 'Reseta em: ex. 4h30, 5d 12h ou 19:30 (opcional)';
+        }
         qcalBackdrop.classList.add('open');
       }
       function closeQuickCal() { qcalBackdrop.classList.remove('open'); }
@@ -3107,19 +3218,38 @@
       qcalBackdrop.addEventListener('click', (e) => { if (e.target === qcalBackdrop) closeQuickCal(); });
       document.getElementById('btn-qcal-save').addEventListener('click', async () => {
         const pct = Math.max(0, Math.min(100, Number(document.getElementById('qcal-pct').value) || 0));
-        const res = await callTool('app_calibrate_quota', {
+        const rawReset = String(document.getElementById('qcal-reset')?.value || '').trim();
+        const args = {
           account_id: document.getElementById('qcal-acc').value || (lastState && lastState.active_account_id) || 'acc-1',
           pool: document.getElementById('qcal-pool').value || 'gemini',
           window_type: document.getElementById('qcal-win').value || '5h',
           remaining_fraction: pct / 100,
           source: 'manual',
-        });
+        };
+        if (rawReset) args.reset_time = rawReset;
+        const res = await callTool('app_calibrate_quota', args);
         if (res && res.snapshot && res.snapshot.inference_eval && res.snapshot.inference_eval.score != null) {
           lastManualCalEval = res.snapshot.inference_eval;
         }
         closeQuickCal();
         loadDashboard();
       });
+      const btnQcalResetOnly = document.getElementById('btn-qcal-reset-only');
+      if (btnQcalResetOnly) {
+        btnQcalResetOnly.addEventListener('click', async () => {
+          const rawReset = String(document.getElementById('qcal-reset')?.value || '').trim();
+          if (!rawReset) { document.getElementById('qcal-reset')?.focus(); return; }
+          await callTool('app_calibrate_quota', {
+            account_id: document.getElementById('qcal-acc').value || (lastState && lastState.active_account_id) || 'acc-1',
+            pool: document.getElementById('qcal-pool').value || 'gemini',
+            window_type: document.getElementById('qcal-win').value || '5h',
+            reset_time: rawReset,
+            reset_only: true,
+          });
+          closeQuickCal();
+          loadDashboard();
+        });
+      }
 
       document.querySelectorAll('.exp-preset').forEach((btn) => {
         btn.addEventListener('click', () => {

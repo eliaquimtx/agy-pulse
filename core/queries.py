@@ -778,13 +778,19 @@ def handle_upsert_account(
     db.init_db(db_path)
     account_id = str(payload.get("id") or payload.get("account_id") or "").strip()
     label = str(payload.get("label") or "").strip()
-    color_token = str(payload.get("color_token") or "#2A9D8F").strip()
-    plan_tier = str(payload.get("plan_tier") or "pro").strip()
     if not account_id or not label:
         raise ValueError("account_id and label are required")
 
     conn = db.connect(db_path)
     try:
+        existing = conn.execute(
+            "SELECT color_token, plan_tier FROM accounts WHERE id = ?",
+            (account_id,),
+        ).fetchone()
+        raw_color = str(payload.get("color_token") or "").strip()
+        raw_tier = str(payload.get("plan_tier") or "").strip()
+        color_token = raw_color or (str(existing["color_token"]) if existing else "#2A9D8F")
+        plan_tier = raw_tier or (str(existing["plan_tier"]) if existing else "pro")
         acc = accounts.upsert_account(conn, account_id, label, color_token, plan_tier)
         acc_list = accounts.list_accounts(conn)
     finally:
@@ -805,6 +811,21 @@ def handle_calibrate_quota(
         )
         pool = str(payload.get("pool") or "gemini")
         window_type = str(payload.get("window_type") or "5h")
+        raw_reset = payload.get("reset_time") or payload.get("reset_in")
+        reset_time = str(raw_reset).strip() if raw_reset else None
+        ts = str(payload["ts"]) if payload.get("ts") else None
+
+        if bool(payload.get("reset_only")):
+            snap = quota.update_latest_reset_time(
+                conn,
+                account_id=account_id,
+                pool=pool,
+                window_type=window_type,
+                reset_time=reset_time,
+                ts=ts,
+            )
+            return {"snapshot": snap}
+
         if "remaining_fraction" in payload:
             rem = float(payload["remaining_fraction"])  # type: ignore[arg-type]
         elif "remaining_pct" in payload:
@@ -812,9 +833,7 @@ def handle_calibrate_quota(
         else:
             raise ValueError("remaining_fraction or remaining_pct is required")
 
-        reset_time = str(payload["reset_time"]) if payload.get("reset_time") else None
         source = str(payload.get("source") or "manual_calibration")
-        ts = str(payload["ts"]) if payload.get("ts") else None
 
         snap = quota.record_snapshot(
             conn,

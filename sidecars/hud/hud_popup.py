@@ -138,13 +138,96 @@ def _find_edge_binary() -> str:
     return "msedge"
 
 
-def build_edge_fallback_cmd(url: str, width: int, height: int) -> list[str]:
+def build_edge_fallback_cmd(
+    url: str,
+    width: int,
+    height: int,
+    x: int | None = None,
+    y: int | None = None,
+    maximized: bool = False,
+) -> list[str]:
     """Build a command line to launch Microsoft Edge in borderless app mode as fallback."""
-    return [
+    cmd = [
         _find_edge_binary(),
         f"--app={url}",
         f"--window-size={int(width)},{int(height)}",
     ]
+    if x is not None and y is not None:
+        cmd.append(f"--window-position={int(x)},{int(y)}")
+    if maximized:
+        cmd.append("--start-maximized")
+    return cmd
+
+
+def get_virtual_screen_bounds() -> tuple[int, int, int, int] | None:
+    """Return (left, top, width, height) covering all connected Windows monitors."""
+    if sys.platform != "win32":
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        left = int(user32.GetSystemMetrics(76))   # SM_XVIRTUALSCREEN
+        top = int(user32.GetSystemMetrics(77))    # SM_YVIRTUALSCREEN
+        width = int(user32.GetSystemMetrics(78))  # SM_CXVIRTUALSCREEN
+        height = int(user32.GetSystemMetrics(79)) # SM_CYVIRTUALSCREEN
+        if width > 0 and height > 0:
+            return (left, top, width, height)
+    except Exception:
+        pass
+    return None
+
+
+def sanitize_window_state(
+    raw_pos: Any,
+    default_size: tuple[int, int],
+    virtual_bounds: tuple[int, int, int, int] | None = None,
+) -> dict[str, Any]:
+    """Normalize saved popup geometry and clamp into visible multi-monitor bounds."""
+    def_w, def_h = int(default_size[0]), int(default_size[1])
+    out: dict[str, Any] = {
+        "x": None,
+        "y": None,
+        "width": def_w,
+        "height": def_h,
+        "maximized": False,
+    }
+    if not isinstance(raw_pos, dict):
+        return out
+
+    try:
+        if raw_pos.get("width") is not None:
+            out["width"] = max(280, min(3840, int(raw_pos["width"])))
+        if raw_pos.get("height") is not None:
+            out["height"] = max(48, min(2160, int(raw_pos["height"])))
+    except (TypeError, ValueError):
+        pass
+
+    out["maximized"] = bool(raw_pos.get("maximized", False))
+
+    if raw_pos.get("x") is not None and raw_pos.get("y") is not None:
+        try:
+            x = int(raw_pos["x"])
+            y = int(raw_pos["y"])
+            if virtual_bounds is not None:
+                v_left, v_top, v_w, v_h = virtual_bounds
+                v_right = v_left + v_w
+                v_bottom = v_top + v_h
+                # Keep at least 80x40 of the window reachable on any connected monitor
+                if x + out["width"] < v_left + 80 or x > v_right - 80:
+                    x = max(v_left, min(v_right - out["width"], v_left + 40))
+                if y + out["height"] < v_top + 40 or y > v_bottom - 40:
+                    y = max(v_top, min(v_bottom - out["height"], v_top + 40))
+            out["x"] = x
+            out["y"] = y
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def _append_mode_to_url(url: str, mode: str) -> str:
+    if "mode=" in url:
+        return url
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}mode={mode}"
 
 
 def resolve_hud_url(explicit_url: str | None = None) -> str:
@@ -171,24 +254,146 @@ class PopupBridge:
         self,
         settings_path: Path | None = None,
         stop_event: threading.Event | None = None,
+        initial_state: dict[str, Any] | None = None,
     ) -> None:
         self._window: Any = None
         self._visible: bool = True
         self._settings_path = settings_path or get_settings_path()
         self._stop_event = stop_event or threading.Event()
+        self._state_lock = threading.Lock()
+        self._save_timer: threading.Timer | None = None
+        init = dict(initial_state) if isinstance(initial_state, dict) else {}
+        self._window_state: dict[str, Any] = {
+            "x": init.get("x"),
+            "y": init.get("y"),
+            "width": init.get("width"),
+            "height": init.get("height"),
+            "maximized": bool(init.get("maximized", False)),
+        }
+
+    def _schedule_persist_state(self, immediate: bool = False) -> None:
+        def _flush() -> None:
+            with self._state_lock:
+                self._save_timer = None
+                payload = {k: v for k, v in self._window_state.items() if v is not None}
+            if payload:
+                try:
+                    save_settings({"popupPosition": payload}, self._settings_path)
+                except Exception:
+                    pass
+
+        with self._state_lock:
+            if self._save_timer is not None:
+                self._save_timer.cancel()
+                self._save_timer = None
+            if immediate:
+                pass
+            else:
+                timer = threading.Timer(0.35, _flush)
+                timer.daemon = True
+                self._save_timer = timer
+                timer.start()
+                return
+        _flush()
+
+    def _is_window_maximized(self) -> bool:
+        if self._window is None:
+            return bool(self._window_state.get("maximized", False))
+        try:
+            native = getattr(self._window, "native", None)
+            if native is not None:
+                ws = getattr(native, "WindowState", None)
+                if ws is not None and str(ws).lower().endswith("maximized"):
+                    return True
+        except Exception:
+            pass
+        return bool(self._window_state.get("maximized", False))
 
     def attach_window(self, window: Any) -> None:
         self._window = window
+        events = getattr(window, "events", None)
+        if events is None:
+            return
+
+        def _on_moved(x: int, y: int) -> None:
+            if self._is_window_maximized():
+                return
+            with self._state_lock:
+                self._window_state["x"] = int(x)
+                self._window_state["y"] = int(y)
+            self._schedule_persist_state(immediate=False)
+
+        def _on_resized(width: int, height: int) -> None:
+            if self._is_window_maximized():
+                return
+            with self._state_lock:
+                self._window_state["width"] = int(width)
+                self._window_state["height"] = int(height)
+            self._schedule_persist_state(immediate=False)
+
+        def _on_maximized() -> None:
+            with self._state_lock:
+                self._window_state["maximized"] = True
+            self._schedule_persist_state(immediate=True)
+
+        def _on_restored() -> None:
+            with self._state_lock:
+                self._window_state["maximized"] = False
+            self._schedule_persist_state(immediate=True)
+
+        def _on_closing() -> None:
+            try:
+                is_max = self._is_window_maximized()
+                with self._state_lock:
+                    self._window_state["maximized"] = is_max
+                    if not is_max and window is not None:
+                        wx = getattr(window, "x", None)
+                        wy = getattr(window, "y", None)
+                        ww = getattr(window, "width", None)
+                        wh = getattr(window, "height", None)
+                        if wx is not None and wy is not None:
+                            self._window_state["x"] = int(wx)
+                            self._window_state["y"] = int(wy)
+                        if ww is not None and wh is not None and int(ww) > 0 and int(wh) > 0:
+                            self._window_state["width"] = int(ww)
+                            self._window_state["height"] = int(wh)
+            except Exception:
+                pass
+            self._schedule_persist_state(immediate=True)
+
+        for name, cb in (
+            ("moved", _on_moved),
+            ("resized", _on_resized),
+            ("maximized", _on_maximized),
+            ("restored", _on_restored),
+            ("closing", _on_closing),
+        ):
+            ev = getattr(events, name, None)
+            if ev is not None:
+                try:
+                    ev += cb
+                except Exception:
+                    pass
 
     def set_mode(self, mode: str) -> dict[str, object]:
         normalized = normalize_popup_mode(mode)
         width, height = size_for_mode(normalized)
         if self._window is not None:
             try:
+                if normalized != "full" and self._is_window_maximized():
+                    restore_fn = getattr(self._window, "restore", None)
+                    if callable(restore_fn):
+                        restore_fn()
+                    with self._state_lock:
+                        self._window_state["maximized"] = False
                 self._window.resize(width, height)
             except Exception:
                 pass
+        with self._state_lock:
+            self._window_state["width"] = width
+            self._window_state["height"] = height
         save_settings({"popupMode": normalized}, self._settings_path)
+        self._schedule_persist_state(immediate=True)
         return {"mode": normalized, "width": width, "height": height}
 
     def set_always_on_top(self, enabled: bool) -> dict[str, object]:
@@ -200,10 +405,26 @@ class PopupBridge:
                 pass
         return {"on_top": flag}
 
-    def save_position(self, x: int, y: int) -> dict[str, object]:
-        pos = {"x": int(x), "y": int(y)}
-        save_settings({"popupPosition": pos}, self._settings_path)
-        return pos
+    def save_position(
+        self,
+        x: int,
+        y: int,
+        width: int | None = None,
+        height: int | None = None,
+        maximized: bool | None = None,
+    ) -> dict[str, object]:
+        with self._state_lock:
+            self._window_state["x"] = int(x)
+            self._window_state["y"] = int(y)
+            if width is not None:
+                self._window_state["width"] = int(width)
+            if height is not None:
+                self._window_state["height"] = int(height)
+            if maximized is not None:
+                self._window_state["maximized"] = bool(maximized)
+            snapshot = {k: v for k, v in self._window_state.items() if v is not None}
+        save_settings({"popupPosition": snapshot}, self._settings_path)
+        return snapshot
 
     def hide_window(self) -> dict[str, object]:
         if self._window is not None:
@@ -303,20 +524,39 @@ def run_popup(url: str, settings_path: Path | None = None) -> int:
     cfg_path = settings_path or get_settings_path()
     cfg = load_settings(cfg_path)
     mode = normalize_popup_mode(str(cfg.get("popupMode") or "compact"))
-    width, height = size_for_mode(mode)
-    pos = cfg.get("popupPosition")
-    x_pos = int(pos["x"]) if isinstance(pos, dict) and "x" in pos else None
-    y_pos = int(pos["y"]) if isinstance(pos, dict) and "y" in pos else None
+    default_size = size_for_mode(mode)
+    win_state = sanitize_window_state(
+        cfg.get("popupPosition"),
+        default_size,
+        virtual_bounds=get_virtual_screen_bounds(),
+    )
+    width = int(win_state["width"])
+    height = int(win_state["height"])
+    x_pos = win_state["x"]
+    y_pos = win_state["y"]
+    want_maximized = bool(win_state["maximized"])
+    launch_url = _append_mode_to_url(url, mode)
 
     try:
         import webview  # type: ignore[import-not-found]
     except ImportError:
-        cmd = build_edge_fallback_cmd(url, width, height)
+        cmd = build_edge_fallback_cmd(
+            launch_url,
+            width,
+            height,
+            x=x_pos,
+            y=y_pos,
+            maximized=want_maximized,
+        )
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return 0
 
     stop_event = threading.Event()
-    bridge = PopupBridge(settings_path=cfg_path, stop_event=stop_event)
+    bridge = PopupBridge(
+        settings_path=cfg_path,
+        stop_event=stop_event,
+        initial_state=win_state,
+    )
 
     kwargs: dict[str, Any] = {
         "width": width,
@@ -324,14 +564,29 @@ def run_popup(url: str, settings_path: Path | None = None) -> int:
         "on_top": True,
         "frameless": False,
         "easy_drag": True,
+        "maximized": want_maximized,
         "js_api": bridge,
     }
     if x_pos is not None and y_pos is not None:
         kwargs["x"] = x_pos
         kwargs["y"] = y_pos
 
-    window = webview.create_window("Agy Pulse", url, **kwargs)
+    window = webview.create_window("Agy Pulse", launch_url, **kwargs)
     bridge.attach_window(window)
+
+    if want_maximized:
+        events = getattr(window, "events", None)
+        shown_ev = getattr(events, "shown", None) if events is not None else None
+        if shown_ev is not None:
+            def _ensure_max() -> None:
+                try:
+                    window.maximize()
+                except Exception:
+                    pass
+            try:
+                shown_ev += _ensure_max
+            except Exception:
+                pass
 
     hotkey_thread = _Win32HotkeyThread(bridge, cfg_path, stop_event)
     hotkey_thread.start()

@@ -80,14 +80,15 @@ class TestMcpServer(unittest.TestCase):
         ):
             self.assertIn(key, data, f"missing key: {key}")
 
-    def test_app_start_model_refresh_fallback_when_ls_unset(self) -> None:
+    def test_app_start_model_refresh_never_auto_spawns_chat(self) -> None:
         with mock.patch.dict(
             os.environ,
-            {"ANTIGRAVITY_LS_ADDRESS": "", "ANTIGRAVITY_CSRF_TOKEN": ""},
+            {"ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:9999", "ANTIGRAVITY_CSRF_TOKEN": "tok"},
             clear=False,
         ):
             res = self.srv.app_start_model_refresh()
         self.assertFalse(res.get("started"))
+        self.assertEqual(res.get("reason"), "manual_trigger_only")
         self.assertIn("fallbackPrompt", res)
         self.assertIn("refresh-models-protocol.md", str(res["fallbackPrompt"]))
 

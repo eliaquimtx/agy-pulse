@@ -476,53 +476,13 @@ def app_toggle_popup(runtime_state_path: Path | None = None) -> dict[str, Any]:
 
 
 def app_start_model_refresh(project_id: str = "") -> dict[str, Any]:
-    """Start a fresh conversation running --refresh-models via ConversationService/CreateConversation."""
-    addr = (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
-    csrf = (os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
-    if not addr or not csrf:
-        return {
-            "started": False,
-            "reason": "language_server_env_unavailable",
-            "fallbackPrompt": _REFRESH_MODELS_PROMPT,
-        }
-
-    base = addr if addr.startswith(("http://", "https://")) else f"http://{addr}"
-    url = f"{base.rstrip('/')}/product.v1.ConversationService/CreateConversation"
-    body: dict[str, Any] = {
-        "title": "Agy Pulse — Refresh Model Matrix",
-        "model": "flash",
-        "tags": ["agy-pulse", "refresh-models"],
-        "prompt": [{"text": _REFRESH_MODELS_PROMPT}],
+    """Return the copyable --refresh-models prompt without auto-spawning background chats."""
+    _ = project_id
+    return {
+        "started": False,
+        "reason": "manual_trigger_only",
+        "fallbackPrompt": _REFRESH_MODELS_PROMPT,
     }
-    resolved_project = (project_id or os.environ.get("ANTIGRAVITY_PROJECT_ID") or "").strip()
-    if resolved_project:
-        body["projectId"] = resolved_project
-
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Connect-Protocol-Version": "1",
-            "x-antigravity-csrf-token": csrf,
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            parsed = json.loads(resp.read().decode("utf-8"))
-        conv = parsed.get("conversation", {}) if isinstance(parsed, dict) else {}
-        return {
-            "started": True,
-            "conversationId": conv.get("id") if isinstance(conv, dict) else None,
-            "fallbackPrompt": _REFRESH_MODELS_PROMPT,
-        }
-    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
-        return {
-            "started": False,
-            "reason": str(exc),
-            "fallbackPrompt": _REFRESH_MODELS_PROMPT,
-        }
 
 
 # Declarative tool metadata registry used both by FastMCP registration and unit tests.

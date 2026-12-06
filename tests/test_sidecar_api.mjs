@@ -12,6 +12,11 @@ test('sidecar loopback API serves global state and persists mutations', async (t
   const settingsPath = join(dir, 'settings.json');
   const runtimeStatePath = join(dir, 'runtime_state.json');
 
+  const prevLsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const prevCsrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  delete process.env.ANTIGRAVITY_LS_ADDRESS;
+  delete process.env.ANTIGRAVITY_CSRF_TOKEN;
+
   const srv = await startLoopbackServer({
     port: 0,
     dbPath,
@@ -22,6 +27,8 @@ test('sidecar loopback API serves global state and persists mutations', async (t
 
   t.after(async () => {
     await srv.close();
+    if (prevLsAddr !== undefined) process.env.ANTIGRAVITY_LS_ADDRESS = prevLsAddr;
+    if (prevCsrf !== undefined) process.env.ANTIGRAVITY_CSRF_TOKEN = prevCsrf;
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -107,5 +114,6 @@ test('sidecar loopback API serves global state and persists mutations', async (t
   });
   assert.equal(refreshRes.status, 200);
   const refreshData = await refreshRes.json();
+  assert.equal(refreshData.started, false, 'must never auto-spawn a background conversation');
   assert.ok(typeof refreshData.fallbackPrompt === 'string' && refreshData.fallbackPrompt.includes('refresh-models'));
 });

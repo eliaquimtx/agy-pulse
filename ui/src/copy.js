@@ -4,17 +4,25 @@
   const ns = (window.__AgyPulseInternal = window.__AgyPulseInternal || {});
 
   const TAB_MIGRATION = {
+    now: { tab: 'hoje' },
     agora: { tab: 'hoje' },
     hoje: { tab: 'hoje' },
+    predict: { tab: 'planejar', sub: 'sim' },
     simulador: { tab: 'planejar', sub: 'sim' },
+    rec: { tab: 'planejar', sub: 'models' },
     roteamento: { tab: 'planejar', sub: 'models' },
     previsoes: { tab: 'planejar', sub: 'runway' },
     planejar: { tab: 'planejar', sub: 'sim' },
+    explore: { tab: 'historico' },
+    longterm: { tab: 'historico' },
     explorador: { tab: 'historico' },
     historico: { tab: 'historico' },
+    accounts: { tab: 'contas' },
     contas: { tab: 'contas' },
+    settings: { tab: 'ajustes' },
     config: { tab: 'ajustes' },
     ajustes: { tab: 'ajustes' },
+    methodology: { tab: 'hoje', openHow: true },
     metodologia: { tab: 'hoje', openHow: true },
   };
 
@@ -130,13 +138,14 @@
     if (!count || !Number.isFinite(mae)) {
       return 'Aprendendo com seu uso';
     }
+    const accPct = Math.max(0, Math.min(100, 100 - Math.abs(mae))).toFixed(1);
     if (mae <= 4) {
-      return `Alta precisão (±${mae.toFixed(1)} pp em ${count} ciclos)`;
+      return `Alta precisão (~${accPct}% em ${count} conferências)`;
     }
     if (mae <= 9) {
-      return `Boa precisão (±${mae.toFixed(1)} pp em ${count} ciclos)`;
+      return `Boa precisão (~${accPct}% em ${count} conferências)`;
     }
-    return `Calibrando estimativa (±${mae.toFixed(1)} pp em ${count} ciclos)`;
+    return `Calibrando estimativa (~${accPct}% em ${count} conferências)`;
   }
 
   ns.copy = {

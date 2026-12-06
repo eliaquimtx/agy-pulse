@@ -22,6 +22,52 @@
     return res || {};
   }
 
+  function _normalizeSwitchPayload(payload) {
+    if (typeof payload === 'string') {
+      return { target_account_id: payload };
+    }
+    const p = payload || {};
+    return {
+      target_account_id: p.target_account_id || p.account_id || p.id || '',
+      exhausted_window: p.exhausted_window || '',
+      pool: p.pool || 'gemini',
+      note: p.note || '',
+    };
+  }
+
+  function _normalizeUpsertPayload(payload) {
+    const p = payload || {};
+    return {
+      account_id: p.account_id || p.id || '',
+      label: p.label || p.name || '',
+      color_token: p.color_token || '',
+      plan_tier: p.plan_tier || '',
+    };
+  }
+
+  function _normalizeCalibratePayload(payload) {
+    const p = payload || {};
+    const out = {
+      account_id: p.account_id || '',
+      pool: p.pool || 'gemini',
+      window_type: p.window_type || p.window || '5h',
+      reset_only: Boolean(p.reset_only),
+    };
+    if (p.remaining_fraction !== undefined && p.remaining_fraction !== null) {
+      out.remaining_fraction = Math.max(0, Math.min(1, Number(p.remaining_fraction)));
+    } else if (p.remaining_pct !== undefined && p.remaining_pct !== null && p.remaining_pct !== '') {
+      out.remaining_fraction = Math.max(0, Math.min(1, Number(p.remaining_pct) / 100));
+    } else {
+      out.remaining_fraction = 1.0;
+    }
+    if (p.reset_time) {
+      out.reset_time = String(p.reset_time);
+    } else if (Number(p.reset_in_sec) > 0) {
+      out.reset_time = new Date(Date.now() + Number(p.reset_in_sec) * 1000).toISOString();
+    }
+    return out;
+  }
+
   function _createMcpTransport() {
     let nextId = 1;
     const pending = new Map();
@@ -113,34 +159,38 @@
       }, 4000);
     }
 
-    return {
+    const mcpApi = {
       mode: 'mcp',
       init,
       getGlobal: (conversationId) =>
         callTool('app_get_dashboard', conversationId ? { conversation_id: conversationId } : {}),
       getChat: (conversationId) =>
         callTool('app_get_dashboard', conversationId ? { conversation_id: conversationId } : {}),
-      switchAccount: (payload) => callTool('app_switch_account', payload),
-      upsertAccount: (payload) => callTool('app_upsert_account', payload),
-      calibrateQuota: (payload) => callTool('app_calibrate_quota', payload),
-      deleteCalibration: (id) => callTool('app_delete_calibration', { id }),
-      resolveAnomaly: (payload) => callTool('app_resolve_quota_anomaly', payload),
-      updateSettings: (patch) => callTool('app_update_settings', patch),
+      switchAccount: (payload) => callTool('app_switch_account', _normalizeSwitchPayload(payload)),
+      upsertAccount: (payload) => callTool('app_upsert_account', _normalizeUpsertPayload(payload)),
+      calibrateQuota: (payload) => callTool('app_calibrate_quota', _normalizeCalibratePayload(payload)),
+      deleteCalibration: (id) => callTool('app_delete_calibration', { snapshot_id: Number(id) }),
+      resolveAnomaly: (payload) => callTool('app_resolve_quota_anomaly', payload || {}),
+      updateSettings: (patch) => callTool('app_update_settings', { patch: patch || {} }),
       togglePopup: () => callTool('app_toggle_popup', {}),
       refreshModels: () => callTool('app_start_model_refresh', {}),
       previewPriceSync: () => callTool('app_preview_price_sync', {}),
-      applyPriceSync: () => callTool('app_apply_price_sync', {}),
-      getRecommendation: (params) => callTool('app_get_recommendation', params),
-      queryExplorer: (params) => callTool('app_explore_tasks', params),
-      queryLongTerm: (horizon) => callTool('app_long_term_analytics', { horizon }),
+      applyPriceSync: (updates) =>
+        callTool('app_apply_price_sync', { updates: Array.isArray(updates) ? updates : [] }),
+      getRecommendation: (params) => callTool('app_get_recommendation', params || {}),
+      queryExplorer: (params) => callTool('app_explore_tasks', params || {}),
+      queryLongTerm: (horizon) => callTool('app_long_term_analytics', { horizon: horizon || '12m' }),
       submitTaskFeedback: (taskId, rating) =>
-        callTool('app_task_feedback', { task_id: taskId, rating }),
-      notifAction: (payload) => callTool('app_notification_action', payload),
-      simulatePrompt: (payload) => callTool('app_simulate_prompt', payload),
-      testLlmRefiner: (payload) => callTool('app_test_llm_refiner', payload),
+        callTool('app_task_feedback', { task_id: Number(taskId), rating: Number(rating) }),
+      notifAction: (payload) => callTool('app_notification_action', payload || {}),
+      simulatePrompt: (payload) => callTool('app_simulate_prompt', payload || {}),
+      testLlmRefiner: (payload) => callTool('app_test_llm_refiner', payload || {}),
       refineHistory: () => callTool('app_refine_history', {}),
       restartPlugin: () => callTool('app_reload_plugin', {}),
     };
+    mcpApi.getState = mcpApi.getGlobal;
+    mcpApi.launchHud = mcpApi.togglePopup;
+    return mcpApi;
   }
 
   function _createHttpTransport() {
@@ -200,36 +250,46 @@
       }
     }
 
-    return {
+    const httpApi = {
       mode: 'http',
       init,
+      get: (path) => req(path),
+      post: (path, body) => req(path, { method: 'POST', body: JSON.stringify(body || {}) }),
       getGlobal: (conversationId) =>
         req(`/api/global${qs(conversationId ? { conversation_id: conversationId } : null)}`),
       getChat: (conversationId) =>
-        req(`/api/chat${qs(conversationId ? { conversation_id: conversationId } : null)}`),
+        req(`/api/chat${qs(conversationId ? { conversationId } : null)}`),
       switchAccount: (payload) =>
-        req('/api/accounts/switch', { method: 'POST', body: JSON.stringify(payload || {}) }),
+        req('/api/accounts/switch', { method: 'POST', body: JSON.stringify(_normalizeSwitchPayload(payload)) }),
       upsertAccount: (payload) =>
-        req('/api/accounts/upsert', { method: 'POST', body: JSON.stringify(payload || {}) }),
+        req('/api/accounts/upsert', { method: 'POST', body: JSON.stringify(_normalizeUpsertPayload(payload)) }),
       calibrateQuota: (payload) =>
-        req('/api/quota/calibrate', { method: 'POST', body: JSON.stringify(payload || {}) }),
+        req('/api/quota/calibrate', { method: 'POST', body: JSON.stringify(_normalizeCalibratePayload(payload)) }),
       deleteCalibration: (id) =>
-        req('/api/quota/delete-calibration', { method: 'POST', body: JSON.stringify({ id }) }),
+        req('/api/quota/delete-calibration', {
+          method: 'POST',
+          body: JSON.stringify({ id: Number(id), snapshot_id: Number(id) }),
+        }),
       resolveAnomaly: (payload) =>
         req('/api/quota/resolve-anomaly', { method: 'POST', body: JSON.stringify(payload || {}) }),
       updateSettings: (patch) =>
         req('/api/settings', { method: 'POST', body: JSON.stringify(patch || {}) }),
       togglePopup: () => req('/api/popup/toggle', { method: 'POST', body: '{}' }),
       refreshModels: () => req('/api/models/refresh', { method: 'POST', body: '{}' }),
-      previewPriceSync: () => req('/api/pricing/sync-preview'),
-      applyPriceSync: () => req('/api/pricing/sync-apply', { method: 'POST', body: '{}' }),
+      previewPriceSync: () => req('/api/pricing/sync-preview', { method: 'POST', body: '{}' }),
+      applyPriceSync: (updates) =>
+        req('/api/pricing/sync-apply', {
+          method: 'POST',
+          body: JSON.stringify({ updates: Array.isArray(updates) ? updates : [] }),
+        }),
       getRecommendation: (params) => req(`/api/recommendation${qs(params)}`),
-      queryExplorer: (params) => req(`/api/explore${qs(params)}`),
-      queryLongTerm: (horizon) => req(`/api/long-term${qs({ horizon })}`),
+      queryExplorer: (params) =>
+        req('/api/explore', { method: 'POST', body: JSON.stringify(params || {}) }),
+      queryLongTerm: (horizon) => req(`/api/long-term${qs({ horizon: horizon || '12m' })}`),
       submitTaskFeedback: (taskId, rating) =>
         req('/api/tasks/feedback', {
           method: 'POST',
-          body: JSON.stringify({ task_id: taskId, rating }),
+          body: JSON.stringify({ task_id: Number(taskId), rating: Number(rating) }),
         }),
       notifAction: (payload) =>
         req('/api/notifications/action', { method: 'POST', body: JSON.stringify(payload || {}) }),
@@ -240,6 +300,9 @@
       refineHistory: () => req('/api/predict/refine-history', { method: 'POST', body: '{}' }),
       restartPlugin: () => req('/api/plugin/restart', { method: 'POST', body: '{}' }),
     };
+    httpApi.getState = httpApi.getGlobal;
+    httpApi.launchHud = httpApi.togglePopup;
+    return httpApi;
   }
 
   ns.createTransport = function createTransport(mode) {

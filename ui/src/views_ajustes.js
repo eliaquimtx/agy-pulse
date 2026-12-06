@@ -1,4 +1,5 @@
 (function () {
+  'use strict';
   var ns = (window.__AgyPulseInternal = window.__AgyPulseInternal || {});
   var copy = ns.copy;
   var core = ns.core;
@@ -9,12 +10,12 @@
       '  <div class="p-card">' +
       '    <div class="p-card-title p-mb-8">Preferências gerais</div>' +
       '    <div class="p-grid-2">' +
-      '      <label class="p-field"><span>Tema</span><select class="p-select" id="set-themeMode"><option value="system">Sistema</option><option value="light">Claro</option><option value="dark">Escuro</option></select></label>' +
-      '      <label class="p-field"><span>Perfil de economia</span><select class="p-select" id="set-lambdaProfile"><option value="balanced">Equilibrado</option><option value="frugal">Econômico</option><option value="quality">Máxima qualidade</option></select></label>' +
-      '      <label class="p-field"><span>Rodapé inline no chat</span><select class="p-select" id="set-inlineFooterMode"><option value="compact">Compacto</option><option value="detailed">Detalhado</option><option value="off">Desativado</option></select></label>' +
-      '      <label class="p-field"><span>Alertas proativos</span><select class="p-select" id="set-proactiveNotificationMode"><option value="smart">Inteligentes (recomendado)</option><option value="all">Todos</option><option value="quiet">Silencioso</option></select></label>' +
+      '      <label class="p-field"><span>Tema</span><select class="p-select" id="set-themeMode"><option value="auto">Sistema</option><option value="light">Claro</option><option value="dark">Escuro</option></select></label>' +
+      '      <label class="p-field"><span>Prioridade de uso</span><select class="p-select" id="set-lambdaProfile"><option value="balanced">Equilibrado</option><option value="frugal">Economizar cota</option><option value="quality">Máxima qualidade</option></select></label>' +
+      '      <label class="p-field"><span>Rodapé inline no chat</span><select class="p-select" id="set-inlineFooterMode"><option value="always">Sempre</option><option value="compact">Compacto</option><option value="off">Desativado</option></select></label>' +
+      '      <label class="p-field"><span>Alertas proativos</span><select class="p-select" id="set-proactiveNotificationMode"><option value="always">Sempre</option><option value="smart">Inteligentes</option><option value="quiet">Silencioso</option></select></label>' +
       '      <label class="p-chip p-clickable"><input type="checkbox" id="set-autoLaunchPopup"> Abrir HUD Popup automaticamente</label>' +
-      '      <div class="p-row" style="gap:8px"><label class="p-chip p-clickable"><input type="checkbox" id="set-globalHotkeyEnabled"> Atalho global</label><input class="p-input" id="set-globalHotkey" style="width:140px" placeholder="Ctrl+Shift+P"></div>' +
+      '      <div class="p-row" style="gap:8px"><label class="p-chip p-clickable"><input type="checkbox" id="set-globalHotkeyEnabled"> Atalho global</label><input class="p-input" id="set-globalHotkey" style="width:140px" placeholder="Ctrl+Alt+P"></div>' +
       '    </div>' +
       '    <div class="p-mt-12"><button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-save-btn">Salvar preferências</button></div>' +
       '  </div>' +
@@ -32,8 +33,8 @@
       '  <div class="p-card">' +
       '    <div class="p-card-title p-mb-8">Notificações (Agora vs. Antecipados)</div>' +
       '    <div class="p-grid-2">' +
-      '      <label class="p-field"><span>Som de alerta</span><select class="p-select" id="set-soundPreset"><option value="soft">Suave</option><option value="chime">Sino</option><option value="none">Mudo</option></select></label>' +
-      '      <label class="p-field"><span>Volume</span><input type="range" id="set-soundVolume" min="0" max="100" value="60"></label>' +
+      '      <label class="p-field"><span>Som de alerta</span><select class="p-select" id="set-soundPreset"><option value="soft">Suave</option><option value="chime">Sino</option><option value="double">Duplo</option><option value="urgent">Urgente</option><option value="none">Mudo</option></select></label>' +
+      '      <label class="p-field"><span>Volume</span><input type="range" id="set-soundVolume" class="p-range" min="0" max="100" value="55"></label>' +
       '    </div>' +
       '    <div class="p-mt-8"><button type="button" class="p-btn p-btn-ghost p-btn-xs" id="set-test-sound">Testar som</button></div>' +
       '  </div>' +
@@ -59,24 +60,28 @@
     var saveBtn = root.querySelector('#set-save-btn');
     if (saveBtn) {
       saveBtn.addEventListener('click', function () {
+        var curNotif = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
+        var volPct = Number((root.querySelector('#set-soundVolume') || {}).value || 55);
         var payload = {
-          theme_mode: (root.querySelector('#set-themeMode') || {}).value || 'system',
-          lambda_profile: (root.querySelector('#set-lambdaProfile') || {}).value || 'balanced',
-          inline_footer_mode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'compact',
-          proactive_notification_mode: (root.querySelector('#set-proactiveNotificationMode') || {}).value || 'smart',
-          auto_launch_popup: Boolean((root.querySelector('#set-autoLaunchPopup') || {}).checked),
-          global_hotkey_enabled: Boolean((root.querySelector('#set-globalHotkeyEnabled') || {}).checked),
-          global_hotkey: (root.querySelector('#set-globalHotkey') || {}).value || 'Ctrl+Shift+P',
-          sound_preset: (root.querySelector('#set-soundPreset') || {}).value || 'soft',
-          sound_volume: Number((root.querySelector('#set-soundVolume') || {}).value || 60)
+          themeMode: (root.querySelector('#set-themeMode') || {}).value || 'auto',
+          lambdaProfile: (root.querySelector('#set-lambdaProfile') || {}).value || 'balanced',
+          inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'always',
+          proactiveNotificationMode: (root.querySelector('#set-proactiveNotificationMode') || {}).value || 'always',
+          autoLaunchPopup: Boolean((root.querySelector('#set-autoLaunchPopup') || {}).checked),
+          globalHotkeyEnabled: Boolean((root.querySelector('#set-globalHotkeyEnabled') || {}).checked),
+          globalHotkey: (root.querySelector('#set-globalHotkey') || {}).value || 'Ctrl+Alt+P',
+          notifications: Object.assign({}, curNotif, {
+            soundPreset: (root.querySelector('#set-soundPreset') || {}).value || 'soft',
+            soundVolume: Math.max(0, Math.min(1, volPct / 100))
+          })
         };
-        if (ctx.applyTheme) ctx.applyTheme(payload.theme_mode);
-        if (!ctx.transport.updateSettings) return;
+        if (ctx.applyTheme) ctx.applyTheme(payload.themeMode);
+        if (!ctx.transport || !ctx.transport.updateSettings) return;
         ctx.transport.updateSettings(payload).then(function () {
           if (ctx.showToast) ctx.showToast('Preferências salvas', 'ok');
           ctx.refresh();
         }).catch(function () {
-          if (ctx.showToast) ctx.showToast('Erro ao salvar preferências', 'err');
+          if (ctx.showToast) ctx.showToast('Erro ao salvar preferências', 'danger');
         });
       });
     }
@@ -91,13 +96,27 @@
     var searchBtn = root.querySelector('#set-search-models');
     if (searchBtn) {
       searchBtn.addEventListener('click', function () {
-        if (ctx.showToast) ctx.showToast('Catálogo verificado — todos os modelos estão atualizados', 'info');
+        if (!ctx.transport || !ctx.transport.refreshModels) return;
+        ctx.transport.refreshModels().then(function (res) {
+          var promptText = res && res.prompt ? res.prompt : '';
+          if (promptText && navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(promptText).catch(function () {});
+            if (ctx.showToast) ctx.showToast({ title: 'Prompt de atualização copiado', body: 'Cole no chat para pesquisar e atualizar o catálogo de modelos.', tone: 'ok' });
+          } else if (ctx.showToast) {
+            ctx.showToast({ title: 'Verificação de catálogo pronta', body: (res && res.message) || 'Use o comando de atualização no chat.', tone: 'info' });
+          }
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast('Não foi possível iniciar a pesquisa de modelos', 'warn');
+        });
       });
     }
 
     var testSound = root.querySelector('#set-test-sound');
     if (testSound) {
       testSound.addEventListener('click', function () {
+        var preset = (root.querySelector('#set-soundPreset') || {}).value || 'soft';
+        var vol = Number((root.querySelector('#set-soundVolume') || {}).value || 55) / 100;
+        core.playNotificationSound(preset, vol);
         if (ctx.showToast) ctx.showToast('Teste de notificação sonora', 'info');
       });
     }
@@ -107,6 +126,7 @@
     var root = ctx.root;
     var state = globalState || ctx.state || {};
     var s = state.settings || {};
+    var nCfg = s.notifications || {};
 
     var setVal = function (id, val) {
       var el = root.querySelector('#' + id);
@@ -117,32 +137,50 @@
       if (el) el.checked = Boolean(val);
     };
 
-    setVal('set-themeMode', s.theme_mode || 'system');
-    setVal('set-lambdaProfile', s.lambda_profile || 'balanced');
-    setVal('set-inlineFooterMode', s.inline_footer_mode || 'compact');
-    setVal('set-proactiveNotificationMode', s.proactive_notification_mode || 'smart');
-    setChk('set-autoLaunchPopup', s.auto_launch_popup);
-    setChk('set-globalHotkeyEnabled', s.global_hotkey_enabled);
-    setVal('set-globalHotkey', s.global_hotkey || 'Ctrl+Shift+P');
-    setVal('set-soundPreset', s.sound_preset || 'soft');
-    setVal('set-soundVolume', s.sound_volume != null ? s.sound_volume : 60);
+    var themeVal = s.themeMode || s.theme_mode || 'auto';
+    setVal('set-themeMode', themeVal === 'system' ? 'auto' : themeVal);
+    setVal('set-lambdaProfile', s.lambdaProfile || s.lambda_profile || 'balanced');
+    setVal('set-inlineFooterMode', s.inlineFooterMode || s.inline_footer_mode || 'always');
+    setVal('set-proactiveNotificationMode', s.proactiveNotificationMode || s.proactive_notification_mode || 'always');
+    setChk('set-autoLaunchPopup', s.autoLaunchPopup ?? s.auto_launch_popup);
+    setChk('set-globalHotkeyEnabled', s.globalHotkeyEnabled ?? s.global_hotkey_enabled);
+    setVal('set-globalHotkey', s.globalHotkey || s.global_hotkey || 'Ctrl+Alt+P');
+    setVal('set-soundPreset', nCfg.soundPreset || s.sound_preset || 'soft');
+    var volRaw = nCfg.soundVolume != null ? (Number(nCfg.soundVolume) <= 1 ? Math.round(Number(nCfg.soundVolume) * 100) : Math.round(Number(nCfg.soundVolume))) : 55;
+    setVal('set-soundVolume', volRaw);
+
+    var ttlBadge = root.querySelector('#matrix-ttl-badge');
+    if (ttlBadge && state.model_matrix_health) {
+      var mh = state.model_matrix_health;
+      ttlBadge.textContent = mh.stale ? 'Precisa atualizar' : 'Atualizado';
+      ttlBadge.className = 'p-badge ' + (mh.stale ? 'p-badge-warn' : 'p-badge-ok');
+    }
 
     var tiersList = root.querySelector('#tiers-list');
     if (tiersList) {
-      var tiers = state.tiers || [];
-      tiersList.innerHTML = tiers.length
-        ? tiers.map(function (t) {
-          return '<div class="p-row-between" style="padding:6px 0;border-bottom:1px solid var(--border)"><strong>' + core.esc(t.tier || t.name || '') + '</strong><span class="p-muted">' + core.esc(t.model || t.primary_model || '—') + '</span></div>';
+      var tiersRaw = state.tiers || {};
+      var tierEntries = Array.isArray(tiersRaw)
+        ? tiersRaw.map(function (t) { return { key: t.tier || t.name || '', role: t.role || '', primary: t.primary || t.model || t.primary_model || '' }; })
+        : Object.keys(tiersRaw).map(function (k) {
+            var obj = tiersRaw[k] || {};
+            return { key: k, role: obj.role || '', primary: obj.primary || obj.model || '' };
+          });
+      tiersList.innerHTML = tierEntries.length
+        ? tierEntries.map(function (t) {
+          return '<div class="p-row-between" style="padding:6px 0;border-bottom:1px solid var(--border)"><div><strong>' + core.esc(copy.humanizeTier(t.key)) + '</strong>' + (t.role ? ' <span class="p-subtle">· ' + core.esc(t.role) + '</span>' : '') + '</div><span class="p-muted">' + core.esc(core.modelLabel(t.primary)) + '</span></div>';
         }).join('')
         : '<div class="p-muted" style="font-size:12px">Catálogo padrão ativo.</div>';
     }
 
     var archBody = root.querySelector('#archetype-body');
     if (archBody) {
-      var archs = state.archetypes || [];
+      var archs = Array.isArray(state.archetype_guide) ? state.archetype_guide : Array.isArray(state.archetypes) ? state.archetypes : [];
       archBody.innerHTML = archs.length
         ? archs.map(function (a) {
-          return '<tr><td>' + core.esc(a.archetype || a.name || '') + '</td><td>' + core.esc(core.modelLabel ? core.modelLabel(a.recommended_model || '') : (a.recommended_model || '—')) + '</td><td>' + core.esc(String(a.samples || 0)) + '</td></tr>';
+          var key = a.task_archetype || a.archetype || a.name || '';
+          var mod = a.recommended_model_id || a.recommended_model || '';
+          var cnt = a.arm_samples ?? a.samples ?? 0;
+          return '<tr><td>' + core.esc(copy.humanizeArchetype(key)) + '</td><td>' + core.esc(core.modelLabel(mod)) + '</td><td class="tabular">' + core.esc(String(cnt)) + '</td></tr>';
         }).join('')
         : '<tr><td colspan="3" class="p-muted" style="text-align:center;padding:12px">Sem dados por tipo de tarefa ainda.</td></tr>';
     }

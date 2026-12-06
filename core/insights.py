@@ -93,7 +93,7 @@ def _account_name_map(state: dict[str, Any]) -> dict[str, str]:
     for acc in accounts:
         if isinstance(acc, dict):
             aid = str(acc.get("id") or "").strip()
-            name = str(acc.get("name") or aid or "Outra conta").strip()
+            name = str(acc.get("label") or acc.get("name") or aid or "Outra conta").strip()
             if aid:
                 out[aid] = name
     return out
@@ -302,7 +302,12 @@ def build_actionable_insights(
 
     concurrency = state.get("pool_concurrency")
     active_count = (
-        _safe_int(concurrency.get("active_chat_count"), 0)
+        _safe_int(
+            concurrency.get("total_active_primary")
+            if concurrency.get("total_active_primary") is not None
+            else concurrency.get("active_chat_count"),
+            0,
+        )
         if isinstance(concurrency, dict)
         else 0
     )

@@ -182,7 +182,9 @@
     const core = ns.core;
     if (!root) return;
     const body = root.querySelector('#price-sync-body');
-    const changes = Array.isArray(diffData && diffData.changes) ? diffData.changes : [];
+    const rawList = (diffData && (diffData.changes || diffData.updates || diffData.diffs)) || [];
+    const changes = Array.isArray(rawList) ? rawList : [];
+    ctx.state.pendingPriceUpdates = changes;
     if (body) {
       if (!changes.length) {
         body.innerHTML = `<div class="p-empty">Sua tabela de preços já está atualizada.</div>`;
@@ -196,9 +198,9 @@
               <tbody>
                 ${changes.map((c) => `
                   <tr>
-                    <td><strong>${core.esc(c.model || c.id || '')}</strong></td>
-                    <td class="tabular">${core.esc(c.before || '—')}</td>
-                    <td class="tabular">${core.esc(c.after || '—')}</td>
+                    <td><strong>${core.esc(c.model || c.model_id || c.id || '')}</strong></td>
+                    <td class="tabular">${core.esc(c.before != null ? c.before : (c.old_input_per_1m != null ? `$${c.old_input_per_1m}` : '—'))}</td>
+                    <td class="tabular">${core.esc(c.after != null ? c.after : (c.new_input_per_1m != null ? `$${c.new_input_per_1m}` : '—'))}</td>
                   </tr>
                 `).join('')}
               </tbody>
@@ -210,14 +212,17 @@
     _open(root, 'price-sync-modal');
   }
 
-  function showToast(ctx, item) {
+  function showToast(ctx, itemOrMsg, kind) {
     const root = ctx.root;
     const core = ns.core;
-    if (!root || !item) return;
+    if (!root || !itemOrMsg) return;
+    const item = typeof itemOrMsg === 'string'
+      ? { title: itemOrMsg, tone: kind || 'brand' }
+      : itemOrMsg;
     const stack = root.querySelector('#toast-stack');
     if (!stack) return;
 
-    const tone = item.tone || 'brand';
+    const tone = item.tone || kind || 'brand';
     const toast = document.createElement('div');
     toast.className = `p-toast p-toast-${tone}`;
     toast.innerHTML = `
@@ -230,9 +235,9 @@
     toast.querySelector('button').addEventListener('click', () => toast.remove());
     stack.appendChild(toast);
 
-    const soundCfg = (ctx.state && ctx.state.settings) || {};
-    if (item.playSound && !soundCfg.quiet_hours_active) {
-      core.playNotificationSound(soundCfg.notification_sound || 'soft', soundCfg.notification_volume);
+    const soundCfg = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
+    if (item.playSound && !(ctx.state && ctx.state.notifications && ctx.state.notifications.quiet_active)) {
+      core.playNotificationSound(soundCfg.soundPreset || 'soft', soundCfg.soundVolume);
     }
 
     setTimeout(() => {
@@ -240,7 +245,7 @@
     }, Number(item.durationMs || 4500));
   }
 
-  function renderNotifications(ctx, notifState) {
+  function renderNotifications(ctx, globalOrNotifState) {
     const root = ctx.root;
     const core = ns.core;
     if (!root) return;
@@ -251,10 +256,15 @@
 
     const tab = (ctx.state && ctx.state.notifTab) || 'active';
     const kind = (ctx.state && ctx.state.notifKind) || 'all';
-    const data = notifState || {};
-    const items = tab === 'history'
-      ? (Array.isArray(data.history) ? data.history : [])
-      : (Array.isArray(data.active) ? data.active : []);
+    const parsed = core.getNotificationLists
+      ? core.getNotificationLists(
+          globalOrNotifState && (globalOrNotifState.notifications !== undefined)
+            ? globalOrNotifState
+            : { notifications: globalOrNotifState }
+        )
+      : { active: [], history: [] };
+    if (ctx.state) ctx.state.lastNotifications = parsed;
+    const items = tab === 'history' ? parsed.history : parsed.active;
 
     const filtered = items.filter((n) => {
       const isPred = String(n.kind || n.category || '').toLowerCase() === 'predictive' || Boolean(n.predictive);
@@ -393,7 +403,7 @@
         const btn = ev.target.closest('#price-sync-apply-btn');
         btn.disabled = true;
         try {
-          await ctx.transport.applyPriceSync();
+          await ctx.transport.applyPriceSync((ctx.state && ctx.state.pendingPriceUpdates) || []);
           _close(root, 'price-sync-modal');
           showToast(ctx, { title: 'Preços atualizados', body: 'Tabela sincronizada com sucesso.', tone: 'ok' });
           if (ctx.refresh) await ctx.refresh();
@@ -407,9 +417,15 @@
 
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
-        ['alerts-drawer-backdrop', 'quick-cal-backdrop', 'price-sync-modal', 'how-modal'].forEach((id) => _close(root, id));
+        closeAll(ctx);
       }
     });
+  }
+
+  function closeAll(ctx) {
+    const root = ctx && ctx.root;
+    if (!root) return;
+    ['alerts-drawer-backdrop', 'quick-cal-backdrop', 'price-sync-modal', 'how-modal'].forEach((id) => _close(root, id));
   }
 
   ns.overlays = {
@@ -420,6 +436,7 @@
     openPriceSyncModal,
     openHowModal,
     openAlertsDrawer,
+    closeAll,
     showToast,
   };
 })();

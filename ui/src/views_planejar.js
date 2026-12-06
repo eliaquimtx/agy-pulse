@@ -96,9 +96,9 @@
                   <button type="button" class="p-seg-btn" data-models-detail="overview">Visão geral</button>
                 </div>
                 <select id="models-priority-sel" class="p-select" aria-label="Prioridade de recomendação">
-                  <option value="equilibrado">Equilibrado</option>
-                  <option value="economico">Economizar cota</option>
-                  <option value="qualidade">Máxima qualidade</option>
+                  <option value="balanced">Equilibrado</option>
+                  <option value="frugal">Economizar cota</option>
+                  <option value="quality">Máxima qualidade</option>
                 </select>
               </div>
             </div>
@@ -198,27 +198,72 @@
     if (elConc) elConc.hidden = m !== 'concurrency';
   }
 
-  function _renderSimResult(root, data) {
+  function _renderSimResult(root, data, mode) {
     const core = ns.core;
     const box = root.querySelector('#sim-result-box');
     if (!box) return;
     box.hidden = false;
 
-    const rec = data.recommended || data.best || {};
+    if (mode === 'concurrency' && data.pools) {
+      const rows = Object.keys(data.pools).map((pk) => {
+        const p = data.pools[pk] || {};
+        const label = pk === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
+        const baseMin = p.baseline_exhaust_minutes_p50 != null ? core.fmtDurationMin(p.baseline_exhaust_minutes_p50) : 'Dura até renovar';
+        const projMin = p.projected_exhaust_minutes_p50 != null ? core.fmtDurationMin(p.projected_exhaust_minutes_p50) : 'Dura até renovar';
+        const breach = p.projected_breach_prob_pct != null ? `${Math.round(Number(p.projected_breach_prob_pct))}%` : '—';
+        return `<tr><td><strong>${label}</strong></td><td class="tabular">${core.esc(baseMin)}</td><td class="tabular">${core.esc(projMin)}</td><td class="tabular">${breach}</td></tr>`;
+      }).join('');
+      box.innerHTML = `
+        <div class="p-banner p-banner-info"><div class="p-banner-body"><strong>Impacto de +${Number(data.hypothetical_chat_count || 0)} chat(s) em paralelo</strong><span>Comparação da autonomia estimada antes e depois de abrir novos chats.</span></div></div>
+        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Pool</th><th>Autonomia atual</th><th>Autonomia projetada</th><th>Risco de zerar antes do reset</th></tr></thead><tbody>${rows}</tbody></table></div>
+      `;
+      return;
+    }
+
+    if (mode === 'batch' && Array.isArray(data.items)) {
+      const totals = data.totals || {};
+      const rows = data.items.map((it, idx) => `
+        <tr>
+          <td><strong>${core.esc(it.prompt_preview || it.prompt_text || `Tarefa ${idx + 1}`)}</strong></td>
+          <td>${core.esc(it.recommended_model_name || core.modelLabel(it.recommended_model_id || ''))}</td>
+          <td class="tabular">${core.fmtUsd(it.usd_p50 ?? it.estimated_cost_usd ?? 0)}</td>
+          <td class="tabular">${it.quota_5h_p50 != null ? `${Number(it.quota_5h_p50).toFixed(1)}%` : '—'}</td>
+        </tr>
+      `).join('');
+      const totQ = totals.quota_5h_p50 != null ? `${Number(totals.quota_5h_p50).toFixed(1)}% da cota de 5h` : '';
+      const split = data.pool_split_suggestion ? ` · ${data.pool_split_suggestion}` : '';
+      box.innerHTML = `
+        <div class="p-banner p-banner-info"><div class="p-banner-body"><strong>Lote de ${data.items.length} tarefa(s)</strong><span>Total estimado: ${core.fmtUsd(totals.usd_p50 || 0)}${totQ ? ` · ${totQ}` : ''}${core.esc(split)}</span></div></div>
+        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Tarefa</th><th>Modelo sugerido</th><th>Custo est.</th><th>Impacto 5h</th></tr></thead><tbody>${rows}</tbody></table></div>
+      `;
+      return;
+    }
+
     const models = Array.isArray(data.models) ? data.models : Array.isArray(data.comparisons) ? data.comparisons : [];
-    const summaryText = data.summary || (rec.model
-      ? `Melhor opção: ${rec.model} (${core.fmtUsd(rec.estimated_cost_usd || rec.cost_usd || 0)} · ~${Math.round(Number(rec.quota_impact_pct || 0))}% da cota de 5h).`
+    const recId = data.recommended_model_id || '';
+    const recModelObj = models.find((m) => (m.model_id || m.model) === recId) || data.recommended || data.best || {};
+    const recName = data.recommended_model_name || recModelObj.display_name || core.modelLabel(recId || recModelObj.model || '');
+    const clsLabel = data.classification && data.classification.category_label ? ` (${data.classification.category_label})` : '';
+    const summaryText = data.summary || (recName && recName !== '—'
+      ? `Melhor opção${clsLabel}: ${recName} · ${core.fmtUsd(recModelObj.usd_p50 ?? recModelObj.estimated_cost_usd ?? 0)} · ~${Number(recModelObj.quota_5h_p50 ?? recModelObj.quota_impact_pct ?? 0).toFixed(1)}% da cota de 5h.`
       : 'Estimativa concluída.');
 
-    const rowsHtml = models.map((m) => `
-      <tr>
-        <td><strong>${core.esc(m.model || m.name || 'Modelo')}</strong></td>
-        <td class="tabular">${core.fmtUsd(m.estimated_cost_usd ?? m.cost_usd ?? 0)}</td>
-        <td class="tabular">${Number.isFinite(Number(m.quota_impact_pct)) ? `${Number(m.quota_impact_pct).toFixed(1)}%` : '—'}</td>
-        <td class="tabular">${Number.isFinite(Number(m.success_prob_pct ?? m.accuracy_pct)) ? `${Math.round(Number(m.success_prob_pct ?? m.accuracy_pct))}%` : '—'}</td>
-        <td>${core.esc(m.note || (m.recommended ? 'Recomendado' : 'Alternativa'))}</td>
-      </tr>
-    `).join('');
+    const rowsHtml = models.map((m) => {
+      const mId = m.model_id || m.model || '';
+      const isRec = Boolean(m.recommended) || (recId && mId === recId);
+      const fpRaw = m.first_pass_rate ?? m.success_prob_pct ?? m.accuracy_pct;
+      const fpPct = fpRaw != null ? (Number(fpRaw) <= 1 ? Number(fpRaw) * 100 : Number(fpRaw)) : NaN;
+      const qImpact = m.quota_5h_p50 ?? m.quota_impact_pct;
+      return `
+        <tr>
+          <td><strong>${core.esc(m.display_name || core.modelLabel(mId || m.name || 'Modelo'))}</strong></td>
+          <td class="tabular">${core.fmtUsd(m.usd_p50 ?? m.estimated_cost_usd ?? m.cost_usd ?? 0)}</td>
+          <td class="tabular">${qImpact != null && Number.isFinite(Number(qImpact)) ? `${Number(qImpact).toFixed(1)}%` : '—'}</td>
+          <td class="tabular">${Number.isFinite(fpPct) ? `${Math.round(fpPct)}%` : '—'}</td>
+          <td><span class="p-badge ${isRec ? 'p-badge-ok' : 'p-badge-neutral'}">${core.esc(m.note || (isRec ? 'Recomendado' : 'Alternativa'))}</span></td>
+        </tr>
+      `;
+    }).join('');
 
     box.innerHTML = `
       <div class="p-banner p-banner-info">
@@ -295,42 +340,106 @@
     const tbody = root.querySelector('#bandit-ranking-body');
     const hub = root.querySelector('#recommendations-hub');
     const badge = root.querySelector('#bandit-progress-badge');
+    const prioSel = root.querySelector('#models-priority-sel');
+    if (prioSel && globalState && globalState.settings && globalState.settings.lambdaProfile) {
+      prioSel.value = globalState.settings.lambdaProfile;
+    }
 
-    const routing = (globalState && globalState.routing) || {};
-    const guides = Array.isArray(routing.archetypes) ? routing.archetypes : Array.isArray(routing.recommendations) ? routing.recommendations : [];
-    const selectedArch = ctx.state.selectedArchetype || (guides[0] && guides[0].archetype) || '';
+    const detail = ctx.state.modelsDetail || 'task';
+    const hier = (globalState && globalState.hierarchical_guide) || {};
+    const catMeta = hier.category_meta || {};
+    const rawGuides = detail === 'task' && Array.isArray(hier.task_categories) && hier.task_categories.length
+      ? hier.task_categories
+      : detail === 'stage' && Array.isArray(hier.step_categories) && hier.step_categories.length
+        ? hier.step_categories
+        : Array.isArray(globalState && globalState.archetype_guide) && globalState.archetype_guide.length
+          ? globalState.archetype_guide
+          : Array.isArray(hier.archetypes) ? hier.archetypes : [];
+
+    const guides = rawGuides.map((g) => {
+      const key = g.task_archetype || g.category_key || g.scope_key || g.archetype || g.key || 'general';
+      const meta = catMeta[key] || {};
+      return {
+        key,
+        label: g.category_label || meta.label || copy.humanizeArchetype(key),
+        tier: g.recommended_tier || g.tier || 'T2',
+        modelId: g.recommended_model_id || g.recommended_model || g.model || '',
+        samples: Number(g.arm_samples ?? g.samples ?? 0),
+        quotaPerTask: g.estimated_quota_5h_per_task_pct,
+        reason: g.reason || (g.arm_samples ? `${g.arm_samples} tarefas observadas` : 'Baseado no catálogo inicial'),
+      };
+    });
+
+    const selectedKey = ctx.state.selectedArchetype || (guides[0] && guides[0].key) || '';
 
     if (grid) {
       if (!guides.length) {
         grid.innerHTML = `<div class="p-empty">Continue usando os agentes para montar seu guia personalizado por tipo de tarefa.</div>`;
       } else {
-        grid.innerHTML = guides.map((g) => {
-          const arch = g.archetype || g.key || 'general';
-          const isSel = arch === selectedArch;
+        grid.innerHTML = guides.slice(0, 12).map((g) => {
+          const isSel = g.key === selectedKey;
+          const qHint = g.quotaPerTask != null ? ` · ~${Number(g.quotaPerTask).toFixed(1)}% da cota 5h` : '';
           return `
-            <button type="button" class="p-card p-guide-card ${isSel ? 'is-active' : ''}" data-select-archetype="${core.esc(arch)}">
+            <button type="button" class="p-card p-guide-card ${isSel ? 'is-active' : ''}" data-select-archetype="${core.esc(g.key)}">
               <div class="p-guide-top">
-                <strong>${core.esc(copy.humanizeArchetype(arch))}</strong>
-                <span class="p-badge p-badge-brand">${core.esc(copy.humanizeTier(g.tier || 'T2'))}</span>
+                <strong>${core.esc(g.label)}</strong>
+                <span class="p-badge p-badge-brand">${core.esc(copy.humanizeTier(g.tier))}</span>
               </div>
-              <div class="p-guide-model">${core.esc(g.recommended_model || g.model || 'Automático')}</div>
-              <span class="p-subtle">${core.esc(g.reason || `${Number(g.samples || 0)} amostras no histórico`)}</span>
+              <div class="p-guide-model">${core.esc(core.modelLabel(g.modelId) || 'Automático')}</div>
+              <span class="p-subtle">${core.esc(g.reason + qHint)}</span>
             </button>
           `;
         }).join('');
       }
     }
 
-    const activeGuide = guides.find((g) => (g.archetype || g.key) === selectedArch) || guides[0] || null;
-    const ranking = (activeGuide && Array.isArray(activeGuide.ranking) && activeGuide.ranking) || (Array.isArray(routing.ranking) ? routing.ranking : []);
+    const activeGuide = guides.find((g) => g.key === selectedKey) || guides[0] || null;
+    const matrix = Array.isArray(globalState && globalState.archetype_matrix) ? globalState.archetype_matrix : [];
+    let rows = activeGuide ? matrix.filter((r) => r.task_archetype === activeGuide.key) : [];
+    if (!rows.length) {
+      // Aggregate across all archetypes by model_id so the table & efficiency map always show real data
+      const byModel = {};
+      matrix.forEach((r) => {
+        const mid = r.model_id || '';
+        if (!mid) return;
+        if (!byModel[mid]) byModel[mid] = { model_id: mid, task_count: 0, fp_sum: 0, usd_sum: 0 };
+        const cnt = Number(r.task_count || 0);
+        byModel[mid].task_count += cnt;
+        byModel[mid].fp_sum += Number(r.first_pass_rate || 0) * cnt;
+        byModel[mid].usd_sum += Number(r.avg_usd || 0) * cnt;
+      });
+      rows = Object.keys(byModel).map((mid) => {
+        const agg = byModel[mid];
+        const denom = Math.max(1, agg.task_count);
+        return {
+          model_id: mid,
+          task_count: agg.task_count,
+          first_pass_rate: agg.fp_sum / denom,
+          avg_usd: agg.usd_sum / denom,
+        };
+      });
+    }
+
+    const ranking = rows.map((r) => {
+      const mid = r.model_id || r.model || '';
+      const fp = Number(r.first_pass_rate ?? r.accuracy_pct ?? 0);
+      return {
+        model: core.modelLabel(mid),
+        model_id: mid,
+        accuracy_pct: fp <= 1 ? fp * 100 : fp,
+        avg_cost_usd: Number(r.avg_usd ?? r.avg_cost_usd ?? r.cost_usd ?? 0),
+        samples: Number(r.task_count ?? r.samples ?? 0),
+        recommended: Boolean(activeGuide && activeGuide.modelId && mid === activeGuide.modelId),
+      };
+    }).sort((a, b) => b.samples - a.samples);
 
     if (hub) {
       hub.textContent = activeGuide
-        ? `Comparativo para ${copy.humanizeArchetype(activeGuide.archetype || activeGuide.key)}`
+        ? `Comparativo para ${activeGuide.label}`
         : 'Comparativo geral dos modelos usados recentemente';
     }
     if (badge) {
-      const totalSamples = ranking.reduce((acc, r) => acc + Number(r.samples || r.count || 0), 0);
+      const totalSamples = ranking.reduce((acc, r) => acc + Number(r.samples || 0), 0);
       badge.textContent = totalSamples >= 15 ? `Confiável (${totalSamples} amostras)` : `Aprendendo (${totalSamples} amostras)`;
     }
     if (tbody) {
@@ -339,17 +448,17 @@
       } else {
         tbody.innerHTML = ranking.map((r) => `
           <tr>
-            <td><strong>${core.esc(r.model || r.name || 'Modelo')}</strong></td>
-            <td class="tabular">${Number.isFinite(Number(r.accuracy_pct ?? r.success_rate_pct)) ? `${Math.round(Number(r.accuracy_pct ?? r.success_rate_pct))}%` : '—'}</td>
-            <td class="tabular">${core.fmtUsd(r.avg_cost_usd ?? r.cost_usd ?? 0)}</td>
-            <td class="tabular">${Number(r.samples || r.count || 0)}</td>
+            <td><strong>${core.esc(r.model || 'Modelo')}</strong></td>
+            <td class="tabular">${Number.isFinite(r.accuracy_pct) ? `${Math.round(r.accuracy_pct)}%` : '—'}</td>
+            <td class="tabular">${core.fmtUsd(r.avg_cost_usd)}</td>
+            <td class="tabular">${r.samples}</td>
             <td><span class="p-badge ${r.recommended ? 'p-badge-ok' : 'p-badge-neutral'}">${r.recommended ? 'Recomendado' : 'Observado'}</span></td>
           </tr>
         `).join('');
       }
     }
 
-    _renderParetoSvg(root, ranking.length ? ranking : routing.pareto_points || []);
+    _renderParetoSvg(root, ranking);
   }
 
   function _renderRunway(root, globalState) {
@@ -359,7 +468,8 @@
     const plansEl = root.querySelector('#pred-burndown-list');
 
     const accounts = Array.isArray(globalState && globalState.accounts) ? globalState.accounts : [];
-    const runwayMap = (globalState && globalState.runway_by_account) || {};
+    const activeId = (globalState && globalState.active_account_id) || '';
+    const predRunway = (globalState && globalState.predictions && globalState.predictions.runway_by_pool) || {};
 
     if (tracksEl) {
       if (!accounts.length) {
@@ -367,17 +477,20 @@
       } else {
         tracksEl.innerHTML = accounts.map((acc) => {
           const accId = acc.id || acc.account_id || '';
-          const accName = acc.display_name || acc.name || accId;
-          const pools = acc.pools || acc.quota || {};
+          const accName = acc.label || acc.display_name || acc.name || accId;
+          const isActive = accId === activeId;
           const rows = ['gemini', 'claude_gpt'].map((poolKey) => {
-            const pData = pools[poolKey] || {};
-            const win5h = pData['5h'] || pData.w5h || {};
-            const pct = Number(win5h.estimated_remaining_pct);
-            const rw = (runwayMap[accId] && runwayMap[accId][poolKey]) || pData.runway || {};
+            const wins = core.getAccountQuotaWindows(globalState, accId, poolKey);
+            const win5h = wins.win5h || {};
+            const pct = win5h.estimated_remaining_pct != null ? Number(win5h.estimated_remaining_pct) : NaN;
+            const rw = isActive ? (predRunway[poolKey] || {}) : {};
             const rwInfo = copy.humanizeRunway(rw, win5h);
             const resetInfo = copy.humanizeReset(win5h);
             const surplus = Number(rw.surplus_pct_at_reset);
-            const resetMarkerPct = Number.isFinite(Number(rw.reset_marker_pct)) ? Math.max(10, Math.min(95, Number(rw.reset_marker_pct))) : 75;
+            const hoursLeft = Number(rw.hours_to_reset);
+            const resetMarkerPct = Number.isFinite(hoursLeft) && hoursLeft > 0
+              ? Math.max(12, Math.min(95, 100 - (hoursLeft / 5) * 100))
+              : 75;
             return `
               <div class="p-runway-row">
                 <div class="p-runway-head">
@@ -386,14 +499,14 @@
                 </div>
                 <div class="p-runway-track">
                   <div class="p-bar-fill p-fill-${rwInfo.tone}" style="width:${Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0}%"></div>
-                  <span class="p-runway-marker" style="left:${resetMarkerPct}%" title="Horário estimado de renovação"></span>
+                  <span class="p-runway-marker" style="left:${resetMarkerPct.toFixed(0)}%" title="Progresso da janela até renovação"></span>
                 </div>
               </div>
             `;
           }).join('');
           return `
             <div class="p-card p-stack">
-              <strong>${core.esc(accName)}</strong>
+              <div class="p-row-between"><strong>${core.esc(accName)}</strong>${isActive ? '<span class="p-badge p-badge-brand">Ativa</span>' : ''}</div>
               ${rows}
             </div>
           `;
@@ -402,22 +515,27 @@
     }
 
     if (plansEl) {
-      const plans = Array.isArray(globalState && globalState.active_plans) ? globalState.active_plans : [];
+      const plans = Array.isArray(globalState && globalState.predictions && globalState.predictions.active_plans_burndown)
+        ? globalState.predictions.active_plans_burndown
+        : Array.isArray(globalState && globalState.active_plans) ? globalState.active_plans : [];
       if (!plans.length) {
         plansEl.innerHTML = `<div class="p-empty">Nenhum plano ativo detectado no momento.</div>`;
       } else {
         plansEl.innerHTML = plans.map((pl) => {
-          const pct = Math.max(0, Math.min(100, Number(pl.progress_pct || 0)));
+          const steps = Array.isArray(pl.steps) ? pl.steps : [];
+          const remSteps = Number(pl.remaining_steps_count ?? steps.length);
+          const estPct = Number(pl.total_remaining_plan_pct_p50 ?? 0);
+          const pct = Number.isFinite(Number(pl.progress_pct)) ? Number(pl.progress_pct) : Math.max(8, Math.min(100, estPct));
           return `
             <div class="p-card p-stack">
               <div class="p-quota-row-top">
-                <strong>${core.esc(pl.title || pl.name || 'Plano')}</strong>
-                <span class="tabular p-muted">${Math.round(pct)}%</span>
+                <strong>${core.esc(pl.chat_label || pl.title || pl.name || 'Plano ativo')}</strong>
+                <span class="tabular p-muted">${remSteps} etapa(s) restante(s) · ~${estPct.toFixed(1)}% da cota 5h</span>
               </div>
               <div class="p-bar">
-                <div class="p-bar-fill p-fill-brand" style="width:${pct}%"></div>
+                <div class="p-bar-fill p-fill-brand" style="width:${Math.max(0, Math.min(100, pct))}%"></div>
               </div>
-              <span class="p-subtle">${core.esc(pl.eta_label || pl.status || 'Em andamento')}</span>
+              <span class="p-subtle">${core.esc(pl.project_scope ? `Projeto: ${pl.project_scope}` : (pl.eta_label || 'Em andamento'))}</span>
             </div>
           `;
         }).join('');
@@ -463,27 +581,28 @@
         const useAi = Boolean(ev.target.closest('#sim-run-ai-btn'));
         const btn = ev.target.closest('button');
         const mode = ctx.state.simMode || 'single';
-        const prompt = mode === 'batch'
-          ? (root.querySelector('#sim-batch-text') || {}).value || ''
-          : (root.querySelector('#sim-prompt-text') || {}).value || '';
+        const rawSingle = (root.querySelector('#sim-prompt-text') || {}).value || '';
+        const rawBatch = (root.querySelector('#sim-batch-text') || {}).value || '';
         const parallelChats = Number((root.querySelector('#sim-parallel-count') || {}).value || 2);
         const pool = (root.querySelector('#sim-pool-sel') || {}).value || 'gemini';
-        const priority = (root.querySelector('#sim-priority-sel') || {}).value || 'equilibrado';
         const complexity = (root.querySelector('#sim-complexity-sel') || {}).value || 'auto';
 
         if (!ctx.transport) return;
+        const payload = { mode, pool, use_llm_refiner: useAi };
+        if (mode === 'batch') {
+          payload.prompts = rawBatch.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        } else if (mode === 'concurrency') {
+          payload.extra_chats = parallelChats;
+        } else {
+          payload.prompt_text = rawSingle;
+          if (complexity !== 'auto') {
+            payload.manual_override = { complexity_scale: complexity === 'small' ? 'S' : complexity === 'large' ? 'L' : 'M' };
+          }
+        }
         btn.disabled = true;
         try {
-          const res = await ctx.transport.simulatePrompt({
-            mode,
-            prompt,
-            parallel_chats: parallelChats,
-            pool,
-            priority,
-            complexity,
-            use_llm_refiner: useAi,
-          });
-          _renderSimResult(root, res || {});
+          const res = await ctx.transport.simulatePrompt(payload);
+          _renderSimResult(root, res || {}, mode);
         } catch (err) {
           if (ctx.showToast) {
             ctx.showToast({ title: 'Falha na simulação', body: String(err.message || err), tone: 'danger' });
@@ -503,9 +622,9 @@
 
     root.addEventListener('change', async (ev) => {
       if (ev.target && ev.target.id === 'models-priority-sel' && ctx.transport) {
-        const profile = ev.target.value || 'equilibrado';
+        const profile = ev.target.value || 'balanced';
         try {
-          await ctx.transport.updateSettings({ lambda_profile: profile });
+          await ctx.transport.updateSettings({ lambdaProfile: profile });
           if (ctx.refresh) await ctx.refresh();
         } catch (_) {}
       }

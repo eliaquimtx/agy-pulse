@@ -10,17 +10,25 @@
   const ns = (window.__AgyPulseInternal = window.__AgyPulseInternal || {});
 
   const TAB_MIGRATION = {
+    now: { tab: 'hoje' },
     agora: { tab: 'hoje' },
     hoje: { tab: 'hoje' },
+    predict: { tab: 'planejar', sub: 'sim' },
     simulador: { tab: 'planejar', sub: 'sim' },
+    rec: { tab: 'planejar', sub: 'models' },
     roteamento: { tab: 'planejar', sub: 'models' },
     previsoes: { tab: 'planejar', sub: 'runway' },
     planejar: { tab: 'planejar', sub: 'sim' },
+    explore: { tab: 'historico' },
+    longterm: { tab: 'historico' },
     explorador: { tab: 'historico' },
     historico: { tab: 'historico' },
+    accounts: { tab: 'contas' },
     contas: { tab: 'contas' },
+    settings: { tab: 'ajustes' },
     config: { tab: 'ajustes' },
     ajustes: { tab: 'ajustes' },
+    methodology: { tab: 'hoje', openHow: true },
     metodologia: { tab: 'hoje', openHow: true },
   };
 
@@ -136,13 +144,14 @@
     if (!count || !Number.isFinite(mae)) {
       return 'Aprendendo com seu uso';
     }
+    const accPct = Math.max(0, Math.min(100, 100 - Math.abs(mae))).toFixed(1);
     if (mae <= 4) {
-      return `Alta precisão (±${mae.toFixed(1)} pp em ${count} ciclos)`;
+      return `Alta precisão (~${accPct}% em ${count} conferências)`;
     }
     if (mae <= 9) {
-      return `Boa precisão (±${mae.toFixed(1)} pp em ${count} ciclos)`;
+      return `Boa precisão (~${accPct}% em ${count} conferências)`;
     }
-    return `Calibrando estimativa (±${mae.toFixed(1)} pp em ${count} ciclos)`;
+    return `Calibrando estimativa (~${accPct}% em ${count} conferências)`;
   }
 
   ns.copy = {
@@ -179,6 +188,52 @@
       }
     }
     return res || {};
+  }
+
+  function _normalizeSwitchPayload(payload) {
+    if (typeof payload === 'string') {
+      return { target_account_id: payload };
+    }
+    const p = payload || {};
+    return {
+      target_account_id: p.target_account_id || p.account_id || p.id || '',
+      exhausted_window: p.exhausted_window || '',
+      pool: p.pool || 'gemini',
+      note: p.note || '',
+    };
+  }
+
+  function _normalizeUpsertPayload(payload) {
+    const p = payload || {};
+    return {
+      account_id: p.account_id || p.id || '',
+      label: p.label || p.name || '',
+      color_token: p.color_token || '',
+      plan_tier: p.plan_tier || '',
+    };
+  }
+
+  function _normalizeCalibratePayload(payload) {
+    const p = payload || {};
+    const out = {
+      account_id: p.account_id || '',
+      pool: p.pool || 'gemini',
+      window_type: p.window_type || p.window || '5h',
+      reset_only: Boolean(p.reset_only),
+    };
+    if (p.remaining_fraction !== undefined && p.remaining_fraction !== null) {
+      out.remaining_fraction = Math.max(0, Math.min(1, Number(p.remaining_fraction)));
+    } else if (p.remaining_pct !== undefined && p.remaining_pct !== null && p.remaining_pct !== '') {
+      out.remaining_fraction = Math.max(0, Math.min(1, Number(p.remaining_pct) / 100));
+    } else {
+      out.remaining_fraction = 1.0;
+    }
+    if (p.reset_time) {
+      out.reset_time = String(p.reset_time);
+    } else if (Number(p.reset_in_sec) > 0) {
+      out.reset_time = new Date(Date.now() + Number(p.reset_in_sec) * 1000).toISOString();
+    }
+    return out;
   }
 
   function _createMcpTransport() {
@@ -272,34 +327,38 @@
       }, 4000);
     }
 
-    return {
+    const mcpApi = {
       mode: 'mcp',
       init,
       getGlobal: (conversationId) =>
         callTool('app_get_dashboard', conversationId ? { conversation_id: conversationId } : {}),
       getChat: (conversationId) =>
         callTool('app_get_dashboard', conversationId ? { conversation_id: conversationId } : {}),
-      switchAccount: (payload) => callTool('app_switch_account', payload),
-      upsertAccount: (payload) => callTool('app_upsert_account', payload),
-      calibrateQuota: (payload) => callTool('app_calibrate_quota', payload),
-      deleteCalibration: (id) => callTool('app_delete_calibration', { id }),
-      resolveAnomaly: (payload) => callTool('app_resolve_quota_anomaly', payload),
-      updateSettings: (patch) => callTool('app_update_settings', patch),
+      switchAccount: (payload) => callTool('app_switch_account', _normalizeSwitchPayload(payload)),
+      upsertAccount: (payload) => callTool('app_upsert_account', _normalizeUpsertPayload(payload)),
+      calibrateQuota: (payload) => callTool('app_calibrate_quota', _normalizeCalibratePayload(payload)),
+      deleteCalibration: (id) => callTool('app_delete_calibration', { snapshot_id: Number(id) }),
+      resolveAnomaly: (payload) => callTool('app_resolve_quota_anomaly', payload || {}),
+      updateSettings: (patch) => callTool('app_update_settings', { patch: patch || {} }),
       togglePopup: () => callTool('app_toggle_popup', {}),
       refreshModels: () => callTool('app_start_model_refresh', {}),
       previewPriceSync: () => callTool('app_preview_price_sync', {}),
-      applyPriceSync: () => callTool('app_apply_price_sync', {}),
-      getRecommendation: (params) => callTool('app_get_recommendation', params),
-      queryExplorer: (params) => callTool('app_explore_tasks', params),
-      queryLongTerm: (horizon) => callTool('app_long_term_analytics', { horizon }),
+      applyPriceSync: (updates) =>
+        callTool('app_apply_price_sync', { updates: Array.isArray(updates) ? updates : [] }),
+      getRecommendation: (params) => callTool('app_get_recommendation', params || {}),
+      queryExplorer: (params) => callTool('app_explore_tasks', params || {}),
+      queryLongTerm: (horizon) => callTool('app_long_term_analytics', { horizon: horizon || '12m' }),
       submitTaskFeedback: (taskId, rating) =>
-        callTool('app_task_feedback', { task_id: taskId, rating }),
-      notifAction: (payload) => callTool('app_notification_action', payload),
-      simulatePrompt: (payload) => callTool('app_simulate_prompt', payload),
-      testLlmRefiner: (payload) => callTool('app_test_llm_refiner', payload),
+        callTool('app_task_feedback', { task_id: Number(taskId), rating: Number(rating) }),
+      notifAction: (payload) => callTool('app_notification_action', payload || {}),
+      simulatePrompt: (payload) => callTool('app_simulate_prompt', payload || {}),
+      testLlmRefiner: (payload) => callTool('app_test_llm_refiner', payload || {}),
       refineHistory: () => callTool('app_refine_history', {}),
       restartPlugin: () => callTool('app_reload_plugin', {}),
     };
+    mcpApi.getState = mcpApi.getGlobal;
+    mcpApi.launchHud = mcpApi.togglePopup;
+    return mcpApi;
   }
 
   function _createHttpTransport() {
@@ -359,36 +418,46 @@
       }
     }
 
-    return {
+    const httpApi = {
       mode: 'http',
       init,
+      get: (path) => req(path),
+      post: (path, body) => req(path, { method: 'POST', body: JSON.stringify(body || {}) }),
       getGlobal: (conversationId) =>
         req(`/api/global${qs(conversationId ? { conversation_id: conversationId } : null)}`),
       getChat: (conversationId) =>
-        req(`/api/chat${qs(conversationId ? { conversation_id: conversationId } : null)}`),
+        req(`/api/chat${qs(conversationId ? { conversationId } : null)}`),
       switchAccount: (payload) =>
-        req('/api/accounts/switch', { method: 'POST', body: JSON.stringify(payload || {}) }),
+        req('/api/accounts/switch', { method: 'POST', body: JSON.stringify(_normalizeSwitchPayload(payload)) }),
       upsertAccount: (payload) =>
-        req('/api/accounts/upsert', { method: 'POST', body: JSON.stringify(payload || {}) }),
+        req('/api/accounts/upsert', { method: 'POST', body: JSON.stringify(_normalizeUpsertPayload(payload)) }),
       calibrateQuota: (payload) =>
-        req('/api/quota/calibrate', { method: 'POST', body: JSON.stringify(payload || {}) }),
+        req('/api/quota/calibrate', { method: 'POST', body: JSON.stringify(_normalizeCalibratePayload(payload)) }),
       deleteCalibration: (id) =>
-        req('/api/quota/delete-calibration', { method: 'POST', body: JSON.stringify({ id }) }),
+        req('/api/quota/delete-calibration', {
+          method: 'POST',
+          body: JSON.stringify({ id: Number(id), snapshot_id: Number(id) }),
+        }),
       resolveAnomaly: (payload) =>
         req('/api/quota/resolve-anomaly', { method: 'POST', body: JSON.stringify(payload || {}) }),
       updateSettings: (patch) =>
         req('/api/settings', { method: 'POST', body: JSON.stringify(patch || {}) }),
       togglePopup: () => req('/api/popup/toggle', { method: 'POST', body: '{}' }),
       refreshModels: () => req('/api/models/refresh', { method: 'POST', body: '{}' }),
-      previewPriceSync: () => req('/api/pricing/sync-preview'),
-      applyPriceSync: () => req('/api/pricing/sync-apply', { method: 'POST', body: '{}' }),
+      previewPriceSync: () => req('/api/pricing/sync-preview', { method: 'POST', body: '{}' }),
+      applyPriceSync: (updates) =>
+        req('/api/pricing/sync-apply', {
+          method: 'POST',
+          body: JSON.stringify({ updates: Array.isArray(updates) ? updates : [] }),
+        }),
       getRecommendation: (params) => req(`/api/recommendation${qs(params)}`),
-      queryExplorer: (params) => req(`/api/explore${qs(params)}`),
-      queryLongTerm: (horizon) => req(`/api/long-term${qs({ horizon })}`),
+      queryExplorer: (params) =>
+        req('/api/explore', { method: 'POST', body: JSON.stringify(params || {}) }),
+      queryLongTerm: (horizon) => req(`/api/long-term${qs({ horizon: horizon || '12m' })}`),
       submitTaskFeedback: (taskId, rating) =>
         req('/api/tasks/feedback', {
           method: 'POST',
-          body: JSON.stringify({ task_id: taskId, rating }),
+          body: JSON.stringify({ task_id: Number(taskId), rating: Number(rating) }),
         }),
       notifAction: (payload) =>
         req('/api/notifications/action', { method: 'POST', body: JSON.stringify(payload || {}) }),
@@ -399,6 +468,9 @@
       refineHistory: () => req('/api/predict/refine-history', { method: 'POST', body: '{}' }),
       restartPlugin: () => req('/api/plugin/restart', { method: 'POST', body: '{}' }),
     };
+    httpApi.getState = httpApi.getGlobal;
+    httpApi.launchHud = httpApi.togglePopup;
+    return httpApi;
   }
 
   ns.createTransport = function createTransport(mode) {
@@ -529,16 +601,91 @@
     return resolved;
   }
 
+  function accountLabel(state, accountId) {
+    const id = String(accountId || '').trim();
+    if (!id) return '—';
+    const accs = Array.isArray(state && state.accounts) ? state.accounts : [];
+    for (let i = 0; i < accs.length; i++) {
+      const a = accs[i];
+      if (a && (a.id === id || a.account_id === id)) {
+        return String(a.label || a.display_name || a.name || id);
+      }
+    }
+    const lq = Array.isArray(state && state.live_quota) ? state.live_quota : [];
+    for (let i = 0; i < lq.length; i++) {
+      if (lq[i] && lq[i].account_id === id && lq[i].label) {
+        return String(lq[i].label);
+      }
+    }
+    return id;
+  }
+
+  function modelLabel(modelId) {
+    const raw = String(modelId || '').trim();
+    if (!raw) return '—';
+    const cleaned = raw.replace(/_/g, '-').split('/').pop();
+    const parts = cleaned.split('-').filter(Boolean);
+    return parts
+      .map((p) => (p === 'gpt' || p === 'oss' ? p.toUpperCase() : p.charAt(0).toUpperCase() + p.slice(1)))
+      .join(' ');
+  }
+
+  function getAccountQuotaWindows(state, accountId, pool) {
+    const p = pool === 'claude_gpt' ? 'claude_gpt' : 'gemini';
+    const lq = Array.isArray(state && state.live_quota) ? state.live_quota : [];
+    const entry = lq.find((e) => e && e.account_id === accountId);
+    let win5h = null;
+    let winWeekly = null;
+    if (entry && Array.isArray(entry.windows)) {
+      win5h = entry.windows.find((w) => w && w.pool === p && (w.window_type === '5h' || !w.window_type)) || null;
+      winWeekly = entry.windows.find((w) => w && w.pool === p && (w.window_type === 'weekly' || w.window_type === '7d')) || null;
+    }
+    if (!win5h && !winWeekly) {
+      const accs = Array.isArray(state && state.accounts) ? state.accounts : [];
+      const acc = accs.find((a) => a && (a.id === accountId || a.account_id === accountId));
+      const pData = acc && ((acc.pools && acc.pools[p]) || (acc.quota && acc.quota[p]));
+      if (pData && typeof pData === 'object') {
+        win5h = pData['5h'] || pData.w5h || (pData.pct_remaining != null ? { estimated_remaining_pct: pData.pct_remaining } : null);
+        winWeekly = pData.weekly || pData['7d'] || null;
+      }
+    }
+    return { win5h: win5h || {}, winWeekly: winWeekly || {} };
+  }
+
+  function getNotificationLists(state) {
+    const raw = state && state.notifications;
+    if (Array.isArray(raw)) {
+      const active = raw.filter((n) => n && !n.dismissed);
+      const history = raw.filter((n) => n && n.dismissed);
+      const unreadCount = active.filter((n) => !n.read).length;
+      return { active, history, unreadCount, raw: {} };
+    }
+    if (raw && typeof raw === 'object') {
+      const active = Array.isArray(raw.items) ? raw.items : Array.isArray(raw.active) ? raw.active : [];
+      const history = Array.isArray(raw.history) ? raw.history : [];
+      const unreadCount = Number.isFinite(Number(raw.unread_count))
+        ? Number(raw.unread_count)
+        : active.filter((n) => n && !n.read).length;
+      return { active, history, unreadCount, raw };
+    }
+    return { active: [], history: [], unreadCount: 0, raw: {} };
+  }
+
   ns.core = {
     esc,
     fmtK,
     fmtUsd,
+    fmtMoney: fmtUsd,
     fmtPct,
     fmtDurationMin,
     fmtResetDuration,
     fmtSpDateTime,
     playNotificationSound,
     applyThemePreference,
+    accountLabel,
+    modelLabel,
+    getAccountQuotaWindows,
+    getNotificationLists,
   };
 })();
 
@@ -835,9 +982,9 @@
     }
 
     const anomEl = root.querySelector('#quota-anomaly-banner');
-    const anom = globalState && globalState.quota_anomaly;
+    const anom = globalState && (globalState.pending_quota_anomaly || globalState.quota_anomaly);
     if (anomEl) {
-      if (anom && anom.active) {
+      if (anom && (anom.active !== false)) {
         anomEl.hidden = false;
         anomEl.innerHTML = `
           <div class="p-banner-body">
@@ -873,6 +1020,7 @@
     const accounts = Array.isArray(globalState && globalState.accounts) ? globalState.accounts : [];
     const activeId = (globalState && globalState.active_account_id) || '';
     const runwayMap = (globalState && globalState.runway_by_account) || {};
+    const predRunway = (globalState && globalState.predictions && globalState.predictions.runway_by_pool) || {};
 
     if (!accounts.length) {
       grid.innerHTML = `<div class="p-empty">Nenhuma conta cadastrada ainda. Abra <strong>Contas</strong> para adicionar suas contas.</div>`;
@@ -884,15 +1032,14 @@
     let calibratedCount = 0;
     const cardsHtml = accounts.map((acc) => {
       const accId = acc.id || acc.account_id || '';
-      const accName = acc.display_name || acc.name || accId || 'Conta';
+      const accName = acc.label || acc.display_name || acc.name || accId || 'Conta';
       const isActive = accId === activeId || Boolean(acc.is_active);
-      const pools = acc.pools || acc.quota || {};
-      const poolData = pools[pool] || {};
-      const win5h = poolData['5h'] || poolData.w5h || poolData.short || {};
-      const winW = poolData.weekly || poolData['7d'] || poolData.week || {};
+      const wins = core.getAccountQuotaWindows(globalState, accId, pool);
+      const win5h = wins.win5h || {};
+      const winW = wins.winWeekly || {};
 
-      const pct5h = Number(win5h.estimated_remaining_pct);
-      const pctW = Number(winW.estimated_remaining_pct);
+      const pct5h = win5h.estimated_remaining_pct != null ? Number(win5h.estimated_remaining_pct) : NaN;
+      const pctW = winW.estimated_remaining_pct != null ? Number(winW.estimated_remaining_pct) : NaN;
       if (Number.isFinite(pct5h)) {
         totalPct5h += Math.max(0, Math.min(100, pct5h));
         calibratedCount += 1;
@@ -900,7 +1047,7 @@
 
       const reset5h = copy.humanizeReset(win5h);
       const resetW = copy.humanizeReset(winW);
-      const runwayObj = (runwayMap[accId] && runwayMap[accId][pool]) || poolData.runway || null;
+      const runwayObj = (runwayMap[accId] && runwayMap[accId][pool]) || (isActive ? predRunway[pool] : null) || null;
       const runwayInfo = copy.humanizeRunway(runwayObj, win5h);
       const tone5h = _toneClass(pct5h);
       const toneW = _toneClass(pctW);
@@ -980,14 +1127,20 @@
     }
     grid.innerHTML = insights.slice(0, 4).map((item) => {
       const sev = String(item.severity || 'info').toLowerCase();
-      const tone = sev === 'danger' || sev === 'critical' ? 'danger' : sev === 'warn' || sev === 'warning' ? 'warn' : sev === 'ok' || sev === 'success' ? 'ok' : 'brand';
+      const tone = sev === 'danger' || sev === 'critical' ? 'danger' : sev === 'warn' || sev === 'warning' ? 'warn' : sev === 'ok' || sev === 'success' ? 'ok' : 'pred';
+      const btnLabel = item.action_label || item.cta_label || '';
+      const btnTarget = item.action_target || item.action || '';
       return `
         <div class="p-card p-insight-card p-insight-${tone}">
-          <div class="p-insight-body">
+          <div class="p-insight-body" style="width:100%">
+            <div class="p-row-between" style="margin-bottom:4px">
+              ${item.badge ? `<span class="p-badge p-badge-${tone}">${core.esc(item.badge)}</span>` : '<span></span>'}
+              ${item.metric ? `<span class="p-subtle tabular" style="font-weight:600">${core.esc(item.metric)}</span>` : ''}
+            </div>
             <strong class="p-insight-title">${core.esc(item.title || 'Dica de uso')}</strong>
             <p class="p-muted">${core.esc(item.body || item.message || '')}</p>
           </div>
-          ${item.cta_label ? `<button type="button" class="p-btn p-btn-secondary p-btn-xs" data-insight-action="${core.esc(item.action || '')}">${core.esc(item.cta_label)}</button>` : ''}
+          ${btnLabel ? `<button type="button" class="p-btn p-btn-secondary p-btn-xs" data-insight-action="${core.esc(btnTarget)}">${core.esc(btnLabel)}</button>` : ''}
         </div>
       `;
     }).join('');
@@ -1001,33 +1154,40 @@
       if (el) el.textContent = val;
     };
 
-    const activeMin = Number(kpis.active_minutes || kpis.active_time_min || 0);
+    const activeMin = kpis.total_active_hours != null
+      ? Number(kpis.total_active_hours) * 60
+      : Number(kpis.active_minutes || kpis.active_time_min || 0);
     setText('kpi-active-hours', activeMin > 0 ? core.fmtDurationMin(activeMin) : '0min');
-    setText('kpi-active-sub', `${Number(kpis.tasks_count || kpis.total_tasks || 0)} tarefas registradas`);
+    setText('kpi-active-sub', `${Number(kpis.total_tasks || kpis.tasks_count || 0)} tarefas registradas`);
 
-    const savedUsd = Number(kpis.savings_usd || kpis.estimated_savings_usd || 0);
-    const savedCycles = Number(kpis.cycles_saved || 0);
+    const savedUsd = Number(kpis.total_savings_usd ?? kpis.savings_usd ?? kpis.estimated_savings_usd ?? 0);
+    const savedQuotaPct = Number(kpis.total_savings_quota_pct_5h || 0);
+    const savedCycles = Number(kpis.cycles_saved || (savedQuotaPct > 0 ? savedQuotaPct / 100 : 0));
     setText('kpi-savings', core.fmtUsd(savedUsd));
-    setText('kpi-savings-sub', savedCycles > 0 ? `~${savedCycles.toFixed(1)} ciclos poupados` : 'Via roteamento e cache');
+    setText('kpi-savings-sub', savedCycles > 0 ? `~${savedCycles.toFixed(1)} ciclos de 5h poupados` : 'Via escolha de modelo e cache');
 
-    const cachePct = Number(kpis.cache_hit_pct ?? kpis.cache_reuse_pct);
+    const rawCache = kpis.avg_cache_hit_ratio ?? kpis.cache_hit_pct ?? kpis.cache_reuse_pct;
+    const cachePct = rawCache != null ? (Number(rawCache) <= 1 ? Number(rawCache) * 100 : Number(rawCache)) : NaN;
     setText('kpi-cache', Number.isFinite(cachePct) ? core.fmtPct(cachePct, 0) : '—');
     setText('kpi-cache-sub', kpis.cache_tokens ? `${core.fmtK(kpis.cache_tokens)} tokens em cache` : 'Tokens reaproveitados');
 
-    const firstPass = Number(kpis.first_pass_pct ?? kpis.first_pass_rate_pct);
+    const rawFp = kpis.first_pass_rate ?? kpis.first_pass_pct ?? kpis.first_pass_rate_pct;
+    const firstPass = rawFp != null ? (Number(rawFp) <= 1 ? Number(rawFp) * 100 : Number(rawFp)) : NaN;
     setText('kpi-first-pass', Number.isFinite(firstPass) ? core.fmtPct(firstPass, 0) : '—');
     setText('kpi-first-pass-sub', 'Sem retrabalho imediato');
 
     const concCard = root.querySelector('#pool-concurrency-card');
     const concText = root.querySelector('#pool-concurrency-text');
-    const conc = (globalState && globalState.concurrency) || {};
-    const activeChats = Number(conc.active_chats || conc.parallel_chats || 0);
-    const elevated = Boolean(conc.elevated_burn) || activeChats >= 2;
+    const conc = (globalState && (globalState.pool_concurrency || globalState.concurrency)) || {};
+    const activeChats = Number(conc.total_active_primary ?? conc.active_chats ?? conc.parallel_chats ?? 0);
+    const workers = Number(conc.total_active_workers || 0);
+    const elevated = Boolean(conc.elevated_burn) || activeChats >= 2 || workers >= 2;
     if (concCard) {
       concCard.hidden = !elevated;
       if (elevated && concText) {
-        const burn = conc.burn_rate_label || (conc.burn_pct_per_hour ? `${Number(conc.burn_pct_per_hour).toFixed(0)}%/h` : 'ritmo acima da média');
-        concText.textContent = `${activeChats || 2} chats ativos em paralelo · Consumo estimado em ${burn}.`;
+        const extra = workers > 0 ? ` (+${workers} subagente${workers > 1 ? 's' : ''})` : '';
+        const hint = conc.spillover_hint ? ` · ${conc.spillover_hint}` : '';
+        concText.textContent = `${activeChats || 2} chats ativos em paralelo${extra}${hint}`;
       }
     }
   }
@@ -1035,26 +1195,36 @@
   function _renderChat(ctx, root, globalState, chatState) {
     const core = ns.core;
     const sel = root.querySelector('#chat-switcher-sel');
-    const chats = Array.isArray(globalState && globalState.recent_chats) ? globalState.recent_chats : [];
-    const activeChat = (chatState && chatState.chat) || chatState || (globalState && globalState.active_chat) || {};
+    const chats = Array.isArray(globalState && globalState.recent_sessions)
+      ? globalState.recent_sessions
+      : Array.isArray(globalState && globalState.recent_chats) ? globalState.recent_chats : [];
+    const activeChat = (chatState && chatState.conversation_id ? chatState : null)
+      || (globalState && (globalState.latest_chat || globalState.active_chat)) || {};
     const currentId = ctx.state.selectedChatId || activeChat.conversation_id || activeChat.id || '';
 
     if (sel) {
       const opts = chats.length
         ? chats.map((c) => {
             const cid = c.conversation_id || c.id || '';
-            const label = c.title || c.label || cid.slice(0, 12) || 'Conversa';
+            const label = c.chat_label || c.chat_title || c.title || c.project_name || cid.slice(0, 12) || 'Conversa';
             return `<option value="${core.esc(cid)}" ${cid === currentId ? 'selected' : ''}>${core.esc(label)}</option>`;
           }).join('')
         : `<option value="">Conversa atual</option>`;
       sel.innerHTML = opts;
     }
 
-    const ctxPct = Math.max(0, Math.min(100, Number(activeChat.context_pct || activeChat.ctx_pct || 0)));
+    const tasks = Array.isArray(activeChat.tasks) ? activeChat.tasks : Array.isArray(globalState && globalState.recent_tasks) ? globalState.recent_tasks : [];
+    const lastTask = tasks.length ? tasks[tasks.length - 1] : {};
+    const totals = activeChat.totals || {};
+    const budget = Number(activeChat.context_compact_target_tokens || activeChat.context_budget_tokens || activeChat.model_context_window || 200000);
+    const ctxTokens = Number(lastTask.context_after_tokens || totals.peak_context_tokens || 0);
+    const computedPct = budget > 0 && ctxTokens > 0 ? (ctxTokens / budget) * 100 : 0;
+    const ctxPct = Math.max(0, Math.min(100, Number(activeChat.context_pct ?? activeChat.ctx_pct ?? computedPct)));
+
     const ctxPctEl = root.querySelector('#chat-ctx-pct');
     const ctxBar = root.querySelector('#chat-ctx-bar');
     const dotGrid = root.querySelector('#chat-dot-grid');
-    if (ctxPctEl) ctxPctEl.textContent = `${Math.round(ctxPct)}%`;
+    if (ctxPctEl) ctxPctEl.textContent = ctxTokens > 0 ? `${Math.round(ctxPct)}% (${core.fmtK(ctxTokens)} tokens)` : `${Math.round(ctxPct)}%`;
     if (ctxBar) {
       ctxBar.style.width = `${ctxPct}%`;
       ctxBar.className = `p-bar-fill p-fill-${ctxPct >= 80 ? 'danger' : ctxPct >= 60 ? 'warn' : 'ok'}`;
@@ -1068,10 +1238,11 @@
       dotGrid.innerHTML = dots;
     }
 
-    const turns = activeChat.turns_to_compact;
+    const latestBehavior = (globalState && globalState.predictions && globalState.predictions.latest_chat_behavior) || {};
+    const turns = activeChat.turns_to_compact ?? latestBehavior.turns_to_150k;
     const hintEl = root.querySelector('#chat-compact-hint');
     if (hintEl) {
-      hintEl.textContent = Number.isFinite(Number(turns))
+      hintEl.textContent = turns != null && Number.isFinite(Number(turns))
         ? `Turnos estimados até compactar: ~${Math.max(0, Math.round(Number(turns)))}`
         : 'Contexto saudável neste chat';
     }
@@ -1080,24 +1251,29 @@
       const el = root.querySelector(`#${id}`);
       if (el) el.textContent = val;
     };
-    setText('chat-kpi-tokens', core.fmtK(activeChat.total_tokens || activeChat.tokens || 0));
-    setText('chat-kpi-cost', core.fmtUsd(activeChat.cost_usd || activeChat.total_cost_usd || 0));
-    setText('chat-kpi-cache', Number.isFinite(Number(activeChat.cache_hit_pct)) ? core.fmtPct(activeChat.cache_hit_pct, 0) : '—');
+    const rawChatCache = totals.avg_cache_hit_ratio ?? activeChat.cache_hit_pct;
+    const chatCachePct = rawChatCache != null ? (Number(rawChatCache) <= 1 ? Number(rawChatCache) * 100 : Number(rawChatCache)) : NaN;
+    setText('chat-kpi-tokens', core.fmtK(ctxTokens || activeChat.total_tokens || 0));
+    setText('chat-kpi-cost', core.fmtUsd(totals.total_usd_equivalent ?? activeChat.cost_usd ?? activeChat.total_cost_usd ?? 0));
+    setText('chat-kpi-cache', Number.isFinite(chatCachePct) ? core.fmtPct(chatCachePct, 0) : '—');
 
     const taskList = root.querySelector('#chat-task-list');
-    const tasks = Array.isArray(activeChat.tasks) ? activeChat.tasks : Array.isArray(globalState && globalState.recent_tasks) ? globalState.recent_tasks : [];
     if (taskList) {
       if (!tasks.length) {
         taskList.innerHTML = `<div class="p-empty">Nenhuma tarefa registrada neste chat ainda.</div>`;
       } else {
-        taskList.innerHTML = tasks.slice(0, 8).map((t) => {
+        const recent = tasks.slice(-8).reverse();
+        taskList.innerHTML = recent.map((t) => {
           const tid = t.task_id || t.id || '';
-          const rating = Number(t.user_rating || 0);
+          const rating = Number(t.user_feedback || t.user_rating || 0);
+          const tokTotal = Number(t.total_tokens || ((t.input_tokens || 0) + (t.cache_read_tokens || 0) + (t.output_tokens || 0)));
+          const title = t.checklist_step_title || t.summary || t.title || ns.copy.humanizeArchetype(t.task_archetype || t.archetype);
+          const modName = core.modelLabel(t.model_id || t.model || '');
           return `
             <div class="p-task-row">
               <div class="p-task-main">
-                <strong>${core.esc(t.summary || t.title || ns.copy.humanizeArchetype(t.archetype))}</strong>
-                <span class="p-subtle">${core.esc(t.model || 'Modelo')} · ${core.fmtK(t.total_tokens || 0)} tokens · ${core.fmtUsd(t.cost_usd || 0)}</span>
+                <strong>${core.esc(title)}</strong>
+                <span class="p-subtle">${core.esc(modName)} · ${core.fmtK(tokTotal)} tokens · ${core.fmtUsd(t.usd_equivalent ?? t.cost_usd ?? 0)}</span>
               </div>
               <div class="p-row-actions">
                 <button type="button" class="p-btn p-btn-ghost p-btn-xs ${rating > 0 ? 'is-active' : ''}" data-task-id="${core.esc(tid)}" data-task-feedback="1" title="Boa resposta">👍</button>
@@ -1222,9 +1398,9 @@
                   <button type="button" class="p-seg-btn" data-models-detail="overview">Visão geral</button>
                 </div>
                 <select id="models-priority-sel" class="p-select" aria-label="Prioridade de recomendação">
-                  <option value="equilibrado">Equilibrado</option>
-                  <option value="economico">Economizar cota</option>
-                  <option value="qualidade">Máxima qualidade</option>
+                  <option value="balanced">Equilibrado</option>
+                  <option value="frugal">Economizar cota</option>
+                  <option value="quality">Máxima qualidade</option>
                 </select>
               </div>
             </div>
@@ -1324,27 +1500,72 @@
     if (elConc) elConc.hidden = m !== 'concurrency';
   }
 
-  function _renderSimResult(root, data) {
+  function _renderSimResult(root, data, mode) {
     const core = ns.core;
     const box = root.querySelector('#sim-result-box');
     if (!box) return;
     box.hidden = false;
 
-    const rec = data.recommended || data.best || {};
+    if (mode === 'concurrency' && data.pools) {
+      const rows = Object.keys(data.pools).map((pk) => {
+        const p = data.pools[pk] || {};
+        const label = pk === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
+        const baseMin = p.baseline_exhaust_minutes_p50 != null ? core.fmtDurationMin(p.baseline_exhaust_minutes_p50) : 'Dura até renovar';
+        const projMin = p.projected_exhaust_minutes_p50 != null ? core.fmtDurationMin(p.projected_exhaust_minutes_p50) : 'Dura até renovar';
+        const breach = p.projected_breach_prob_pct != null ? `${Math.round(Number(p.projected_breach_prob_pct))}%` : '—';
+        return `<tr><td><strong>${label}</strong></td><td class="tabular">${core.esc(baseMin)}</td><td class="tabular">${core.esc(projMin)}</td><td class="tabular">${breach}</td></tr>`;
+      }).join('');
+      box.innerHTML = `
+        <div class="p-banner p-banner-info"><div class="p-banner-body"><strong>Impacto de +${Number(data.hypothetical_chat_count || 0)} chat(s) em paralelo</strong><span>Comparação da autonomia estimada antes e depois de abrir novos chats.</span></div></div>
+        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Pool</th><th>Autonomia atual</th><th>Autonomia projetada</th><th>Risco de zerar antes do reset</th></tr></thead><tbody>${rows}</tbody></table></div>
+      `;
+      return;
+    }
+
+    if (mode === 'batch' && Array.isArray(data.items)) {
+      const totals = data.totals || {};
+      const rows = data.items.map((it, idx) => `
+        <tr>
+          <td><strong>${core.esc(it.prompt_preview || it.prompt_text || `Tarefa ${idx + 1}`)}</strong></td>
+          <td>${core.esc(it.recommended_model_name || core.modelLabel(it.recommended_model_id || ''))}</td>
+          <td class="tabular">${core.fmtUsd(it.usd_p50 ?? it.estimated_cost_usd ?? 0)}</td>
+          <td class="tabular">${it.quota_5h_p50 != null ? `${Number(it.quota_5h_p50).toFixed(1)}%` : '—'}</td>
+        </tr>
+      `).join('');
+      const totQ = totals.quota_5h_p50 != null ? `${Number(totals.quota_5h_p50).toFixed(1)}% da cota de 5h` : '';
+      const split = data.pool_split_suggestion ? ` · ${data.pool_split_suggestion}` : '';
+      box.innerHTML = `
+        <div class="p-banner p-banner-info"><div class="p-banner-body"><strong>Lote de ${data.items.length} tarefa(s)</strong><span>Total estimado: ${core.fmtUsd(totals.usd_p50 || 0)}${totQ ? ` · ${totQ}` : ''}${core.esc(split)}</span></div></div>
+        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Tarefa</th><th>Modelo sugerido</th><th>Custo est.</th><th>Impacto 5h</th></tr></thead><tbody>${rows}</tbody></table></div>
+      `;
+      return;
+    }
+
     const models = Array.isArray(data.models) ? data.models : Array.isArray(data.comparisons) ? data.comparisons : [];
-    const summaryText = data.summary || (rec.model
-      ? `Melhor opção: ${rec.model} (${core.fmtUsd(rec.estimated_cost_usd || rec.cost_usd || 0)} · ~${Math.round(Number(rec.quota_impact_pct || 0))}% da cota de 5h).`
+    const recId = data.recommended_model_id || '';
+    const recModelObj = models.find((m) => (m.model_id || m.model) === recId) || data.recommended || data.best || {};
+    const recName = data.recommended_model_name || recModelObj.display_name || core.modelLabel(recId || recModelObj.model || '');
+    const clsLabel = data.classification && data.classification.category_label ? ` (${data.classification.category_label})` : '';
+    const summaryText = data.summary || (recName && recName !== '—'
+      ? `Melhor opção${clsLabel}: ${recName} · ${core.fmtUsd(recModelObj.usd_p50 ?? recModelObj.estimated_cost_usd ?? 0)} · ~${Number(recModelObj.quota_5h_p50 ?? recModelObj.quota_impact_pct ?? 0).toFixed(1)}% da cota de 5h.`
       : 'Estimativa concluída.');
 
-    const rowsHtml = models.map((m) => `
-      <tr>
-        <td><strong>${core.esc(m.model || m.name || 'Modelo')}</strong></td>
-        <td class="tabular">${core.fmtUsd(m.estimated_cost_usd ?? m.cost_usd ?? 0)}</td>
-        <td class="tabular">${Number.isFinite(Number(m.quota_impact_pct)) ? `${Number(m.quota_impact_pct).toFixed(1)}%` : '—'}</td>
-        <td class="tabular">${Number.isFinite(Number(m.success_prob_pct ?? m.accuracy_pct)) ? `${Math.round(Number(m.success_prob_pct ?? m.accuracy_pct))}%` : '—'}</td>
-        <td>${core.esc(m.note || (m.recommended ? 'Recomendado' : 'Alternativa'))}</td>
-      </tr>
-    `).join('');
+    const rowsHtml = models.map((m) => {
+      const mId = m.model_id || m.model || '';
+      const isRec = Boolean(m.recommended) || (recId && mId === recId);
+      const fpRaw = m.first_pass_rate ?? m.success_prob_pct ?? m.accuracy_pct;
+      const fpPct = fpRaw != null ? (Number(fpRaw) <= 1 ? Number(fpRaw) * 100 : Number(fpRaw)) : NaN;
+      const qImpact = m.quota_5h_p50 ?? m.quota_impact_pct;
+      return `
+        <tr>
+          <td><strong>${core.esc(m.display_name || core.modelLabel(mId || m.name || 'Modelo'))}</strong></td>
+          <td class="tabular">${core.fmtUsd(m.usd_p50 ?? m.estimated_cost_usd ?? m.cost_usd ?? 0)}</td>
+          <td class="tabular">${qImpact != null && Number.isFinite(Number(qImpact)) ? `${Number(qImpact).toFixed(1)}%` : '—'}</td>
+          <td class="tabular">${Number.isFinite(fpPct) ? `${Math.round(fpPct)}%` : '—'}</td>
+          <td><span class="p-badge ${isRec ? 'p-badge-ok' : 'p-badge-neutral'}">${core.esc(m.note || (isRec ? 'Recomendado' : 'Alternativa'))}</span></td>
+        </tr>
+      `;
+    }).join('');
 
     box.innerHTML = `
       <div class="p-banner p-banner-info">
@@ -1421,42 +1642,106 @@
     const tbody = root.querySelector('#bandit-ranking-body');
     const hub = root.querySelector('#recommendations-hub');
     const badge = root.querySelector('#bandit-progress-badge');
+    const prioSel = root.querySelector('#models-priority-sel');
+    if (prioSel && globalState && globalState.settings && globalState.settings.lambdaProfile) {
+      prioSel.value = globalState.settings.lambdaProfile;
+    }
 
-    const routing = (globalState && globalState.routing) || {};
-    const guides = Array.isArray(routing.archetypes) ? routing.archetypes : Array.isArray(routing.recommendations) ? routing.recommendations : [];
-    const selectedArch = ctx.state.selectedArchetype || (guides[0] && guides[0].archetype) || '';
+    const detail = ctx.state.modelsDetail || 'task';
+    const hier = (globalState && globalState.hierarchical_guide) || {};
+    const catMeta = hier.category_meta || {};
+    const rawGuides = detail === 'task' && Array.isArray(hier.task_categories) && hier.task_categories.length
+      ? hier.task_categories
+      : detail === 'stage' && Array.isArray(hier.step_categories) && hier.step_categories.length
+        ? hier.step_categories
+        : Array.isArray(globalState && globalState.archetype_guide) && globalState.archetype_guide.length
+          ? globalState.archetype_guide
+          : Array.isArray(hier.archetypes) ? hier.archetypes : [];
+
+    const guides = rawGuides.map((g) => {
+      const key = g.task_archetype || g.category_key || g.scope_key || g.archetype || g.key || 'general';
+      const meta = catMeta[key] || {};
+      return {
+        key,
+        label: g.category_label || meta.label || copy.humanizeArchetype(key),
+        tier: g.recommended_tier || g.tier || 'T2',
+        modelId: g.recommended_model_id || g.recommended_model || g.model || '',
+        samples: Number(g.arm_samples ?? g.samples ?? 0),
+        quotaPerTask: g.estimated_quota_5h_per_task_pct,
+        reason: g.reason || (g.arm_samples ? `${g.arm_samples} tarefas observadas` : 'Baseado no catálogo inicial'),
+      };
+    });
+
+    const selectedKey = ctx.state.selectedArchetype || (guides[0] && guides[0].key) || '';
 
     if (grid) {
       if (!guides.length) {
         grid.innerHTML = `<div class="p-empty">Continue usando os agentes para montar seu guia personalizado por tipo de tarefa.</div>`;
       } else {
-        grid.innerHTML = guides.map((g) => {
-          const arch = g.archetype || g.key || 'general';
-          const isSel = arch === selectedArch;
+        grid.innerHTML = guides.slice(0, 12).map((g) => {
+          const isSel = g.key === selectedKey;
+          const qHint = g.quotaPerTask != null ? ` · ~${Number(g.quotaPerTask).toFixed(1)}% da cota 5h` : '';
           return `
-            <button type="button" class="p-card p-guide-card ${isSel ? 'is-active' : ''}" data-select-archetype="${core.esc(arch)}">
+            <button type="button" class="p-card p-guide-card ${isSel ? 'is-active' : ''}" data-select-archetype="${core.esc(g.key)}">
               <div class="p-guide-top">
-                <strong>${core.esc(copy.humanizeArchetype(arch))}</strong>
-                <span class="p-badge p-badge-brand">${core.esc(copy.humanizeTier(g.tier || 'T2'))}</span>
+                <strong>${core.esc(g.label)}</strong>
+                <span class="p-badge p-badge-brand">${core.esc(copy.humanizeTier(g.tier))}</span>
               </div>
-              <div class="p-guide-model">${core.esc(g.recommended_model || g.model || 'Automático')}</div>
-              <span class="p-subtle">${core.esc(g.reason || `${Number(g.samples || 0)} amostras no histórico`)}</span>
+              <div class="p-guide-model">${core.esc(core.modelLabel(g.modelId) || 'Automático')}</div>
+              <span class="p-subtle">${core.esc(g.reason + qHint)}</span>
             </button>
           `;
         }).join('');
       }
     }
 
-    const activeGuide = guides.find((g) => (g.archetype || g.key) === selectedArch) || guides[0] || null;
-    const ranking = (activeGuide && Array.isArray(activeGuide.ranking) && activeGuide.ranking) || (Array.isArray(routing.ranking) ? routing.ranking : []);
+    const activeGuide = guides.find((g) => g.key === selectedKey) || guides[0] || null;
+    const matrix = Array.isArray(globalState && globalState.archetype_matrix) ? globalState.archetype_matrix : [];
+    let rows = activeGuide ? matrix.filter((r) => r.task_archetype === activeGuide.key) : [];
+    if (!rows.length) {
+      // Aggregate across all archetypes by model_id so the table & efficiency map always show real data
+      const byModel = {};
+      matrix.forEach((r) => {
+        const mid = r.model_id || '';
+        if (!mid) return;
+        if (!byModel[mid]) byModel[mid] = { model_id: mid, task_count: 0, fp_sum: 0, usd_sum: 0 };
+        const cnt = Number(r.task_count || 0);
+        byModel[mid].task_count += cnt;
+        byModel[mid].fp_sum += Number(r.first_pass_rate || 0) * cnt;
+        byModel[mid].usd_sum += Number(r.avg_usd || 0) * cnt;
+      });
+      rows = Object.keys(byModel).map((mid) => {
+        const agg = byModel[mid];
+        const denom = Math.max(1, agg.task_count);
+        return {
+          model_id: mid,
+          task_count: agg.task_count,
+          first_pass_rate: agg.fp_sum / denom,
+          avg_usd: agg.usd_sum / denom,
+        };
+      });
+    }
+
+    const ranking = rows.map((r) => {
+      const mid = r.model_id || r.model || '';
+      const fp = Number(r.first_pass_rate ?? r.accuracy_pct ?? 0);
+      return {
+        model: core.modelLabel(mid),
+        model_id: mid,
+        accuracy_pct: fp <= 1 ? fp * 100 : fp,
+        avg_cost_usd: Number(r.avg_usd ?? r.avg_cost_usd ?? r.cost_usd ?? 0),
+        samples: Number(r.task_count ?? r.samples ?? 0),
+        recommended: Boolean(activeGuide && activeGuide.modelId && mid === activeGuide.modelId),
+      };
+    }).sort((a, b) => b.samples - a.samples);
 
     if (hub) {
       hub.textContent = activeGuide
-        ? `Comparativo para ${copy.humanizeArchetype(activeGuide.archetype || activeGuide.key)}`
+        ? `Comparativo para ${activeGuide.label}`
         : 'Comparativo geral dos modelos usados recentemente';
     }
     if (badge) {
-      const totalSamples = ranking.reduce((acc, r) => acc + Number(r.samples || r.count || 0), 0);
+      const totalSamples = ranking.reduce((acc, r) => acc + Number(r.samples || 0), 0);
       badge.textContent = totalSamples >= 15 ? `Confiável (${totalSamples} amostras)` : `Aprendendo (${totalSamples} amostras)`;
     }
     if (tbody) {
@@ -1465,17 +1750,17 @@
       } else {
         tbody.innerHTML = ranking.map((r) => `
           <tr>
-            <td><strong>${core.esc(r.model || r.name || 'Modelo')}</strong></td>
-            <td class="tabular">${Number.isFinite(Number(r.accuracy_pct ?? r.success_rate_pct)) ? `${Math.round(Number(r.accuracy_pct ?? r.success_rate_pct))}%` : '—'}</td>
-            <td class="tabular">${core.fmtUsd(r.avg_cost_usd ?? r.cost_usd ?? 0)}</td>
-            <td class="tabular">${Number(r.samples || r.count || 0)}</td>
+            <td><strong>${core.esc(r.model || 'Modelo')}</strong></td>
+            <td class="tabular">${Number.isFinite(r.accuracy_pct) ? `${Math.round(r.accuracy_pct)}%` : '—'}</td>
+            <td class="tabular">${core.fmtUsd(r.avg_cost_usd)}</td>
+            <td class="tabular">${r.samples}</td>
             <td><span class="p-badge ${r.recommended ? 'p-badge-ok' : 'p-badge-neutral'}">${r.recommended ? 'Recomendado' : 'Observado'}</span></td>
           </tr>
         `).join('');
       }
     }
 
-    _renderParetoSvg(root, ranking.length ? ranking : routing.pareto_points || []);
+    _renderParetoSvg(root, ranking);
   }
 
   function _renderRunway(root, globalState) {
@@ -1485,7 +1770,8 @@
     const plansEl = root.querySelector('#pred-burndown-list');
 
     const accounts = Array.isArray(globalState && globalState.accounts) ? globalState.accounts : [];
-    const runwayMap = (globalState && globalState.runway_by_account) || {};
+    const activeId = (globalState && globalState.active_account_id) || '';
+    const predRunway = (globalState && globalState.predictions && globalState.predictions.runway_by_pool) || {};
 
     if (tracksEl) {
       if (!accounts.length) {
@@ -1493,17 +1779,20 @@
       } else {
         tracksEl.innerHTML = accounts.map((acc) => {
           const accId = acc.id || acc.account_id || '';
-          const accName = acc.display_name || acc.name || accId;
-          const pools = acc.pools || acc.quota || {};
+          const accName = acc.label || acc.display_name || acc.name || accId;
+          const isActive = accId === activeId;
           const rows = ['gemini', 'claude_gpt'].map((poolKey) => {
-            const pData = pools[poolKey] || {};
-            const win5h = pData['5h'] || pData.w5h || {};
-            const pct = Number(win5h.estimated_remaining_pct);
-            const rw = (runwayMap[accId] && runwayMap[accId][poolKey]) || pData.runway || {};
+            const wins = core.getAccountQuotaWindows(globalState, accId, poolKey);
+            const win5h = wins.win5h || {};
+            const pct = win5h.estimated_remaining_pct != null ? Number(win5h.estimated_remaining_pct) : NaN;
+            const rw = isActive ? (predRunway[poolKey] || {}) : {};
             const rwInfo = copy.humanizeRunway(rw, win5h);
             const resetInfo = copy.humanizeReset(win5h);
             const surplus = Number(rw.surplus_pct_at_reset);
-            const resetMarkerPct = Number.isFinite(Number(rw.reset_marker_pct)) ? Math.max(10, Math.min(95, Number(rw.reset_marker_pct))) : 75;
+            const hoursLeft = Number(rw.hours_to_reset);
+            const resetMarkerPct = Number.isFinite(hoursLeft) && hoursLeft > 0
+              ? Math.max(12, Math.min(95, 100 - (hoursLeft / 5) * 100))
+              : 75;
             return `
               <div class="p-runway-row">
                 <div class="p-runway-head">
@@ -1512,14 +1801,14 @@
                 </div>
                 <div class="p-runway-track">
                   <div class="p-bar-fill p-fill-${rwInfo.tone}" style="width:${Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0}%"></div>
-                  <span class="p-runway-marker" style="left:${resetMarkerPct}%" title="Horário estimado de renovação"></span>
+                  <span class="p-runway-marker" style="left:${resetMarkerPct.toFixed(0)}%" title="Progresso da janela até renovação"></span>
                 </div>
               </div>
             `;
           }).join('');
           return `
             <div class="p-card p-stack">
-              <strong>${core.esc(accName)}</strong>
+              <div class="p-row-between"><strong>${core.esc(accName)}</strong>${isActive ? '<span class="p-badge p-badge-brand">Ativa</span>' : ''}</div>
               ${rows}
             </div>
           `;
@@ -1528,22 +1817,27 @@
     }
 
     if (plansEl) {
-      const plans = Array.isArray(globalState && globalState.active_plans) ? globalState.active_plans : [];
+      const plans = Array.isArray(globalState && globalState.predictions && globalState.predictions.active_plans_burndown)
+        ? globalState.predictions.active_plans_burndown
+        : Array.isArray(globalState && globalState.active_plans) ? globalState.active_plans : [];
       if (!plans.length) {
         plansEl.innerHTML = `<div class="p-empty">Nenhum plano ativo detectado no momento.</div>`;
       } else {
         plansEl.innerHTML = plans.map((pl) => {
-          const pct = Math.max(0, Math.min(100, Number(pl.progress_pct || 0)));
+          const steps = Array.isArray(pl.steps) ? pl.steps : [];
+          const remSteps = Number(pl.remaining_steps_count ?? steps.length);
+          const estPct = Number(pl.total_remaining_plan_pct_p50 ?? 0);
+          const pct = Number.isFinite(Number(pl.progress_pct)) ? Number(pl.progress_pct) : Math.max(8, Math.min(100, estPct));
           return `
             <div class="p-card p-stack">
               <div class="p-quota-row-top">
-                <strong>${core.esc(pl.title || pl.name || 'Plano')}</strong>
-                <span class="tabular p-muted">${Math.round(pct)}%</span>
+                <strong>${core.esc(pl.chat_label || pl.title || pl.name || 'Plano ativo')}</strong>
+                <span class="tabular p-muted">${remSteps} etapa(s) restante(s) · ~${estPct.toFixed(1)}% da cota 5h</span>
               </div>
               <div class="p-bar">
-                <div class="p-bar-fill p-fill-brand" style="width:${pct}%"></div>
+                <div class="p-bar-fill p-fill-brand" style="width:${Math.max(0, Math.min(100, pct))}%"></div>
               </div>
-              <span class="p-subtle">${core.esc(pl.eta_label || pl.status || 'Em andamento')}</span>
+              <span class="p-subtle">${core.esc(pl.project_scope ? `Projeto: ${pl.project_scope}` : (pl.eta_label || 'Em andamento'))}</span>
             </div>
           `;
         }).join('');
@@ -1589,27 +1883,28 @@
         const useAi = Boolean(ev.target.closest('#sim-run-ai-btn'));
         const btn = ev.target.closest('button');
         const mode = ctx.state.simMode || 'single';
-        const prompt = mode === 'batch'
-          ? (root.querySelector('#sim-batch-text') || {}).value || ''
-          : (root.querySelector('#sim-prompt-text') || {}).value || '';
+        const rawSingle = (root.querySelector('#sim-prompt-text') || {}).value || '';
+        const rawBatch = (root.querySelector('#sim-batch-text') || {}).value || '';
         const parallelChats = Number((root.querySelector('#sim-parallel-count') || {}).value || 2);
         const pool = (root.querySelector('#sim-pool-sel') || {}).value || 'gemini';
-        const priority = (root.querySelector('#sim-priority-sel') || {}).value || 'equilibrado';
         const complexity = (root.querySelector('#sim-complexity-sel') || {}).value || 'auto';
 
         if (!ctx.transport) return;
+        const payload = { mode, pool, use_llm_refiner: useAi };
+        if (mode === 'batch') {
+          payload.prompts = rawBatch.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        } else if (mode === 'concurrency') {
+          payload.extra_chats = parallelChats;
+        } else {
+          payload.prompt_text = rawSingle;
+          if (complexity !== 'auto') {
+            payload.manual_override = { complexity_scale: complexity === 'small' ? 'S' : complexity === 'large' ? 'L' : 'M' };
+          }
+        }
         btn.disabled = true;
         try {
-          const res = await ctx.transport.simulatePrompt({
-            mode,
-            prompt,
-            parallel_chats: parallelChats,
-            pool,
-            priority,
-            complexity,
-            use_llm_refiner: useAi,
-          });
-          _renderSimResult(root, res || {});
+          const res = await ctx.transport.simulatePrompt(payload);
+          _renderSimResult(root, res || {}, mode);
         } catch (err) {
           if (ctx.showToast) {
             ctx.showToast({ title: 'Falha na simulação', body: String(err.message || err), tone: 'danger' });
@@ -1629,9 +1924,9 @@
 
     root.addEventListener('change', async (ev) => {
       if (ev.target && ev.target.id === 'models-priority-sel' && ctx.transport) {
-        const profile = ev.target.value || 'equilibrado';
+        const profile = ev.target.value || 'balanced';
         try {
-          await ctx.transport.updateSettings({ lambda_profile: profile });
+          await ctx.transport.updateSettings({ lambdaProfile: profile });
           if (ctx.refresh) await ctx.refresh();
         } catch (_) {}
       }
@@ -1655,6 +1950,7 @@
 
   /* ===== views_historico.js ===== */
 (function () {
+  'use strict';
   var ns = (window.__AgyPulseInternal = window.__AgyPulseInternal || {});
   var copy = ns.copy;
   var core = ns.core;
@@ -1664,7 +1960,25 @@
   var errorsOnly = false;
   var filterModel = '';
   var filterAccount = '';
-  var cachedHistory = null;
+  var cachedExplorer = null;
+  var cachedLongTerm = null;
+
+  function _daysToPeriod(d) {
+    if (d === 1) return 'today';
+    if (d === 7) return '7d';
+    if (d === 30) return '30d';
+    if (d === 90) return '90d';
+    if (d === 180) return '6m';
+    if (d === 365) return '12m';
+    return 'all';
+  }
+
+  function _daysToHorizon(d) {
+    if (d === 180) return '6m';
+    if (d === 365) return '12m';
+    if (d === 0) return 'all';
+    return '12m';
+  }
 
   function template() {
     var periods = [
@@ -1704,7 +2018,7 @@
       '      <div><div class="p-card-title">Registro de tarefas</div><div class="p-card-sub" id="hist-table-sub">Carregando histórico...</div></div>' +
       '    </div>' +
       '    <div class="p-table-wrap"><table class="p-table"><thead><tr>' +
-      '      <th>Tarefa / Modelo</th><th>Conta</th><th>Tokens</th><th>Custo</th><th>Status</th><th>Avaliação</th>' +
+      '      <th>Tarefa / Modelo</th><th>Conta</th><th>Tokens / Turnos</th><th>Custo</th><th>Status</th><th>Avaliação</th>' +
       '    </tr></thead><tbody id="hist-tbody"></tbody></table></div>' +
       '  </div>' +
       '</section>'
@@ -1741,50 +2055,59 @@
     if (errChk) {
       errChk.addEventListener('change', function () {
         errorsOnly = Boolean(errChk.checked);
-        render(ctx, ctx.state);
+        loadData(ctx);
       });
     }
     var selModel = root.querySelector('#hist-filter-model');
     if (selModel) {
       selModel.addEventListener('change', function () {
         filterModel = selModel.value || '';
-        render(ctx, ctx.state);
+        loadData(ctx);
       });
     }
     var selAcc = root.querySelector('#hist-filter-account');
     if (selAcc) {
       selAcc.addEventListener('change', function () {
         filterAccount = selAcc.value || '';
-        render(ctx, ctx.state);
+        loadData(ctx);
       });
     }
     var tbody = root.querySelector('#hist-tbody');
     if (tbody) {
       tbody.addEventListener('click', function (e) {
         var btn = e.target.closest('[data-fb-id]');
-        if (!btn) return;
+        if (!btn || !ctx.transport || !ctx.transport.submitTaskFeedback) return;
         var tid = btn.getAttribute('data-fb-id');
         var val = Number(btn.getAttribute('data-fb-val'));
         if (!tid) return;
-        ctx.transport.sendFeedback({ task_id: tid, rating: val }).then(function () {
+        ctx.transport.submitTaskFeedback(Number(tid), val).then(function () {
           if (ctx.showToast) ctx.showToast('Avaliação registrada', 'ok');
           loadData(ctx);
         }).catch(function () {
-          if (ctx.showToast) ctx.showToast('Erro ao registrar avaliação', 'err');
+          if (ctx.showToast) ctx.showToast('Erro ao registrar avaliação', 'danger');
         });
       });
     }
   }
 
   function loadData(ctx) {
-    if (!ctx.transport || !ctx.transport.getHistory) {
+    if (!ctx.transport) {
       render(ctx, ctx.state);
       return Promise.resolve();
     }
-    return ctx.transport.getHistory({ days: periodDays }).then(function (res) {
-      cachedHistory = res || {};
-      render(ctx, ctx.state);
-    }).catch(function () {
+    var params = {
+      period: _daysToPeriod(periodDays),
+      limit: 60
+    };
+    if (filterModel) params.model_id = filterModel;
+    if (filterAccount) params.account_id = filterAccount;
+    if (errorsOnly) params.only_errors = true;
+
+    var p1 = ctx.transport.queryExplorer ? ctx.transport.queryExplorer(params).catch(function () { return null; }) : Promise.resolve(null);
+    var p2 = ctx.transport.queryLongTerm ? ctx.transport.queryLongTerm(_daysToHorizon(periodDays)).catch(function () { return null; }) : Promise.resolve(null);
+    return Promise.all([p1, p2]).then(function (results) {
+      if (results[0]) cachedExplorer = results[0];
+      if (results[1]) cachedLongTerm = results[1];
       render(ctx, ctx.state);
     });
   }
@@ -1793,14 +2116,14 @@
     if (!items || !items.length) {
       return '<div class="p-muted" style="font-size:12px">Sem dados no período.</div>';
     }
-    var max = Math.max.apply(null, items.map(function (x) { return Number(x.val || 0); }).concat([1]));
+    var max = Math.max.apply(null, items.map(function (x) { return Number(x.val || 0); }).concat([0.01]));
     var w = 240, h = 56;
-    var bw = Math.max(4, Math.floor((w - 8) / items.length) - 2);
+    var bw = Math.max(8, Math.min(36, Math.floor((w - 8) / items.length) - 4));
     var bars = items.map(function (x, i) {
-      var bh = Math.max(2, Math.round((Number(x.val || 0) / max) * (h - 12)));
-      var xPos = 4 + i * (bw + 2);
+      var bh = Math.max(3, Math.round((Number(x.val || 0) / max) * (h - 12)));
+      var xPos = 4 + i * (bw + 4);
       var yPos = h - bh - 4;
-      return '<rect x="' + xPos + '" y="' + yPos + '" width="' + bw + '" height="' + bh + '" rx="2" fill="' + color + '" opacity="0.85"><title>' + core.esc(x.label || '') + ': ' + core.esc(String(x.val || 0)) + '</title></rect>';
+      return '<rect x="' + xPos + '" y="' + yPos + '" width="' + bw + '" height="' + bh + '" rx="3" fill="' + color + '" opacity="0.88"><title>' + core.esc(x.label || '') + ': ' + core.esc(String(Number(x.val || 0).toFixed(2))) + '</title></rect>';
     }).join('');
     return '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;height:56px;display:block">' + bars + '</svg>';
   }
@@ -1808,92 +2131,93 @@
   function render(ctx, globalState) {
     var root = ctx.root;
     var state = globalState || ctx.state || {};
-    var hist = cachedHistory || state.history || {};
-    var tasks = (hist.tasks || state.recent_tasks || []).slice();
+    var ex = cachedExplorer || {};
+    var lt = cachedLongTerm || {};
+    var rawRows = Array.isArray(ex.rows) ? ex.rows : Array.isArray(state.latest_chat && state.latest_chat.tasks) ? state.latest_chat.tasks : [];
+    var rawGroups = Array.isArray(ex.groups) ? ex.groups : [];
+    var items = (groupMode === 'grouped' && rawGroups.length) ? rawGroups : rawRows;
 
-    // Populate filter selects
     var selModel = root.querySelector('#hist-filter-model');
     if (selModel) {
-      var models = {};
-      tasks.forEach(function (t) { if (t.model) models[t.model] = true; });
-      var curM = filterModel;
-      selModel.innerHTML = '<option value="">Todos os modelos</option>' + Object.keys(models).sort().map(function (m) {
-        return '<option value="' + core.esc(m) + '"' + (m === curM ? ' selected' : '') + '>' + core.esc(core.modelLabel ? core.modelLabel(m) : m) + '</option>';
+      var facetModels = (ex.facets && Array.isArray(ex.facets.models) && ex.facets.models.length)
+        ? ex.facets.models
+        : Object.keys(rawRows.reduce(function (acc, t) { var m = t.model_id || t.model; if (m) acc[m] = true; return acc; }, {})).sort();
+      selModel.innerHTML = '<option value="">Todos os modelos</option>' + facetModels.map(function (m) {
+        return '<option value="' + core.esc(m) + '"' + (m === filterModel ? ' selected' : '') + '>' + core.esc(core.modelLabel(m)) + '</option>';
       }).join('');
     }
+
     var selAcc = root.querySelector('#hist-filter-account');
     if (selAcc) {
-      var accs = {};
-      tasks.forEach(function (t) { if (t.account_id || t.account) accs[t.account_id || t.account] = true; });
-      var curA = filterAccount;
-      selAcc.innerHTML = '<option value="">Todas as contas</option>' + Object.keys(accs).sort().map(function (a) {
-        return '<option value="' + core.esc(a) + '"' + (a === curA ? ' selected' : '') + '>' + core.esc(core.accountLabel ? core.accountLabel(state, a) : a) + '</option>';
+      var accList = Array.isArray(state.accounts) ? state.accounts : [];
+      selAcc.innerHTML = '<option value="">Todas as contas</option>' + accList.map(function (a) {
+        var aid = a.id || a.account_id || '';
+        return '<option value="' + core.esc(aid) + '"' + (aid === filterAccount ? ' selected' : '') + '>' + core.esc(a.label || a.name || aid) + '</option>';
       }).join('');
     }
 
-    // Filter tasks
-    var filtered = tasks.filter(function (t) {
-      if (errorsOnly && !t.is_error && t.status !== 'error') return false;
-      if (filterModel && t.model !== filterModel) return false;
-      if (filterAccount && (t.account_id || t.account) !== filterAccount) return false;
-      return true;
-    });
-
-    // Charts
+    var months = Array.isArray(lt.months) && lt.months.length ? lt.months : Array.isArray(state.monthly_rollups) ? state.monthly_rollups : [];
     var chartHours = root.querySelector('#hist-chart-hours');
     var chartSavings = root.querySelector('#hist-chart-savings');
     var chartMix = root.querySelector('#hist-chart-mix');
-    var daily = hist.daily || [];
     if (chartHours) {
-      chartHours.innerHTML = renderSparkBars(daily.map(function (d) { return { label: d.date, val: d.hours || d.active_hours || 0 }; }), 'var(--accent)');
+      var hSeries = months.map(function (m) { return { label: m.month_key || m.month || '', val: m.total_hours || 0 }; });
+      chartHours.innerHTML = renderSparkBars(hSeries, 'var(--brand)');
     }
     if (chartSavings) {
-      chartSavings.innerHTML = renderSparkBars(daily.map(function (d) { return { label: d.date, val: d.savings_usd || 0 }; }), 'var(--ok)');
+      var sSeries = months.map(function (m) { return { label: m.month_key || m.month || '', val: m.total_savings_usd || 0 }; });
+      chartSavings.innerHTML = renderSparkBars(sSeries, 'var(--ok)');
     }
     if (chartMix) {
       var mixMap = {};
-      filtered.forEach(function (t) {
-        var m = t.model || 'outros';
+      rawRows.forEach(function (t) {
+        var m = t.model_id || t.model || 'outros';
         mixMap[m] = (mixMap[m] || 0) + 1;
       });
       var mixEntries = Object.keys(mixMap).sort(function (a, b) { return mixMap[b] - mixMap[a]; }).slice(0, 4);
       chartMix.innerHTML = mixEntries.length
         ? mixEntries.map(function (m) {
-          var pct = Math.round((mixMap[m] / Math.max(1, filtered.length)) * 100);
-          return '<div class="p-row-between" style="font-size:12px;margin-bottom:4px"><span>' + core.esc(core.modelLabel ? core.modelLabel(m) : m) + '</span><strong>' + pct + '%</strong></div>';
+          var pct = Math.round((mixMap[m] / Math.max(1, rawRows.length)) * 100);
+          return '<div class="p-row-between" style="font-size:12px;margin-bottom:4px"><span>' + core.esc(core.modelLabel(m)) + '</span><strong class="tabular">' + pct + '%</strong></div>';
         }).join('')
         : '<div class="p-muted" style="font-size:12px">Sem tarefas no filtro.</div>';
     }
 
     var sub = root.querySelector('#hist-table-sub');
     if (sub) {
-      sub.textContent = filtered.length + ' tarefa(s) exibida(s) · modo ' + (groupMode === 'grouped' ? 'agrupado' : 'detalhado');
+      var sum = ex.summary || {};
+      var extra = sum.total_hours ? (' · ' + Number(sum.total_hours).toFixed(1) + 'h · ' + core.fmtUsd(sum.total_usd || 0)) : '';
+      sub.textContent = items.length + ' registro(s) exibido(s) · modo ' + (groupMode === 'grouped' ? 'agrupado' : 'detalhado') + extra;
     }
 
     var tbody = root.querySelector('#hist-tbody');
     if (tbody) {
-      if (!filtered.length) {
+      if (!items.length) {
         tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="text-align:center;padding:18px">Nenhuma tarefa encontrada para os filtros selecionados.</td></tr>';
       } else {
-        tbody.innerHTML = filtered.slice(0, 60).map(function (t) {
-          var tid = core.esc(t.task_id || t.id || '');
-          var acc = core.accountLabel ? core.accountLabel(state, t.account_id || t.account || '') : (t.account_id || '—');
-          var mod = core.modelLabel ? core.modelLabel(t.model || '') : (t.model || '—');
-          var tok = core.fmtK ? core.fmtK(t.total_tokens || t.tokens || 0) : String(t.total_tokens || 0);
-          var cost = core.fmtMoney ? core.fmtMoney(t.cost_usd || 0) : ('$' + Number(t.cost_usd || 0).toFixed(3));
-          var isErr = Boolean(t.is_error || t.status === 'error');
-          var statusBadge = isErr ? '<span class="p-badge p-badge-err">Erro</span>' : '<span class="p-badge p-badge-ok">OK</span>';
-          var fb = Number(t.feedback || t.rating || 0);
-          var fbHtml = tid
+        tbody.innerHTML = items.slice(0, 60).map(function (t) {
+          var isGroup = Boolean(t.group_key);
+          var tid = core.esc(t.id || t.task_id || t.root_task_id || '');
+          var acc = core.accountLabel(state, t.account_id || t.account || '');
+          var modRaw = t.model_id || t.primary_model_id || t.model || '';
+          var mod = core.modelLabel(modRaw);
+          var tokNum = Number(t.total_tokens || ((t.input_tokens || 0) + (t.cache_read_tokens || 0) + (t.output_tokens || 0)));
+          var tokCell = isGroup && t.task_count ? (t.task_count + ' turnos') : core.fmtK(tokNum);
+          var cost = core.fmtUsd(t.total_usd ?? t.usd_equivalent ?? t.cost_usd ?? 0);
+          var isErr = Boolean(t.is_error || t.status === 'error' || Number(t.tool_errors || 0) > 0);
+          var statusBadge = isErr ? '<span class="p-badge p-badge-err">Atenção</span>' : '<span class="p-badge p-badge-ok">OK</span>';
+          var title = t.prompt_title || t.checklist_step_title || t.title || copy.humanizeArchetype(t.task_archetype || t.archetype);
+          var fb = Number(t.user_feedback || t.feedback || t.rating || 0);
+          var fbHtml = (!isGroup && tid)
             ? '<button type="button" class="p-btn p-btn-ghost p-btn-xs' + (fb > 0 ? ' active' : '') + '" data-fb-id="' + tid + '" data-fb-val="1" title="Bom">👍</button>' +
               '<button type="button" class="p-btn p-btn-ghost p-btn-xs' + (fb < 0 ? ' active' : '') + '" data-fb-id="' + tid + '" data-fb-val="-1" title="Ruim">👎</button>'
             : '—';
           return (
             '<tr>' +
-            '<td><div style="font-weight:600">' + core.esc(t.title || t.archetype || 'Tarefa') + '</div><div class="p-muted" style="font-size:11px">' + core.esc(mod) + '</div></td>' +
+            '<td><div style="font-weight:600">' + core.esc(title) + '</div><div class="p-muted" style="font-size:12px">' + core.esc(mod) + '</div></td>' +
             '<td>' + core.esc(acc) + '</td>' +
-            '<td>' + core.esc(tok) + '</td>' +
-            '<td>' + core.esc(cost) + '</td>' +
+            '<td class="tabular">' + core.esc(tokCell) + '</td>' +
+            '<td class="tabular">' + core.esc(cost) + '</td>' +
             '<td>' + statusBadge + '</td>' +
             '<td><div class="p-row" style="gap:4px">' + fbHtml + '</div></td>' +
             '</tr>'
@@ -1908,12 +2232,14 @@
 
   /* ===== views_contas.js ===== */
 (function () {
+  'use strict';
   var ns = (window.__AgyPulseInternal = window.__AgyPulseInternal || {});
   var copy = ns.copy;
   var core = ns.core;
 
   var timelineZoom = '24h';
   var editingAccountId = null;
+  var showLiveInference = true;
 
   function template() {
     return (
@@ -1926,13 +2252,12 @@
       '    <div class="p-row" style="gap:10px;flex-wrap:wrap" id="contas-chips"></div>' +
       '  </div>' +
       '  <div class="p-banner p-banner-info" id="contas-accuracy-banner">' +
-      '    <span>🎯</span>' +
-      '    <div style="flex:1"><strong>Precisão das estimativas: <span id="contas-acc-pct">~98.2%</span></strong> — quanto mais você calibra quando necessário, mais exata fica a previsão de autonomia.</div>' +
-      '    <label class="p-chip p-clickable"><input type="checkbox" id="contas-live-inf"> Inferência ao vivo</label>' +
+      '    <div style="flex:1"><strong>Precisão das estimativas: <span id="contas-acc-pct">Aprendendo</span></strong> — quanto mais você calibra quando necessário, mais exata fica a previsão de autonomia.</div>' +
+      '    <label class="p-chip p-clickable"><input type="checkbox" id="contas-live-inf" checked> Mostrar inferências ao vivo</label>' +
       '  </div>' +
       '  <div class="p-card">' +
       '    <div class="p-row-between p-mb-8">' +
-      '      <div><div class="p-card-title">Linha do tempo multi-conta</div><div class="p-card-sub">Uso e resets ao longo do tempo</div></div>' +
+      '      <div><div class="p-card-title">Linha do tempo multi-conta</div><div class="p-card-sub">Saldo atual e ritmo das contas no ciclo de 5h</div></div>' +
       '      <div class="p-seg" id="contas-timeline-zoom">' +
       '        <button type="button" class="p-seg-btn active" data-zoom="24h">24h</button>' +
       '        <button type="button" class="p-seg-btn" data-zoom="7d">7d</button>' +
@@ -1942,13 +2267,32 @@
       '    <svg id="timeline-svg" viewBox="0 0 720 120" style="width:100%;height:120px;display:block"></svg>' +
       '  </div>' +
       '  <div class="p-card">' +
-      '    <div class="p-card-title p-mb-8">Histórico de calibrações</div>' +
+      '    <div class="p-card-title p-mb-8">Histórico de conferências de cota</div>' +
       '    <div class="p-table-wrap"><table class="p-table"><thead><tr>' +
-      '      <th>Data</th><th>Conta</th><th>Pool</th><th>Ajuste</th><th>Ação</th>' +
+      '      <th>Data</th><th>Conta</th><th>Pool / Janela</th><th>Saldo</th><th>Origem</th><th>Ação</th>' +
       '    </tr></thead><tbody id="contas-cal-tbody"></tbody></table></div>' +
       '  </div>' +
       '</section>'
     );
+  }
+
+  function _pickNextAccount(state) {
+    var accounts = Array.isArray(state && state.accounts) ? state.accounts : [];
+    var activeId = (state && state.active_account_id) || '';
+    var bestId = '';
+    var bestPct = -1;
+    accounts.forEach(function (acc) {
+      var aid = acc.id || acc.account_id || '';
+      if (!aid || aid === activeId) return;
+      var wins = core.getAccountQuotaWindows(state, aid, 'gemini');
+      var pct = Number(wins.win5h && wins.win5h.estimated_remaining_pct);
+      var score = Number.isFinite(pct) ? pct : 100;
+      if (score > bestPct) {
+        bestPct = score;
+        bestId = aid;
+      }
+    });
+    return bestId;
   }
 
   function bind(ctx) {
@@ -1975,13 +2319,13 @@
           var accId = saveBtn.getAttribute('data-rename-save');
           var inpEl = chips.querySelector('#contas-rename-input');
           var newName = inpEl ? inpEl.value.trim() : '';
-          if (accId && newName && ctx.transport.renameAccount) {
-            ctx.transport.renameAccount(accId, newName).then(function () {
+          if (accId && newName && ctx.transport && ctx.transport.upsertAccount) {
+            ctx.transport.upsertAccount({ account_id: accId, label: newName }).then(function () {
               editingAccountId = null;
               if (ctx.showToast) ctx.showToast('Conta renomeada', 'ok');
               ctx.refresh();
             }).catch(function () {
-              if (ctx.showToast) ctx.showToast('Erro ao renomear conta', 'err');
+              if (ctx.showToast) ctx.showToast('Erro ao renomear conta', 'danger');
             });
           }
           return;
@@ -1992,11 +2336,13 @@
           return;
         }
         var swBtn = e.target.closest('[data-switch-acc]');
-        if (swBtn && ctx.transport.switchAccount) {
+        if (swBtn && ctx.transport && ctx.transport.switchAccount) {
           var targetId = swBtn.getAttribute('data-switch-acc');
-          ctx.transport.switchAccount(targetId).then(function () {
+          ctx.transport.switchAccount({ target_account_id: targetId }).then(function () {
             if (ctx.showToast) ctx.showToast('Conta ativa alterada', 'ok');
             ctx.refresh();
+          }).catch(function () {
+            if (ctx.showToast) ctx.showToast('Erro ao trocar conta', 'danger');
           });
         }
       });
@@ -2016,8 +2362,18 @@
     var exhaustBtn = root.querySelector('#contas-exhaust-btn');
     if (exhaustBtn) {
       exhaustBtn.addEventListener('click', function () {
-        if (!ctx.transport.exhaustAndSwitch) return;
-        ctx.transport.exhaustAndSwitch().then(function () {
+        if (!ctx.transport || !ctx.transport.switchAccount) return;
+        var nextId = _pickNextAccount(ctx.state);
+        if (!nextId) {
+          if (ctx.showToast) ctx.showToast('Nenhuma outra conta disponível para trocar', 'warn');
+          return;
+        }
+        var pool = (ctx.state && ctx.state.selectedPool) || 'gemini';
+        ctx.transport.switchAccount({
+          target_account_id: nextId,
+          exhausted_window: '5h',
+          pool: pool
+        }).then(function () {
           if (ctx.showToast) ctx.showToast('Cota marcada como esgotada e conta trocada', 'ok');
           ctx.refresh();
         }).catch(function () {
@@ -2042,10 +2398,8 @@
     var liveInf = root.querySelector('#contas-live-inf');
     if (liveInf) {
       liveInf.addEventListener('change', function () {
-        if (!ctx.transport.updateSettings) return;
-        ctx.transport.updateSettings({ live_inference: Boolean(liveInf.checked) }).then(function () {
-          if (ctx.showToast) ctx.showToast('Inferência ao vivo atualizada', 'ok');
-        });
+        showLiveInference = Boolean(liveInf.checked);
+        render(ctx, ctx.state);
       });
     }
 
@@ -2053,11 +2407,13 @@
     if (tbody) {
       tbody.addEventListener('click', function (e) {
         var del = e.target.closest('[data-del-cal]');
-        if (!del || !ctx.transport.deleteCalibration) return;
+        if (!del || !ctx.transport || !ctx.transport.deleteCalibration) return;
         var calId = del.getAttribute('data-del-cal');
-        ctx.transport.deleteCalibration(calId).then(function () {
+        ctx.transport.deleteCalibration(Number(calId)).then(function () {
           if (ctx.showToast) ctx.showToast('Calibração removida', 'ok');
           ctx.refresh();
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast('Erro ao remover calibração', 'danger');
         });
       });
     }
@@ -2066,7 +2422,7 @@
   function render(ctx, globalState) {
     var root = ctx.root;
     var state = globalState || ctx.state || {};
-    var accounts = state.accounts || [];
+    var accounts = Array.isArray(state.accounts) ? state.accounts : [];
     var activeId = state.active_account_id || '';
 
     var chips = root.querySelector('#contas-chips');
@@ -2083,13 +2439,16 @@
               '<div class="p-card p-row" style="gap:6px;padding:10px 12px">' +
               '  <input id="contas-rename-input" class="p-input" style="width:140px" value="' + core.esc(label) + '" maxlength="40">' +
               '  <button type="button" class="p-btn p-btn-primary p-btn-xs" data-rename-save="' + core.esc(id) + '">Salvar</button>' +
-              '  <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-rename-cancel="1">✕</button>' +
+              '  <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-rename-cancel="1" aria-label="Cancelar">✕</button>' +
               '</div>'
             );
           }
-          var gemPct = Math.round(Number((acc.pools && acc.pools.gemini && acc.pools.gemini.pct_remaining) || acc.gemini_pct || 0));
+          var gemWins = core.getAccountQuotaWindows(state, id, 'gemini');
+          var cgWins = core.getAccountQuotaWindows(state, id, 'claude_gpt');
+          var gemPct = gemWins.win5h && gemWins.win5h.estimated_remaining_pct != null ? Math.round(Number(gemWins.win5h.estimated_remaining_pct)) + '%' : '—';
+          var cgPct = cgWins.win5h && cgWins.win5h.estimated_remaining_pct != null ? Math.round(Number(cgWins.win5h.estimated_remaining_pct)) + '%' : '—';
           return (
-            '<div class="p-card" style="padding:12px 14px;min-width:210px;border-color:' + (isAct ? 'var(--accent)' : 'var(--border)') + '">' +
+            '<div class="p-card" style="padding:12px 14px;min-width:220px;border-color:' + (isAct ? 'var(--brand)' : 'var(--border)') + '">' +
             '  <div class="p-row-between">' +
             '    <strong style="font-size:14px">' + core.esc(label) + '</strong>' +
             '    <div class="p-row" style="gap:4px">' +
@@ -2097,7 +2456,7 @@
             (isAct ? '<span class="p-badge p-badge-ok">Ativa</span>' : '<button type="button" class="p-btn p-btn-ghost p-btn-xs" data-switch-acc="' + core.esc(id) + '">Usar</button>') +
             '    </div>' +
             '  </div>' +
-            '  <div class="p-muted p-mt-4" style="font-size:12px">Gemini: <strong>' + gemPct + '%</strong></div>' +
+            '  <div class="p-muted p-mt-4 tabular" style="font-size:12px">Gemini: <strong>' + gemPct + '</strong> · Claude/GPT: <strong>' + cgPct + '</strong></div>' +
             '  <div class="p-mt-8"><button type="button" class="p-btn p-btn-secondary p-btn-xs" data-cal-acc="' + core.esc(id) + '">Calibrar</button></div>' +
             '</div>'
           );
@@ -2107,49 +2466,56 @@
 
     var accPctEl = root.querySelector('#contas-acc-pct');
     if (accPctEl) {
-      var accVal = state.calibration_accuracy_pct != null ? Number(state.calibration_accuracy_pct).toFixed(1) + '%' : '~98.2%';
-      accPctEl.textContent = accVal;
+      var accSummary = state.inference_accuracy_summary || {};
+      accPctEl.textContent = copy.humanizeAccuracy(accSummary.mae_pct, accSummary.evaluated_count);
     }
 
     var liveInf = root.querySelector('#contas-live-inf');
-    if (liveInf) {
-      liveInf.checked = Boolean(state.settings && state.settings.live_inference !== false);
-    }
+    if (liveInf) liveInf.checked = showLiveInference;
 
     var svg = root.querySelector('#timeline-svg');
     if (svg) {
       var lanes = accounts.slice(0, 3);
       var rows = lanes.map(function (acc, idx) {
-        var y = 24 + idx * 32;
-        var label = core.esc(acc.label || acc.name || acc.id || ('Conta ' + (idx + 1)));
-        var gemPct = Math.max(0, Math.min(100, Number((acc.pools && acc.pools.gemini && acc.pools.gemini.pct_remaining) || acc.gemini_pct || 0)));
-        var barW = Math.round((gemPct / 100) * 520);
+        var y = 22 + idx * 34;
+        var id = acc.id || acc.account_id || '';
+        var label = core.esc(acc.label || acc.name || id || ('Conta ' + (idx + 1)));
+        var wins = core.getAccountQuotaWindows(state, id, 'gemini');
+        var rawPct = wins.win5h && wins.win5h.estimated_remaining_pct != null ? Number(wins.win5h.estimated_remaining_pct) : 0;
+        var gemPct = Math.max(0, Math.min(100, rawPct));
+        var barW = Math.round((gemPct / 100) * 500);
         return (
-          '<text x="8" y="' + (y + 12) + '" font-size="11" fill="var(--text-muted)">' + label + '</text>' +
-          '<rect x="130" y="' + y + '" width="520" height="16" rx="8" fill="var(--surface-2)"></rect>' +
-          '<rect x="130" y="' + y + '" width="' + barW + '" height="16" rx="8" fill="' + (acc.id === activeId ? 'var(--accent)' : 'var(--ok)') + '" opacity="0.85"></rect>' +
-          '<text x="660" y="' + (y + 12) + '" font-size="11" fill="var(--text)">' + Math.round(gemPct) + '% (' + core.esc(timelineZoom) + ')</text>'
+          '<text x="8" y="' + (y + 13) + '" font-size="12" fill="var(--ink-2)">' + label + '</text>' +
+          '<rect x="135" y="' + y + '" width="500" height="16" rx="8" fill="var(--surface-2)"></rect>' +
+          '<rect x="135" y="' + y + '" width="' + barW + '" height="16" rx="8" fill="' + (id === activeId ? 'var(--brand)' : 'var(--ok)') + '" opacity="0.88"></rect>' +
+          '<text x="645" y="' + (y + 13) + '" font-size="12" fill="var(--ink)">' + Math.round(gemPct) + '% (' + core.esc(timelineZoom) + ')</text>'
         );
       }).join('');
-      svg.innerHTML = rows || '<text x="12" y="60" font-size="12" fill="var(--text-muted)">Sem dados de timeline.</text>';
+      svg.innerHTML = rows || '<text x="12" y="60" font-size="12" fill="var(--ink-2)">Sem dados de timeline.</text>';
     }
 
     var tbody = root.querySelector('#contas-cal-tbody');
     if (tbody) {
-      var cals = state.calibrations || state.calibration_history || [];
+      var rawCals = Array.isArray(state.calibration_history) ? state.calibration_history : Array.isArray(state.calibrations) ? state.calibrations : [];
+      var cals = showLiveInference ? rawCals : rawCals.filter(function (c) { return !c.is_live_inference; });
       if (!cals.length) {
-        tbody.innerHTML = '<tr><td colspan="5" class="p-muted" style="text-align:center;padding:16px">Nenhuma calibração registrada ainda.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="text-align:center;padding:16px">Nenhuma conferência registrada ainda.</td></tr>';
       } else {
         tbody.innerHTML = cals.slice(0, 30).map(function (c) {
-          var cid = core.esc(c.id || c.calibration_id || '');
-          var dt = core.fmtSpDateTime ? core.fmtSpDateTime(c.created_at || c.ts || '') : (c.created_at || '—');
-          var accName = core.accountLabel ? core.accountLabel(state, c.account_id || '') : (c.account_id || '—');
+          var cid = c.id != null ? core.esc(String(c.id)) : '';
+          var dt = core.fmtSpDateTime(c.ts || c.created_at || '');
+          var accName = c.account_label || core.accountLabel(state, c.account_id || '');
+          var poolLbl = c.pool === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
+          var winLbl = (c.window_type === 'weekly' || c.window_type === '7d') ? 'Semanal' : '5h';
+          var pctVal = c.remaining_pct != null ? Math.round(Number(c.remaining_pct)) + '%' : (c.pct_remaining != null ? Math.round(Number(c.pct_remaining)) + '%' : '—');
+          var origin = c.origin_label || (c.is_live_inference ? 'Estimativa ao vivo' : 'Manual');
           return (
             '<tr>' +
-            '<td>' + core.esc(dt) + '</td>' +
+            '<td class="tabular">' + core.esc(dt) + '</td>' +
             '<td>' + core.esc(accName) + '</td>' +
-            '<td>' + core.esc(c.pool || 'gemini') + '</td>' +
-            '<td><strong>' + core.esc(String(c.pct_remaining != null ? c.pct_remaining + '%' : (c.note || '—'))) + '</strong></td>' +
+            '<td>' + core.esc(poolLbl + ' · ' + winLbl) + '</td>' +
+            '<td class="tabular"><strong>' + core.esc(pctVal) + '</strong></td>' +
+            '<td><span class="p-badge ' + (c.is_live_inference ? 'p-badge-pred' : 'p-badge-neutral') + '">' + core.esc(origin) + '</span></td>' +
             '<td>' + (cid ? '<button type="button" class="p-btn p-btn-ghost p-btn-xs" data-del-cal="' + cid + '">Remover</button>' : '—') + '</td>' +
             '</tr>'
           );
@@ -2163,6 +2529,7 @@
 
   /* ===== views_ajustes.js ===== */
 (function () {
+  'use strict';
   var ns = (window.__AgyPulseInternal = window.__AgyPulseInternal || {});
   var copy = ns.copy;
   var core = ns.core;
@@ -2173,12 +2540,12 @@
       '  <div class="p-card">' +
       '    <div class="p-card-title p-mb-8">Preferências gerais</div>' +
       '    <div class="p-grid-2">' +
-      '      <label class="p-field"><span>Tema</span><select class="p-select" id="set-themeMode"><option value="system">Sistema</option><option value="light">Claro</option><option value="dark">Escuro</option></select></label>' +
-      '      <label class="p-field"><span>Perfil de economia</span><select class="p-select" id="set-lambdaProfile"><option value="balanced">Equilibrado</option><option value="frugal">Econômico</option><option value="quality">Máxima qualidade</option></select></label>' +
-      '      <label class="p-field"><span>Rodapé inline no chat</span><select class="p-select" id="set-inlineFooterMode"><option value="compact">Compacto</option><option value="detailed">Detalhado</option><option value="off">Desativado</option></select></label>' +
-      '      <label class="p-field"><span>Alertas proativos</span><select class="p-select" id="set-proactiveNotificationMode"><option value="smart">Inteligentes (recomendado)</option><option value="all">Todos</option><option value="quiet">Silencioso</option></select></label>' +
+      '      <label class="p-field"><span>Tema</span><select class="p-select" id="set-themeMode"><option value="auto">Sistema</option><option value="light">Claro</option><option value="dark">Escuro</option></select></label>' +
+      '      <label class="p-field"><span>Prioridade de uso</span><select class="p-select" id="set-lambdaProfile"><option value="balanced">Equilibrado</option><option value="frugal">Economizar cota</option><option value="quality">Máxima qualidade</option></select></label>' +
+      '      <label class="p-field"><span>Rodapé inline no chat</span><select class="p-select" id="set-inlineFooterMode"><option value="always">Sempre</option><option value="compact">Compacto</option><option value="off">Desativado</option></select></label>' +
+      '      <label class="p-field"><span>Alertas proativos</span><select class="p-select" id="set-proactiveNotificationMode"><option value="always">Sempre</option><option value="smart">Inteligentes</option><option value="quiet">Silencioso</option></select></label>' +
       '      <label class="p-chip p-clickable"><input type="checkbox" id="set-autoLaunchPopup"> Abrir HUD Popup automaticamente</label>' +
-      '      <div class="p-row" style="gap:8px"><label class="p-chip p-clickable"><input type="checkbox" id="set-globalHotkeyEnabled"> Atalho global</label><input class="p-input" id="set-globalHotkey" style="width:140px" placeholder="Ctrl+Shift+P"></div>' +
+      '      <div class="p-row" style="gap:8px"><label class="p-chip p-clickable"><input type="checkbox" id="set-globalHotkeyEnabled"> Atalho global</label><input class="p-input" id="set-globalHotkey" style="width:140px" placeholder="Ctrl+Alt+P"></div>' +
       '    </div>' +
       '    <div class="p-mt-12"><button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-save-btn">Salvar preferências</button></div>' +
       '  </div>' +
@@ -2196,8 +2563,8 @@
       '  <div class="p-card">' +
       '    <div class="p-card-title p-mb-8">Notificações (Agora vs. Antecipados)</div>' +
       '    <div class="p-grid-2">' +
-      '      <label class="p-field"><span>Som de alerta</span><select class="p-select" id="set-soundPreset"><option value="soft">Suave</option><option value="chime">Sino</option><option value="none">Mudo</option></select></label>' +
-      '      <label class="p-field"><span>Volume</span><input type="range" id="set-soundVolume" min="0" max="100" value="60"></label>' +
+      '      <label class="p-field"><span>Som de alerta</span><select class="p-select" id="set-soundPreset"><option value="soft">Suave</option><option value="chime">Sino</option><option value="double">Duplo</option><option value="urgent">Urgente</option><option value="none">Mudo</option></select></label>' +
+      '      <label class="p-field"><span>Volume</span><input type="range" id="set-soundVolume" class="p-range" min="0" max="100" value="55"></label>' +
       '    </div>' +
       '    <div class="p-mt-8"><button type="button" class="p-btn p-btn-ghost p-btn-xs" id="set-test-sound">Testar som</button></div>' +
       '  </div>' +
@@ -2223,24 +2590,28 @@
     var saveBtn = root.querySelector('#set-save-btn');
     if (saveBtn) {
       saveBtn.addEventListener('click', function () {
+        var curNotif = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
+        var volPct = Number((root.querySelector('#set-soundVolume') || {}).value || 55);
         var payload = {
-          theme_mode: (root.querySelector('#set-themeMode') || {}).value || 'system',
-          lambda_profile: (root.querySelector('#set-lambdaProfile') || {}).value || 'balanced',
-          inline_footer_mode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'compact',
-          proactive_notification_mode: (root.querySelector('#set-proactiveNotificationMode') || {}).value || 'smart',
-          auto_launch_popup: Boolean((root.querySelector('#set-autoLaunchPopup') || {}).checked),
-          global_hotkey_enabled: Boolean((root.querySelector('#set-globalHotkeyEnabled') || {}).checked),
-          global_hotkey: (root.querySelector('#set-globalHotkey') || {}).value || 'Ctrl+Shift+P',
-          sound_preset: (root.querySelector('#set-soundPreset') || {}).value || 'soft',
-          sound_volume: Number((root.querySelector('#set-soundVolume') || {}).value || 60)
+          themeMode: (root.querySelector('#set-themeMode') || {}).value || 'auto',
+          lambdaProfile: (root.querySelector('#set-lambdaProfile') || {}).value || 'balanced',
+          inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'always',
+          proactiveNotificationMode: (root.querySelector('#set-proactiveNotificationMode') || {}).value || 'always',
+          autoLaunchPopup: Boolean((root.querySelector('#set-autoLaunchPopup') || {}).checked),
+          globalHotkeyEnabled: Boolean((root.querySelector('#set-globalHotkeyEnabled') || {}).checked),
+          globalHotkey: (root.querySelector('#set-globalHotkey') || {}).value || 'Ctrl+Alt+P',
+          notifications: Object.assign({}, curNotif, {
+            soundPreset: (root.querySelector('#set-soundPreset') || {}).value || 'soft',
+            soundVolume: Math.max(0, Math.min(1, volPct / 100))
+          })
         };
-        if (ctx.applyTheme) ctx.applyTheme(payload.theme_mode);
-        if (!ctx.transport.updateSettings) return;
+        if (ctx.applyTheme) ctx.applyTheme(payload.themeMode);
+        if (!ctx.transport || !ctx.transport.updateSettings) return;
         ctx.transport.updateSettings(payload).then(function () {
           if (ctx.showToast) ctx.showToast('Preferências salvas', 'ok');
           ctx.refresh();
         }).catch(function () {
-          if (ctx.showToast) ctx.showToast('Erro ao salvar preferências', 'err');
+          if (ctx.showToast) ctx.showToast('Erro ao salvar preferências', 'danger');
         });
       });
     }
@@ -2255,13 +2626,27 @@
     var searchBtn = root.querySelector('#set-search-models');
     if (searchBtn) {
       searchBtn.addEventListener('click', function () {
-        if (ctx.showToast) ctx.showToast('Catálogo verificado — todos os modelos estão atualizados', 'info');
+        if (!ctx.transport || !ctx.transport.refreshModels) return;
+        ctx.transport.refreshModels().then(function (res) {
+          var promptText = res && res.prompt ? res.prompt : '';
+          if (promptText && navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(promptText).catch(function () {});
+            if (ctx.showToast) ctx.showToast({ title: 'Prompt de atualização copiado', body: 'Cole no chat para pesquisar e atualizar o catálogo de modelos.', tone: 'ok' });
+          } else if (ctx.showToast) {
+            ctx.showToast({ title: 'Verificação de catálogo pronta', body: (res && res.message) || 'Use o comando de atualização no chat.', tone: 'info' });
+          }
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast('Não foi possível iniciar a pesquisa de modelos', 'warn');
+        });
       });
     }
 
     var testSound = root.querySelector('#set-test-sound');
     if (testSound) {
       testSound.addEventListener('click', function () {
+        var preset = (root.querySelector('#set-soundPreset') || {}).value || 'soft';
+        var vol = Number((root.querySelector('#set-soundVolume') || {}).value || 55) / 100;
+        core.playNotificationSound(preset, vol);
         if (ctx.showToast) ctx.showToast('Teste de notificação sonora', 'info');
       });
     }
@@ -2271,6 +2656,7 @@
     var root = ctx.root;
     var state = globalState || ctx.state || {};
     var s = state.settings || {};
+    var nCfg = s.notifications || {};
 
     var setVal = function (id, val) {
       var el = root.querySelector('#' + id);
@@ -2281,32 +2667,50 @@
       if (el) el.checked = Boolean(val);
     };
 
-    setVal('set-themeMode', s.theme_mode || 'system');
-    setVal('set-lambdaProfile', s.lambda_profile || 'balanced');
-    setVal('set-inlineFooterMode', s.inline_footer_mode || 'compact');
-    setVal('set-proactiveNotificationMode', s.proactive_notification_mode || 'smart');
-    setChk('set-autoLaunchPopup', s.auto_launch_popup);
-    setChk('set-globalHotkeyEnabled', s.global_hotkey_enabled);
-    setVal('set-globalHotkey', s.global_hotkey || 'Ctrl+Shift+P');
-    setVal('set-soundPreset', s.sound_preset || 'soft');
-    setVal('set-soundVolume', s.sound_volume != null ? s.sound_volume : 60);
+    var themeVal = s.themeMode || s.theme_mode || 'auto';
+    setVal('set-themeMode', themeVal === 'system' ? 'auto' : themeVal);
+    setVal('set-lambdaProfile', s.lambdaProfile || s.lambda_profile || 'balanced');
+    setVal('set-inlineFooterMode', s.inlineFooterMode || s.inline_footer_mode || 'always');
+    setVal('set-proactiveNotificationMode', s.proactiveNotificationMode || s.proactive_notification_mode || 'always');
+    setChk('set-autoLaunchPopup', s.autoLaunchPopup ?? s.auto_launch_popup);
+    setChk('set-globalHotkeyEnabled', s.globalHotkeyEnabled ?? s.global_hotkey_enabled);
+    setVal('set-globalHotkey', s.globalHotkey || s.global_hotkey || 'Ctrl+Alt+P');
+    setVal('set-soundPreset', nCfg.soundPreset || s.sound_preset || 'soft');
+    var volRaw = nCfg.soundVolume != null ? (Number(nCfg.soundVolume) <= 1 ? Math.round(Number(nCfg.soundVolume) * 100) : Math.round(Number(nCfg.soundVolume))) : 55;
+    setVal('set-soundVolume', volRaw);
+
+    var ttlBadge = root.querySelector('#matrix-ttl-badge');
+    if (ttlBadge && state.model_matrix_health) {
+      var mh = state.model_matrix_health;
+      ttlBadge.textContent = mh.stale ? 'Precisa atualizar' : 'Atualizado';
+      ttlBadge.className = 'p-badge ' + (mh.stale ? 'p-badge-warn' : 'p-badge-ok');
+    }
 
     var tiersList = root.querySelector('#tiers-list');
     if (tiersList) {
-      var tiers = state.tiers || [];
-      tiersList.innerHTML = tiers.length
-        ? tiers.map(function (t) {
-          return '<div class="p-row-between" style="padding:6px 0;border-bottom:1px solid var(--border)"><strong>' + core.esc(t.tier || t.name || '') + '</strong><span class="p-muted">' + core.esc(t.model || t.primary_model || '—') + '</span></div>';
+      var tiersRaw = state.tiers || {};
+      var tierEntries = Array.isArray(tiersRaw)
+        ? tiersRaw.map(function (t) { return { key: t.tier || t.name || '', role: t.role || '', primary: t.primary || t.model || t.primary_model || '' }; })
+        : Object.keys(tiersRaw).map(function (k) {
+            var obj = tiersRaw[k] || {};
+            return { key: k, role: obj.role || '', primary: obj.primary || obj.model || '' };
+          });
+      tiersList.innerHTML = tierEntries.length
+        ? tierEntries.map(function (t) {
+          return '<div class="p-row-between" style="padding:6px 0;border-bottom:1px solid var(--border)"><div><strong>' + core.esc(copy.humanizeTier(t.key)) + '</strong>' + (t.role ? ' <span class="p-subtle">· ' + core.esc(t.role) + '</span>' : '') + '</div><span class="p-muted">' + core.esc(core.modelLabel(t.primary)) + '</span></div>';
         }).join('')
         : '<div class="p-muted" style="font-size:12px">Catálogo padrão ativo.</div>';
     }
 
     var archBody = root.querySelector('#archetype-body');
     if (archBody) {
-      var archs = state.archetypes || [];
+      var archs = Array.isArray(state.archetype_guide) ? state.archetype_guide : Array.isArray(state.archetypes) ? state.archetypes : [];
       archBody.innerHTML = archs.length
         ? archs.map(function (a) {
-          return '<tr><td>' + core.esc(a.archetype || a.name || '') + '</td><td>' + core.esc(core.modelLabel ? core.modelLabel(a.recommended_model || '') : (a.recommended_model || '—')) + '</td><td>' + core.esc(String(a.samples || 0)) + '</td></tr>';
+          var key = a.task_archetype || a.archetype || a.name || '';
+          var mod = a.recommended_model_id || a.recommended_model || '';
+          var cnt = a.arm_samples ?? a.samples ?? 0;
+          return '<tr><td>' + core.esc(copy.humanizeArchetype(key)) + '</td><td>' + core.esc(core.modelLabel(mod)) + '</td><td class="tabular">' + core.esc(String(cnt)) + '</td></tr>';
         }).join('')
         : '<tr><td colspan="3" class="p-muted" style="text-align:center;padding:12px">Sem dados por tipo de tarefa ainda.</td></tr>';
     }
@@ -2500,7 +2904,9 @@
     const core = ns.core;
     if (!root) return;
     const body = root.querySelector('#price-sync-body');
-    const changes = Array.isArray(diffData && diffData.changes) ? diffData.changes : [];
+    const rawList = (diffData && (diffData.changes || diffData.updates || diffData.diffs)) || [];
+    const changes = Array.isArray(rawList) ? rawList : [];
+    ctx.state.pendingPriceUpdates = changes;
     if (body) {
       if (!changes.length) {
         body.innerHTML = `<div class="p-empty">Sua tabela de preços já está atualizada.</div>`;
@@ -2514,9 +2920,9 @@
               <tbody>
                 ${changes.map((c) => `
                   <tr>
-                    <td><strong>${core.esc(c.model || c.id || '')}</strong></td>
-                    <td class="tabular">${core.esc(c.before || '—')}</td>
-                    <td class="tabular">${core.esc(c.after || '—')}</td>
+                    <td><strong>${core.esc(c.model || c.model_id || c.id || '')}</strong></td>
+                    <td class="tabular">${core.esc(c.before != null ? c.before : (c.old_input_per_1m != null ? `$${c.old_input_per_1m}` : '—'))}</td>
+                    <td class="tabular">${core.esc(c.after != null ? c.after : (c.new_input_per_1m != null ? `$${c.new_input_per_1m}` : '—'))}</td>
                   </tr>
                 `).join('')}
               </tbody>
@@ -2528,14 +2934,17 @@
     _open(root, 'price-sync-modal');
   }
 
-  function showToast(ctx, item) {
+  function showToast(ctx, itemOrMsg, kind) {
     const root = ctx.root;
     const core = ns.core;
-    if (!root || !item) return;
+    if (!root || !itemOrMsg) return;
+    const item = typeof itemOrMsg === 'string'
+      ? { title: itemOrMsg, tone: kind || 'brand' }
+      : itemOrMsg;
     const stack = root.querySelector('#toast-stack');
     if (!stack) return;
 
-    const tone = item.tone || 'brand';
+    const tone = item.tone || kind || 'brand';
     const toast = document.createElement('div');
     toast.className = `p-toast p-toast-${tone}`;
     toast.innerHTML = `
@@ -2548,9 +2957,9 @@
     toast.querySelector('button').addEventListener('click', () => toast.remove());
     stack.appendChild(toast);
 
-    const soundCfg = (ctx.state && ctx.state.settings) || {};
-    if (item.playSound && !soundCfg.quiet_hours_active) {
-      core.playNotificationSound(soundCfg.notification_sound || 'soft', soundCfg.notification_volume);
+    const soundCfg = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
+    if (item.playSound && !(ctx.state && ctx.state.notifications && ctx.state.notifications.quiet_active)) {
+      core.playNotificationSound(soundCfg.soundPreset || 'soft', soundCfg.soundVolume);
     }
 
     setTimeout(() => {
@@ -2558,7 +2967,7 @@
     }, Number(item.durationMs || 4500));
   }
 
-  function renderNotifications(ctx, notifState) {
+  function renderNotifications(ctx, globalOrNotifState) {
     const root = ctx.root;
     const core = ns.core;
     if (!root) return;
@@ -2569,10 +2978,15 @@
 
     const tab = (ctx.state && ctx.state.notifTab) || 'active';
     const kind = (ctx.state && ctx.state.notifKind) || 'all';
-    const data = notifState || {};
-    const items = tab === 'history'
-      ? (Array.isArray(data.history) ? data.history : [])
-      : (Array.isArray(data.active) ? data.active : []);
+    const parsed = core.getNotificationLists
+      ? core.getNotificationLists(
+          globalOrNotifState && (globalOrNotifState.notifications !== undefined)
+            ? globalOrNotifState
+            : { notifications: globalOrNotifState }
+        )
+      : { active: [], history: [] };
+    if (ctx.state) ctx.state.lastNotifications = parsed;
+    const items = tab === 'history' ? parsed.history : parsed.active;
 
     const filtered = items.filter((n) => {
       const isPred = String(n.kind || n.category || '').toLowerCase() === 'predictive' || Boolean(n.predictive);
@@ -2711,7 +3125,7 @@
         const btn = ev.target.closest('#price-sync-apply-btn');
         btn.disabled = true;
         try {
-          await ctx.transport.applyPriceSync();
+          await ctx.transport.applyPriceSync((ctx.state && ctx.state.pendingPriceUpdates) || []);
           _close(root, 'price-sync-modal');
           showToast(ctx, { title: 'Preços atualizados', body: 'Tabela sincronizada com sucesso.', tone: 'ok' });
           if (ctx.refresh) await ctx.refresh();
@@ -2725,9 +3139,15 @@
 
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
-        ['alerts-drawer-backdrop', 'quick-cal-backdrop', 'price-sync-modal', 'how-modal'].forEach((id) => _close(root, id));
+        closeAll(ctx);
       }
     });
+  }
+
+  function closeAll(ctx) {
+    const root = ctx && ctx.root;
+    if (!root) return;
+    ['alerts-drawer-backdrop', 'quick-cal-backdrop', 'price-sync-modal', 'how-modal'].forEach((id) => _close(root, id));
   }
 
   ns.overlays = {
@@ -2738,12 +3158,14 @@
     openPriceSyncModal,
     openHowModal,
     openAlertsDrawer,
+    closeAll,
     showToast,
   };
 })();
 
   /* ===== app.js ===== */
 (function () {
+  'use strict';
   var ns = (window.__AgyPulseInternal = window.__AgyPulseInternal || {});
   var copy = ns.copy;
   var core = ns.core;
@@ -2763,65 +3185,94 @@
     { id: 'ajustes', label: 'Ajustes', view: viewsAjustes }
   ];
 
-  function resolveTab(rawTab) {
-    if (!rawTab) return 'hoje';
-    if (copy && copy.TAB_MIGRATION && copy.TAB_MIGRATION[rawTab]) {
-      return copy.TAB_MIGRATION[rawTab];
+  function resolveTabSpec(rawTab) {
+    var key = String(rawTab || '').trim().toLowerCase();
+    if (!key) return { tab: 'hoje', sub: null, openHow: false };
+    if (copy && copy.TAB_MIGRATION && copy.TAB_MIGRATION[key]) {
+      var mapped = copy.TAB_MIGRATION[key];
+      return {
+        tab: mapped.tab || 'hoje',
+        sub: mapped.sub || null,
+        openHow: Boolean(mapped.openHow)
+      };
     }
-    var found = TABS.some(function (t) { return t.id === rawTab; });
-    return found ? rawTab : 'hoje';
-  }
-
-  function applyTheme(mode) {
-    var m = mode || 'system';
-    var resolved = m;
-    if (m === 'system') {
-      resolved = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
-    }
-    document.documentElement.setAttribute('data-theme', resolved);
+    var found = TABS.some(function (t) { return t.id === key; });
+    return { tab: found ? key : 'hoje', sub: null, openHow: false };
   }
 
   function mount(options) {
     var opts = options || {};
     var surface = opts.surface || 'dashboard';
     var transport = createTransport(opts.transport || (surface === 'dashboard' ? 'mcp' : 'http'));
-    var rootEl = opts.rootEl || document.getElementById('app-root') || document.body;
-    var activeTab = resolveTab(opts.initialTab || (window.localStorage && window.localStorage.getItem('agypulse_tab')));
+    var rootEl = opts.rootEl || document.getElementById('pulse-app-root') || document.getElementById('app-root') || document.body;
+    var savedTab = null;
+    try {
+      savedTab = window.localStorage ? window.localStorage.getItem('agypulse_tab') : null;
+    } catch (_) {}
+    var initialSpec = resolveTabSpec(opts.initialTab || savedTab);
+    var activeTab = initialSpec.tab;
+    var hostTheme = null;
+    var prefsMigrated = false;
 
     var ctx = {
       surface: surface,
       root: rootEl,
       transport: transport,
-      state: {},
-      applyTheme: applyTheme
+      state: {
+        selectedPool: 'gemini',
+        planejarSub: initialSpec.sub || 'sim',
+        simMode: 'single',
+        notifTab: 'active',
+        notifKind: 'all'
+      }
     };
 
-    rootEl.classList.add('p-app', 'surface-' + surface);
+    function applyTheme(mode) {
+      var resolved = core.applyThemePreference(mode || 'auto', hostTheme);
+      var btn = rootEl.querySelector('#hdr-theme-btn');
+      if (btn) {
+        btn.textContent = resolved === 'dark' ? 'Claro' : 'Escuro';
+        btn.setAttribute('aria-label', resolved === 'dark' ? 'Alternar para tema claro' : 'Alternar para tema escuro');
+      }
+      return resolved;
+    }
+    ctx.applyTheme = applyTheme;
+
+    rootEl.classList.add('p-app', 'pulse-ui', 'surface-' + surface, 'pulse-surface-' + surface);
     rootEl.innerHTML =
-      '<header class="p-header">' +
-      '  <div class="p-row" style="gap:10px">' +
-      '    <strong class="p-brand">AGY Pulse</strong>' +
-      '    <span class="p-chip" id="hdr-active-account">Conta: —</span>' +
-      '    <button type="button" class="p-btn p-btn-ghost p-btn-xs" id="hdr-mode-slot" title="Ir para Modo Avançado em Ajustes">Modo Simples · Avançado em breve</button>' +
-      '  </div>' +
-      '  <div class="p-row" style="gap:6px">' +
-      '    <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-alerts-btn">Alertas <span class="p-badge" id="hdr-alerts-count">0</span></button>' +
-      '    <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-how-btn">Como calculamos?</button>' +
-      '    <button type="button" class="p-btn p-btn-secondary p-btn-sm" id="hdr-refresh-btn">Atualizar</button>' +
-      '    <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-hud-btn">Popup HUD</button>' +
-      '  </div>' +
-      '</header>' +
-      '<nav class="p-nav" id="app-nav">' +
-      '  <div class="p-nav-indicator" id="app-nav-indicator"></div>' +
+      '<div class="p-shell">' +
+      '  <header class="p-header">' +
+      '    <div class="p-brand">' +
+      '      <span class="p-brand-mark" aria-hidden="true">AP</span>' +
+      '      <div>' +
+      '        <h1 class="p-brand-title">Agy Pulse</h1>' +
+      '        <p class="p-brand-sub" id="hdr-active-account">Conta: —</p>' +
+      '      </div>' +
+      '      <button type="button" class="p-btn p-btn-ghost p-btn-xs" id="hdr-mode-slot" title="Ver espaço reservado do Modo Avançado em Ajustes">Modo Simples · Avançado em breve</button>' +
+      '    </div>' +
+      '    <div class="p-header-actions">' +
+      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-theme-btn">Escuro</button>' +
+      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-alerts-btn">Alertas <span class="p-badge" id="hdr-alerts-count">0</span></button>' +
+      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-how-btn">Como calculamos?</button>' +
+      '      <button type="button" class="p-btn p-btn-secondary p-btn-sm" id="hdr-refresh-btn">Atualizar</button>' +
+      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-hud-btn">Popup HUD</button>' +
+      '    </div>' +
+      '  </header>' +
+      '  <div class="p-nav-wrap">' +
+      '    <nav class="p-nav" id="app-nav" role="tablist" aria-label="Navegação principal">' +
+      '      <div class="p-nav-indicator" id="app-nav-indicator"></div>' +
       TABS.map(function (t) {
-        return '<button type="button" class="p-nav-btn' + (t.id === activeTab ? ' active' : '') + '" data-tab="' + t.id + '">' + t.label + '</button>';
+        var isAct = t.id === activeTab;
+        return '<button type="button" class="p-nav-btn' + (isAct ? ' active' : '') + '" data-tab="' + t.id + '" role="tab" aria-selected="' + (isAct ? 'true' : 'false') + '">' + t.label + '</button>';
       }).join('') +
-      '</nav>' +
-      '<main class="p-main">' +
+      '    </nav>' +
+      '  </div>' +
+      '  <main class="p-main">' +
       TABS.map(function (t) {
         return '<div class="p-pane' + (t.id === activeTab ? ' active' : '') + '" id="pane-' + t.id + '">' + (t.view ? t.view.template() : '') + '</div>';
       }).join('') +
-      '</main>' +
+      '  </main>' +
+      '</div>' +
       (overlays ? overlays.template() : '');
 
     function updateNavIndicator() {
@@ -2830,20 +3281,33 @@
       var activeBtn = nav && nav.querySelector('.p-nav-btn.active');
       if (ind && activeBtn) {
         ind.style.width = activeBtn.offsetWidth + 'px';
-        ind.style.transform = 'translateX(' + activeBtn.offsetLeft + 'px)';
+        ind.style.transform = 'translateX(' + Math.max(0, activeBtn.offsetLeft - 4) + 'px)';
       }
     }
 
-    function switchTab(tabId) {
-      activeTab = resolveTab(tabId);
+    function switchTab(tabId, subTab) {
+      var spec = resolveTabSpec(tabId);
+      activeTab = spec.tab;
+      var effectiveSub = subTab || spec.sub;
+      if (activeTab === 'planejar' && effectiveSub) {
+        ctx.state.planejarSub = effectiveSub;
+      }
       try { if (window.localStorage) window.localStorage.setItem('agypulse_tab', activeTab); } catch (_) {}
       rootEl.querySelectorAll('.p-nav-btn').forEach(function (b) {
-        b.classList.toggle('active', b.getAttribute('data-tab') === activeTab);
+        var isAct = b.getAttribute('data-tab') === activeTab;
+        b.classList.toggle('active', isAct);
+        b.setAttribute('aria-selected', isAct ? 'true' : 'false');
       });
       rootEl.querySelectorAll('.p-pane').forEach(function (p) {
         p.classList.toggle('active', p.id === 'pane-' + activeTab);
       });
       updateNavIndicator();
+      if (activeTab === 'planejar' && effectiveSub && viewsPlanejar && viewsPlanejar.setSubTab) {
+        viewsPlanejar.setSubTab(ctx, effectiveSub);
+      }
+      if (spec.openHow && overlays && overlays.openHowModal) {
+        overlays.openHowModal(ctx);
+      }
       var tabObj = TABS.filter(function (t) { return t.id === activeTab; })[0];
       if (tabObj && tabObj.view && tabObj.view.loadData) {
         tabObj.view.loadData(ctx);
@@ -2852,27 +3316,54 @@
 
     function rerender() {
       var state = ctx.state || {};
-      applyTheme((state.settings && state.settings.theme_mode) || 'system');
+      var settings = state.settings || {};
+      applyTheme(settings.themeMode || settings.theme_mode || 'auto');
+
       var accEl = rootEl.querySelector('#hdr-active-account');
       if (accEl) {
-        var accName = core.accountLabel ? core.accountLabel(state, state.active_account_id) : (state.active_account_id || '—');
-        accEl.textContent = 'Conta: ' + accName;
+        var accName = core.accountLabel(state, state.active_account_id);
+        accEl.textContent = 'Conta ativa: ' + accName;
       }
       var alertCnt = rootEl.querySelector('#hdr-alerts-count');
       if (alertCnt) {
-        var n = (state.notifications || []).filter(function (x) { return !x.dismissed; }).length;
-        alertCnt.textContent = String(n);
+        var notifs = core.getNotificationLists(state);
+        alertCnt.textContent = String(notifs.unreadCount);
       }
       TABS.forEach(function (t) {
-        if (t.view && t.view.render) t.view.render(ctx, state);
+        if (t.view && t.view.render) t.view.render(ctx, state, state.latest_chat);
       });
       if (overlays && overlays.renderNotifications) overlays.renderNotifications(ctx, state);
       if (opts.onStateUpdate) opts.onStateUpdate(state);
+      updateNavIndicator();
     }
 
     function refresh() {
-      return transport.getState().then(function (st) {
-        ctx.state = st || {};
+      var convId = ctx.state && ctx.state.selectedChatId ? ctx.state.selectedChatId : '';
+      return transport.getGlobal(convId).then(function (st) {
+        var prev = ctx.state || {};
+        ctx.state = Object.assign({}, st || {}, {
+          selectedPool: prev.selectedPool || 'gemini',
+          planejarSub: prev.planejarSub || 'sim',
+          simMode: prev.simMode || 'single',
+          pendingSimMode: prev.pendingSimMode || null,
+          selectedArchetype: prev.selectedArchetype || '',
+          modelsDetail: prev.modelsDetail || 'task',
+          selectedChatId: prev.chatPinned ? prev.selectedChatId : '',
+          chatPinned: Boolean(prev.chatPinned),
+          notifTab: prev.notifTab || 'active',
+          notifKind: prev.notifKind || 'all',
+          pendingPriceUpdates: prev.pendingPriceUpdates || []
+        });
+        if (!prefsMigrated && !opts.initialTab && !savedTab) {
+          prefsMigrated = true;
+          var uiTab = ctx.state.settings && ctx.state.settings.uiPrefs && ctx.state.settings.uiPrefs.dashboard && ctx.state.settings.uiPrefs.dashboard.activeTab;
+          if (uiTab) {
+            var migrated = resolveTabSpec(uiTab);
+            if (migrated.tab !== activeTab || migrated.openHow || migrated.sub) {
+              switchTab(uiTab);
+            }
+          }
+        }
         rerender();
         return ctx.state;
       }).catch(function () {
@@ -2883,11 +3374,39 @@
     ctx.switchTab = switchTab;
     ctx.rerender = rerender;
     ctx.refresh = refresh;
-    ctx.openCalModal = function (accId) { if (overlays && overlays.openCalModal) overlays.openCalModal(ctx, accId); };
-    ctx.openPriceSyncModal = function () { if (overlays && overlays.openPriceSyncModal) overlays.openPriceSyncModal(ctx); };
+    ctx.openCalModal = function (accIdOrOpts) {
+      if (!overlays || !overlays.openCalModal) return;
+      if (typeof accIdOrOpts === 'string') {
+        var pool = ctx.state.selectedPool || 'gemini';
+        var wins = core.getAccountQuotaWindows(ctx.state, accIdOrOpts, pool);
+        var w5 = wins.win5h || {};
+        overlays.openCalModal(ctx, {
+          accountId: accIdOrOpts,
+          accountName: core.accountLabel(ctx.state, accIdOrOpts),
+          pool: pool,
+          windowType: '5h',
+          currentPct: w5.estimated_remaining_pct != null ? Math.round(Number(w5.estimated_remaining_pct)) : '',
+          resetSec: w5.reset_remaining_sec != null ? Math.round(Number(w5.reset_remaining_sec)) : ''
+        });
+        return;
+      }
+      overlays.openCalModal(ctx, accIdOrOpts || {});
+    };
+    ctx.openPriceSyncModal = function (diffData) {
+      if (!overlays || !overlays.openPriceSyncModal) return;
+      if (diffData) {
+        overlays.openPriceSyncModal(ctx, diffData);
+        return;
+      }
+      transport.previewPriceSync().then(function (data) {
+        overlays.openPriceSyncModal(ctx, data || {});
+      }).catch(function (err) {
+        if (overlays.showToast) overlays.showToast(ctx, { title: 'Falha ao consultar preços', body: String(err.message || err), tone: 'danger' });
+      });
+    };
     ctx.openHowModal = function () { if (overlays && overlays.openHowModal) overlays.openHowModal(ctx); };
     ctx.openAlertsDrawer = function () { if (overlays && overlays.openAlertsDrawer) overlays.openAlertsDrawer(ctx); };
-    ctx.showToast = function (msg, kind) { if (overlays && overlays.showToast) overlays.showToast(ctx, msg, kind); };
+    ctx.showToast = function (msgOrObj, kind) { if (overlays && overlays.showToast) overlays.showToast(ctx, msgOrObj, kind); };
 
     if (overlays && overlays.bind) overlays.bind(ctx);
     TABS.forEach(function (t) {
@@ -2911,6 +3430,17 @@
       });
     }
 
+    var themeBtn = rootEl.querySelector('#hdr-theme-btn');
+    if (themeBtn) {
+      themeBtn.addEventListener('click', function () {
+        var current = document.documentElement.getAttribute('data-theme') || 'light';
+        var next = current === 'dark' ? 'light' : 'dark';
+        applyTheme(next);
+        if (ctx.state && ctx.state.settings) ctx.state.settings.themeMode = next;
+        transport.updateSettings({ themeMode: next }).catch(function () {});
+      });
+    }
+
     var alertsBtn = rootEl.querySelector('#hdr-alerts-btn');
     if (alertsBtn) alertsBtn.addEventListener('click', ctx.openAlertsDrawer);
     var howBtn = rootEl.querySelector('#hdr-how-btn');
@@ -2920,18 +3450,41 @@
     var hudBtn = rootEl.querySelector('#hdr-hud-btn');
     if (hudBtn) {
       hudBtn.addEventListener('click', function () {
-        if (transport.launchHud) transport.launchHud();
+        if (transport.togglePopup) {
+          transport.togglePopup().catch(function () {});
+        }
       });
     }
 
-    document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && overlays && overlays.closeAll) {
-        overlays.closeAll(ctx);
-      }
-    });
+    window.addEventListener('resize', updateNavIndicator);
 
+    var onHostTheme = function (theme) {
+      hostTheme = theme;
+      var pref = (ctx.state && ctx.state.settings && ctx.state.settings.themeMode) || 'auto';
+      if (pref === 'auto' || pref === 'system') {
+        applyTheme(pref);
+      }
+    };
+    var onSyncEvent = function () {
+      refresh();
+    };
+
+    applyTheme('auto');
     updateNavIndicator();
-    refresh();
+    if (initialSpec.openHow && overlays && overlays.openHowModal) {
+      overlays.openHowModal(ctx);
+    }
+
+    if (typeof transport.init === 'function') {
+      transport.init(onHostTheme, onSyncEvent).then(function () {
+        return refresh();
+      }).catch(function () {
+        return refresh();
+      });
+    } else {
+      refresh();
+    }
+
     return ctx;
   }
 

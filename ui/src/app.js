@@ -1,4 +1,5 @@
 (function () {
+  'use strict';
   var ns = (window.__AgyPulseInternal = window.__AgyPulseInternal || {});
   var copy = ns.copy;
   var core = ns.core;
@@ -18,65 +19,94 @@
     { id: 'ajustes', label: 'Ajustes', view: viewsAjustes }
   ];
 
-  function resolveTab(rawTab) {
-    if (!rawTab) return 'hoje';
-    if (copy && copy.TAB_MIGRATION && copy.TAB_MIGRATION[rawTab]) {
-      return copy.TAB_MIGRATION[rawTab];
+  function resolveTabSpec(rawTab) {
+    var key = String(rawTab || '').trim().toLowerCase();
+    if (!key) return { tab: 'hoje', sub: null, openHow: false };
+    if (copy && copy.TAB_MIGRATION && copy.TAB_MIGRATION[key]) {
+      var mapped = copy.TAB_MIGRATION[key];
+      return {
+        tab: mapped.tab || 'hoje',
+        sub: mapped.sub || null,
+        openHow: Boolean(mapped.openHow)
+      };
     }
-    var found = TABS.some(function (t) { return t.id === rawTab; });
-    return found ? rawTab : 'hoje';
-  }
-
-  function applyTheme(mode) {
-    var m = mode || 'system';
-    var resolved = m;
-    if (m === 'system') {
-      resolved = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
-    }
-    document.documentElement.setAttribute('data-theme', resolved);
+    var found = TABS.some(function (t) { return t.id === key; });
+    return { tab: found ? key : 'hoje', sub: null, openHow: false };
   }
 
   function mount(options) {
     var opts = options || {};
     var surface = opts.surface || 'dashboard';
     var transport = createTransport(opts.transport || (surface === 'dashboard' ? 'mcp' : 'http'));
-    var rootEl = opts.rootEl || document.getElementById('app-root') || document.body;
-    var activeTab = resolveTab(opts.initialTab || (window.localStorage && window.localStorage.getItem('agypulse_tab')));
+    var rootEl = opts.rootEl || document.getElementById('pulse-app-root') || document.getElementById('app-root') || document.body;
+    var savedTab = null;
+    try {
+      savedTab = window.localStorage ? window.localStorage.getItem('agypulse_tab') : null;
+    } catch (_) {}
+    var initialSpec = resolveTabSpec(opts.initialTab || savedTab);
+    var activeTab = initialSpec.tab;
+    var hostTheme = null;
+    var prefsMigrated = false;
 
     var ctx = {
       surface: surface,
       root: rootEl,
       transport: transport,
-      state: {},
-      applyTheme: applyTheme
+      state: {
+        selectedPool: 'gemini',
+        planejarSub: initialSpec.sub || 'sim',
+        simMode: 'single',
+        notifTab: 'active',
+        notifKind: 'all'
+      }
     };
 
-    rootEl.classList.add('p-app', 'surface-' + surface);
+    function applyTheme(mode) {
+      var resolved = core.applyThemePreference(mode || 'auto', hostTheme);
+      var btn = rootEl.querySelector('#hdr-theme-btn');
+      if (btn) {
+        btn.textContent = resolved === 'dark' ? 'Claro' : 'Escuro';
+        btn.setAttribute('aria-label', resolved === 'dark' ? 'Alternar para tema claro' : 'Alternar para tema escuro');
+      }
+      return resolved;
+    }
+    ctx.applyTheme = applyTheme;
+
+    rootEl.classList.add('p-app', 'pulse-ui', 'surface-' + surface, 'pulse-surface-' + surface);
     rootEl.innerHTML =
-      '<header class="p-header">' +
-      '  <div class="p-row" style="gap:10px">' +
-      '    <strong class="p-brand">AGY Pulse</strong>' +
-      '    <span class="p-chip" id="hdr-active-account">Conta: —</span>' +
-      '    <button type="button" class="p-btn p-btn-ghost p-btn-xs" id="hdr-mode-slot" title="Ir para Modo Avançado em Ajustes">Modo Simples · Avançado em breve</button>' +
-      '  </div>' +
-      '  <div class="p-row" style="gap:6px">' +
-      '    <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-alerts-btn">Alertas <span class="p-badge" id="hdr-alerts-count">0</span></button>' +
-      '    <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-how-btn">Como calculamos?</button>' +
-      '    <button type="button" class="p-btn p-btn-secondary p-btn-sm" id="hdr-refresh-btn">Atualizar</button>' +
-      '    <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-hud-btn">Popup HUD</button>' +
-      '  </div>' +
-      '</header>' +
-      '<nav class="p-nav" id="app-nav">' +
-      '  <div class="p-nav-indicator" id="app-nav-indicator"></div>' +
+      '<div class="p-shell">' +
+      '  <header class="p-header">' +
+      '    <div class="p-brand">' +
+      '      <span class="p-brand-mark" aria-hidden="true">AP</span>' +
+      '      <div>' +
+      '        <h1 class="p-brand-title">Agy Pulse</h1>' +
+      '        <p class="p-brand-sub" id="hdr-active-account">Conta: —</p>' +
+      '      </div>' +
+      '      <button type="button" class="p-btn p-btn-ghost p-btn-xs" id="hdr-mode-slot" title="Ver espaço reservado do Modo Avançado em Ajustes">Modo Simples · Avançado em breve</button>' +
+      '    </div>' +
+      '    <div class="p-header-actions">' +
+      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-theme-btn">Escuro</button>' +
+      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-alerts-btn">Alertas <span class="p-badge" id="hdr-alerts-count">0</span></button>' +
+      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-how-btn">Como calculamos?</button>' +
+      '      <button type="button" class="p-btn p-btn-secondary p-btn-sm" id="hdr-refresh-btn">Atualizar</button>' +
+      '      <button type="button" class="p-btn p-btn-ghost p-btn-sm" id="hdr-hud-btn">Popup HUD</button>' +
+      '    </div>' +
+      '  </header>' +
+      '  <div class="p-nav-wrap">' +
+      '    <nav class="p-nav" id="app-nav" role="tablist" aria-label="Navegação principal">' +
+      '      <div class="p-nav-indicator" id="app-nav-indicator"></div>' +
       TABS.map(function (t) {
-        return '<button type="button" class="p-nav-btn' + (t.id === activeTab ? ' active' : '') + '" data-tab="' + t.id + '">' + t.label + '</button>';
+        var isAct = t.id === activeTab;
+        return '<button type="button" class="p-nav-btn' + (isAct ? ' active' : '') + '" data-tab="' + t.id + '" role="tab" aria-selected="' + (isAct ? 'true' : 'false') + '">' + t.label + '</button>';
       }).join('') +
-      '</nav>' +
-      '<main class="p-main">' +
+      '    </nav>' +
+      '  </div>' +
+      '  <main class="p-main">' +
       TABS.map(function (t) {
         return '<div class="p-pane' + (t.id === activeTab ? ' active' : '') + '" id="pane-' + t.id + '">' + (t.view ? t.view.template() : '') + '</div>';
       }).join('') +
-      '</main>' +
+      '  </main>' +
+      '</div>' +
       (overlays ? overlays.template() : '');
 
     function updateNavIndicator() {
@@ -85,20 +115,33 @@
       var activeBtn = nav && nav.querySelector('.p-nav-btn.active');
       if (ind && activeBtn) {
         ind.style.width = activeBtn.offsetWidth + 'px';
-        ind.style.transform = 'translateX(' + activeBtn.offsetLeft + 'px)';
+        ind.style.transform = 'translateX(' + Math.max(0, activeBtn.offsetLeft - 4) + 'px)';
       }
     }
 
-    function switchTab(tabId) {
-      activeTab = resolveTab(tabId);
+    function switchTab(tabId, subTab) {
+      var spec = resolveTabSpec(tabId);
+      activeTab = spec.tab;
+      var effectiveSub = subTab || spec.sub;
+      if (activeTab === 'planejar' && effectiveSub) {
+        ctx.state.planejarSub = effectiveSub;
+      }
       try { if (window.localStorage) window.localStorage.setItem('agypulse_tab', activeTab); } catch (_) {}
       rootEl.querySelectorAll('.p-nav-btn').forEach(function (b) {
-        b.classList.toggle('active', b.getAttribute('data-tab') === activeTab);
+        var isAct = b.getAttribute('data-tab') === activeTab;
+        b.classList.toggle('active', isAct);
+        b.setAttribute('aria-selected', isAct ? 'true' : 'false');
       });
       rootEl.querySelectorAll('.p-pane').forEach(function (p) {
         p.classList.toggle('active', p.id === 'pane-' + activeTab);
       });
       updateNavIndicator();
+      if (activeTab === 'planejar' && effectiveSub && viewsPlanejar && viewsPlanejar.setSubTab) {
+        viewsPlanejar.setSubTab(ctx, effectiveSub);
+      }
+      if (spec.openHow && overlays && overlays.openHowModal) {
+        overlays.openHowModal(ctx);
+      }
       var tabObj = TABS.filter(function (t) { return t.id === activeTab; })[0];
       if (tabObj && tabObj.view && tabObj.view.loadData) {
         tabObj.view.loadData(ctx);
@@ -107,27 +150,54 @@
 
     function rerender() {
       var state = ctx.state || {};
-      applyTheme((state.settings && state.settings.theme_mode) || 'system');
+      var settings = state.settings || {};
+      applyTheme(settings.themeMode || settings.theme_mode || 'auto');
+
       var accEl = rootEl.querySelector('#hdr-active-account');
       if (accEl) {
-        var accName = core.accountLabel ? core.accountLabel(state, state.active_account_id) : (state.active_account_id || '—');
-        accEl.textContent = 'Conta: ' + accName;
+        var accName = core.accountLabel(state, state.active_account_id);
+        accEl.textContent = 'Conta ativa: ' + accName;
       }
       var alertCnt = rootEl.querySelector('#hdr-alerts-count');
       if (alertCnt) {
-        var n = (state.notifications || []).filter(function (x) { return !x.dismissed; }).length;
-        alertCnt.textContent = String(n);
+        var notifs = core.getNotificationLists(state);
+        alertCnt.textContent = String(notifs.unreadCount);
       }
       TABS.forEach(function (t) {
-        if (t.view && t.view.render) t.view.render(ctx, state);
+        if (t.view && t.view.render) t.view.render(ctx, state, state.latest_chat);
       });
       if (overlays && overlays.renderNotifications) overlays.renderNotifications(ctx, state);
       if (opts.onStateUpdate) opts.onStateUpdate(state);
+      updateNavIndicator();
     }
 
     function refresh() {
-      return transport.getState().then(function (st) {
-        ctx.state = st || {};
+      var convId = ctx.state && ctx.state.selectedChatId ? ctx.state.selectedChatId : '';
+      return transport.getGlobal(convId).then(function (st) {
+        var prev = ctx.state || {};
+        ctx.state = Object.assign({}, st || {}, {
+          selectedPool: prev.selectedPool || 'gemini',
+          planejarSub: prev.planejarSub || 'sim',
+          simMode: prev.simMode || 'single',
+          pendingSimMode: prev.pendingSimMode || null,
+          selectedArchetype: prev.selectedArchetype || '',
+          modelsDetail: prev.modelsDetail || 'task',
+          selectedChatId: prev.chatPinned ? prev.selectedChatId : '',
+          chatPinned: Boolean(prev.chatPinned),
+          notifTab: prev.notifTab || 'active',
+          notifKind: prev.notifKind || 'all',
+          pendingPriceUpdates: prev.pendingPriceUpdates || []
+        });
+        if (!prefsMigrated && !opts.initialTab && !savedTab) {
+          prefsMigrated = true;
+          var uiTab = ctx.state.settings && ctx.state.settings.uiPrefs && ctx.state.settings.uiPrefs.dashboard && ctx.state.settings.uiPrefs.dashboard.activeTab;
+          if (uiTab) {
+            var migrated = resolveTabSpec(uiTab);
+            if (migrated.tab !== activeTab || migrated.openHow || migrated.sub) {
+              switchTab(uiTab);
+            }
+          }
+        }
         rerender();
         return ctx.state;
       }).catch(function () {
@@ -138,11 +208,39 @@
     ctx.switchTab = switchTab;
     ctx.rerender = rerender;
     ctx.refresh = refresh;
-    ctx.openCalModal = function (accId) { if (overlays && overlays.openCalModal) overlays.openCalModal(ctx, accId); };
-    ctx.openPriceSyncModal = function () { if (overlays && overlays.openPriceSyncModal) overlays.openPriceSyncModal(ctx); };
+    ctx.openCalModal = function (accIdOrOpts) {
+      if (!overlays || !overlays.openCalModal) return;
+      if (typeof accIdOrOpts === 'string') {
+        var pool = ctx.state.selectedPool || 'gemini';
+        var wins = core.getAccountQuotaWindows(ctx.state, accIdOrOpts, pool);
+        var w5 = wins.win5h || {};
+        overlays.openCalModal(ctx, {
+          accountId: accIdOrOpts,
+          accountName: core.accountLabel(ctx.state, accIdOrOpts),
+          pool: pool,
+          windowType: '5h',
+          currentPct: w5.estimated_remaining_pct != null ? Math.round(Number(w5.estimated_remaining_pct)) : '',
+          resetSec: w5.reset_remaining_sec != null ? Math.round(Number(w5.reset_remaining_sec)) : ''
+        });
+        return;
+      }
+      overlays.openCalModal(ctx, accIdOrOpts || {});
+    };
+    ctx.openPriceSyncModal = function (diffData) {
+      if (!overlays || !overlays.openPriceSyncModal) return;
+      if (diffData) {
+        overlays.openPriceSyncModal(ctx, diffData);
+        return;
+      }
+      transport.previewPriceSync().then(function (data) {
+        overlays.openPriceSyncModal(ctx, data || {});
+      }).catch(function (err) {
+        if (overlays.showToast) overlays.showToast(ctx, { title: 'Falha ao consultar preços', body: String(err.message || err), tone: 'danger' });
+      });
+    };
     ctx.openHowModal = function () { if (overlays && overlays.openHowModal) overlays.openHowModal(ctx); };
     ctx.openAlertsDrawer = function () { if (overlays && overlays.openAlertsDrawer) overlays.openAlertsDrawer(ctx); };
-    ctx.showToast = function (msg, kind) { if (overlays && overlays.showToast) overlays.showToast(ctx, msg, kind); };
+    ctx.showToast = function (msgOrObj, kind) { if (overlays && overlays.showToast) overlays.showToast(ctx, msgOrObj, kind); };
 
     if (overlays && overlays.bind) overlays.bind(ctx);
     TABS.forEach(function (t) {
@@ -166,6 +264,17 @@
       });
     }
 
+    var themeBtn = rootEl.querySelector('#hdr-theme-btn');
+    if (themeBtn) {
+      themeBtn.addEventListener('click', function () {
+        var current = document.documentElement.getAttribute('data-theme') || 'light';
+        var next = current === 'dark' ? 'light' : 'dark';
+        applyTheme(next);
+        if (ctx.state && ctx.state.settings) ctx.state.settings.themeMode = next;
+        transport.updateSettings({ themeMode: next }).catch(function () {});
+      });
+    }
+
     var alertsBtn = rootEl.querySelector('#hdr-alerts-btn');
     if (alertsBtn) alertsBtn.addEventListener('click', ctx.openAlertsDrawer);
     var howBtn = rootEl.querySelector('#hdr-how-btn');
@@ -175,18 +284,41 @@
     var hudBtn = rootEl.querySelector('#hdr-hud-btn');
     if (hudBtn) {
       hudBtn.addEventListener('click', function () {
-        if (transport.launchHud) transport.launchHud();
+        if (transport.togglePopup) {
+          transport.togglePopup().catch(function () {});
+        }
       });
     }
 
-    document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && overlays && overlays.closeAll) {
-        overlays.closeAll(ctx);
-      }
-    });
+    window.addEventListener('resize', updateNavIndicator);
 
+    var onHostTheme = function (theme) {
+      hostTheme = theme;
+      var pref = (ctx.state && ctx.state.settings && ctx.state.settings.themeMode) || 'auto';
+      if (pref === 'auto' || pref === 'system') {
+        applyTheme(pref);
+      }
+    };
+    var onSyncEvent = function () {
+      refresh();
+    };
+
+    applyTheme('auto');
     updateNavIndicator();
-    refresh();
+    if (initialSpec.openHow && overlays && overlays.openHowModal) {
+      overlays.openHowModal(ctx);
+    }
+
+    if (typeof transport.init === 'function') {
+      transport.init(onHostTheme, onSyncEvent).then(function () {
+        return refresh();
+      }).catch(function () {
+        return refresh();
+      });
+    } else {
+      refresh();
+    }
+
     return ctx;
   }
 

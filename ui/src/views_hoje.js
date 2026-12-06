@@ -290,9 +290,9 @@
     }
 
     const anomEl = root.querySelector('#quota-anomaly-banner');
-    const anom = globalState && globalState.quota_anomaly;
+    const anom = globalState && (globalState.pending_quota_anomaly || globalState.quota_anomaly);
     if (anomEl) {
-      if (anom && anom.active) {
+      if (anom && (anom.active !== false)) {
         anomEl.hidden = false;
         anomEl.innerHTML = `
           <div class="p-banner-body">
@@ -328,6 +328,7 @@
     const accounts = Array.isArray(globalState && globalState.accounts) ? globalState.accounts : [];
     const activeId = (globalState && globalState.active_account_id) || '';
     const runwayMap = (globalState && globalState.runway_by_account) || {};
+    const predRunway = (globalState && globalState.predictions && globalState.predictions.runway_by_pool) || {};
 
     if (!accounts.length) {
       grid.innerHTML = `<div class="p-empty">Nenhuma conta cadastrada ainda. Abra <strong>Contas</strong> para adicionar suas contas.</div>`;
@@ -339,15 +340,14 @@
     let calibratedCount = 0;
     const cardsHtml = accounts.map((acc) => {
       const accId = acc.id || acc.account_id || '';
-      const accName = acc.display_name || acc.name || accId || 'Conta';
+      const accName = acc.label || acc.display_name || acc.name || accId || 'Conta';
       const isActive = accId === activeId || Boolean(acc.is_active);
-      const pools = acc.pools || acc.quota || {};
-      const poolData = pools[pool] || {};
-      const win5h = poolData['5h'] || poolData.w5h || poolData.short || {};
-      const winW = poolData.weekly || poolData['7d'] || poolData.week || {};
+      const wins = core.getAccountQuotaWindows(globalState, accId, pool);
+      const win5h = wins.win5h || {};
+      const winW = wins.winWeekly || {};
 
-      const pct5h = Number(win5h.estimated_remaining_pct);
-      const pctW = Number(winW.estimated_remaining_pct);
+      const pct5h = win5h.estimated_remaining_pct != null ? Number(win5h.estimated_remaining_pct) : NaN;
+      const pctW = winW.estimated_remaining_pct != null ? Number(winW.estimated_remaining_pct) : NaN;
       if (Number.isFinite(pct5h)) {
         totalPct5h += Math.max(0, Math.min(100, pct5h));
         calibratedCount += 1;
@@ -355,7 +355,7 @@
 
       const reset5h = copy.humanizeReset(win5h);
       const resetW = copy.humanizeReset(winW);
-      const runwayObj = (runwayMap[accId] && runwayMap[accId][pool]) || poolData.runway || null;
+      const runwayObj = (runwayMap[accId] && runwayMap[accId][pool]) || (isActive ? predRunway[pool] : null) || null;
       const runwayInfo = copy.humanizeRunway(runwayObj, win5h);
       const tone5h = _toneClass(pct5h);
       const toneW = _toneClass(pctW);
@@ -435,14 +435,20 @@
     }
     grid.innerHTML = insights.slice(0, 4).map((item) => {
       const sev = String(item.severity || 'info').toLowerCase();
-      const tone = sev === 'danger' || sev === 'critical' ? 'danger' : sev === 'warn' || sev === 'warning' ? 'warn' : sev === 'ok' || sev === 'success' ? 'ok' : 'brand';
+      const tone = sev === 'danger' || sev === 'critical' ? 'danger' : sev === 'warn' || sev === 'warning' ? 'warn' : sev === 'ok' || sev === 'success' ? 'ok' : 'pred';
+      const btnLabel = item.action_label || item.cta_label || '';
+      const btnTarget = item.action_target || item.action || '';
       return `
         <div class="p-card p-insight-card p-insight-${tone}">
-          <div class="p-insight-body">
+          <div class="p-insight-body" style="width:100%">
+            <div class="p-row-between" style="margin-bottom:4px">
+              ${item.badge ? `<span class="p-badge p-badge-${tone}">${core.esc(item.badge)}</span>` : '<span></span>'}
+              ${item.metric ? `<span class="p-subtle tabular" style="font-weight:600">${core.esc(item.metric)}</span>` : ''}
+            </div>
             <strong class="p-insight-title">${core.esc(item.title || 'Dica de uso')}</strong>
             <p class="p-muted">${core.esc(item.body || item.message || '')}</p>
           </div>
-          ${item.cta_label ? `<button type="button" class="p-btn p-btn-secondary p-btn-xs" data-insight-action="${core.esc(item.action || '')}">${core.esc(item.cta_label)}</button>` : ''}
+          ${btnLabel ? `<button type="button" class="p-btn p-btn-secondary p-btn-xs" data-insight-action="${core.esc(btnTarget)}">${core.esc(btnLabel)}</button>` : ''}
         </div>
       `;
     }).join('');
@@ -456,33 +462,40 @@
       if (el) el.textContent = val;
     };
 
-    const activeMin = Number(kpis.active_minutes || kpis.active_time_min || 0);
+    const activeMin = kpis.total_active_hours != null
+      ? Number(kpis.total_active_hours) * 60
+      : Number(kpis.active_minutes || kpis.active_time_min || 0);
     setText('kpi-active-hours', activeMin > 0 ? core.fmtDurationMin(activeMin) : '0min');
-    setText('kpi-active-sub', `${Number(kpis.tasks_count || kpis.total_tasks || 0)} tarefas registradas`);
+    setText('kpi-active-sub', `${Number(kpis.total_tasks || kpis.tasks_count || 0)} tarefas registradas`);
 
-    const savedUsd = Number(kpis.savings_usd || kpis.estimated_savings_usd || 0);
-    const savedCycles = Number(kpis.cycles_saved || 0);
+    const savedUsd = Number(kpis.total_savings_usd ?? kpis.savings_usd ?? kpis.estimated_savings_usd ?? 0);
+    const savedQuotaPct = Number(kpis.total_savings_quota_pct_5h || 0);
+    const savedCycles = Number(kpis.cycles_saved || (savedQuotaPct > 0 ? savedQuotaPct / 100 : 0));
     setText('kpi-savings', core.fmtUsd(savedUsd));
-    setText('kpi-savings-sub', savedCycles > 0 ? `~${savedCycles.toFixed(1)} ciclos poupados` : 'Via roteamento e cache');
+    setText('kpi-savings-sub', savedCycles > 0 ? `~${savedCycles.toFixed(1)} ciclos de 5h poupados` : 'Via escolha de modelo e cache');
 
-    const cachePct = Number(kpis.cache_hit_pct ?? kpis.cache_reuse_pct);
+    const rawCache = kpis.avg_cache_hit_ratio ?? kpis.cache_hit_pct ?? kpis.cache_reuse_pct;
+    const cachePct = rawCache != null ? (Number(rawCache) <= 1 ? Number(rawCache) * 100 : Number(rawCache)) : NaN;
     setText('kpi-cache', Number.isFinite(cachePct) ? core.fmtPct(cachePct, 0) : '—');
     setText('kpi-cache-sub', kpis.cache_tokens ? `${core.fmtK(kpis.cache_tokens)} tokens em cache` : 'Tokens reaproveitados');
 
-    const firstPass = Number(kpis.first_pass_pct ?? kpis.first_pass_rate_pct);
+    const rawFp = kpis.first_pass_rate ?? kpis.first_pass_pct ?? kpis.first_pass_rate_pct;
+    const firstPass = rawFp != null ? (Number(rawFp) <= 1 ? Number(rawFp) * 100 : Number(rawFp)) : NaN;
     setText('kpi-first-pass', Number.isFinite(firstPass) ? core.fmtPct(firstPass, 0) : '—');
     setText('kpi-first-pass-sub', 'Sem retrabalho imediato');
 
     const concCard = root.querySelector('#pool-concurrency-card');
     const concText = root.querySelector('#pool-concurrency-text');
-    const conc = (globalState && globalState.concurrency) || {};
-    const activeChats = Number(conc.active_chats || conc.parallel_chats || 0);
-    const elevated = Boolean(conc.elevated_burn) || activeChats >= 2;
+    const conc = (globalState && (globalState.pool_concurrency || globalState.concurrency)) || {};
+    const activeChats = Number(conc.total_active_primary ?? conc.active_chats ?? conc.parallel_chats ?? 0);
+    const workers = Number(conc.total_active_workers || 0);
+    const elevated = Boolean(conc.elevated_burn) || activeChats >= 2 || workers >= 2;
     if (concCard) {
       concCard.hidden = !elevated;
       if (elevated && concText) {
-        const burn = conc.burn_rate_label || (conc.burn_pct_per_hour ? `${Number(conc.burn_pct_per_hour).toFixed(0)}%/h` : 'ritmo acima da média');
-        concText.textContent = `${activeChats || 2} chats ativos em paralelo · Consumo estimado em ${burn}.`;
+        const extra = workers > 0 ? ` (+${workers} subagente${workers > 1 ? 's' : ''})` : '';
+        const hint = conc.spillover_hint ? ` · ${conc.spillover_hint}` : '';
+        concText.textContent = `${activeChats || 2} chats ativos em paralelo${extra}${hint}`;
       }
     }
   }
@@ -490,26 +503,36 @@
   function _renderChat(ctx, root, globalState, chatState) {
     const core = ns.core;
     const sel = root.querySelector('#chat-switcher-sel');
-    const chats = Array.isArray(globalState && globalState.recent_chats) ? globalState.recent_chats : [];
-    const activeChat = (chatState && chatState.chat) || chatState || (globalState && globalState.active_chat) || {};
+    const chats = Array.isArray(globalState && globalState.recent_sessions)
+      ? globalState.recent_sessions
+      : Array.isArray(globalState && globalState.recent_chats) ? globalState.recent_chats : [];
+    const activeChat = (chatState && chatState.conversation_id ? chatState : null)
+      || (globalState && (globalState.latest_chat || globalState.active_chat)) || {};
     const currentId = ctx.state.selectedChatId || activeChat.conversation_id || activeChat.id || '';
 
     if (sel) {
       const opts = chats.length
         ? chats.map((c) => {
             const cid = c.conversation_id || c.id || '';
-            const label = c.title || c.label || cid.slice(0, 12) || 'Conversa';
+            const label = c.chat_label || c.chat_title || c.title || c.project_name || cid.slice(0, 12) || 'Conversa';
             return `<option value="${core.esc(cid)}" ${cid === currentId ? 'selected' : ''}>${core.esc(label)}</option>`;
           }).join('')
         : `<option value="">Conversa atual</option>`;
       sel.innerHTML = opts;
     }
 
-    const ctxPct = Math.max(0, Math.min(100, Number(activeChat.context_pct || activeChat.ctx_pct || 0)));
+    const tasks = Array.isArray(activeChat.tasks) ? activeChat.tasks : Array.isArray(globalState && globalState.recent_tasks) ? globalState.recent_tasks : [];
+    const lastTask = tasks.length ? tasks[tasks.length - 1] : {};
+    const totals = activeChat.totals || {};
+    const budget = Number(activeChat.context_compact_target_tokens || activeChat.context_budget_tokens || activeChat.model_context_window || 200000);
+    const ctxTokens = Number(lastTask.context_after_tokens || totals.peak_context_tokens || 0);
+    const computedPct = budget > 0 && ctxTokens > 0 ? (ctxTokens / budget) * 100 : 0;
+    const ctxPct = Math.max(0, Math.min(100, Number(activeChat.context_pct ?? activeChat.ctx_pct ?? computedPct)));
+
     const ctxPctEl = root.querySelector('#chat-ctx-pct');
     const ctxBar = root.querySelector('#chat-ctx-bar');
     const dotGrid = root.querySelector('#chat-dot-grid');
-    if (ctxPctEl) ctxPctEl.textContent = `${Math.round(ctxPct)}%`;
+    if (ctxPctEl) ctxPctEl.textContent = ctxTokens > 0 ? `${Math.round(ctxPct)}% (${core.fmtK(ctxTokens)} tokens)` : `${Math.round(ctxPct)}%`;
     if (ctxBar) {
       ctxBar.style.width = `${ctxPct}%`;
       ctxBar.className = `p-bar-fill p-fill-${ctxPct >= 80 ? 'danger' : ctxPct >= 60 ? 'warn' : 'ok'}`;
@@ -523,10 +546,11 @@
       dotGrid.innerHTML = dots;
     }
 
-    const turns = activeChat.turns_to_compact;
+    const latestBehavior = (globalState && globalState.predictions && globalState.predictions.latest_chat_behavior) || {};
+    const turns = activeChat.turns_to_compact ?? latestBehavior.turns_to_150k;
     const hintEl = root.querySelector('#chat-compact-hint');
     if (hintEl) {
-      hintEl.textContent = Number.isFinite(Number(turns))
+      hintEl.textContent = turns != null && Number.isFinite(Number(turns))
         ? `Turnos estimados até compactar: ~${Math.max(0, Math.round(Number(turns)))}`
         : 'Contexto saudável neste chat';
     }
@@ -535,24 +559,29 @@
       const el = root.querySelector(`#${id}`);
       if (el) el.textContent = val;
     };
-    setText('chat-kpi-tokens', core.fmtK(activeChat.total_tokens || activeChat.tokens || 0));
-    setText('chat-kpi-cost', core.fmtUsd(activeChat.cost_usd || activeChat.total_cost_usd || 0));
-    setText('chat-kpi-cache', Number.isFinite(Number(activeChat.cache_hit_pct)) ? core.fmtPct(activeChat.cache_hit_pct, 0) : '—');
+    const rawChatCache = totals.avg_cache_hit_ratio ?? activeChat.cache_hit_pct;
+    const chatCachePct = rawChatCache != null ? (Number(rawChatCache) <= 1 ? Number(rawChatCache) * 100 : Number(rawChatCache)) : NaN;
+    setText('chat-kpi-tokens', core.fmtK(ctxTokens || activeChat.total_tokens || 0));
+    setText('chat-kpi-cost', core.fmtUsd(totals.total_usd_equivalent ?? activeChat.cost_usd ?? activeChat.total_cost_usd ?? 0));
+    setText('chat-kpi-cache', Number.isFinite(chatCachePct) ? core.fmtPct(chatCachePct, 0) : '—');
 
     const taskList = root.querySelector('#chat-task-list');
-    const tasks = Array.isArray(activeChat.tasks) ? activeChat.tasks : Array.isArray(globalState && globalState.recent_tasks) ? globalState.recent_tasks : [];
     if (taskList) {
       if (!tasks.length) {
         taskList.innerHTML = `<div class="p-empty">Nenhuma tarefa registrada neste chat ainda.</div>`;
       } else {
-        taskList.innerHTML = tasks.slice(0, 8).map((t) => {
+        const recent = tasks.slice(-8).reverse();
+        taskList.innerHTML = recent.map((t) => {
           const tid = t.task_id || t.id || '';
-          const rating = Number(t.user_rating || 0);
+          const rating = Number(t.user_feedback || t.user_rating || 0);
+          const tokTotal = Number(t.total_tokens || ((t.input_tokens || 0) + (t.cache_read_tokens || 0) + (t.output_tokens || 0)));
+          const title = t.checklist_step_title || t.summary || t.title || ns.copy.humanizeArchetype(t.task_archetype || t.archetype);
+          const modName = core.modelLabel(t.model_id || t.model || '');
           return `
             <div class="p-task-row">
               <div class="p-task-main">
-                <strong>${core.esc(t.summary || t.title || ns.copy.humanizeArchetype(t.archetype))}</strong>
-                <span class="p-subtle">${core.esc(t.model || 'Modelo')} · ${core.fmtK(t.total_tokens || 0)} tokens · ${core.fmtUsd(t.cost_usd || 0)}</span>
+                <strong>${core.esc(title)}</strong>
+                <span class="p-subtle">${core.esc(modName)} · ${core.fmtK(tokTotal)} tokens · ${core.fmtUsd(t.usd_equivalent ?? t.cost_usd ?? 0)}</span>
               </div>
               <div class="p-row-actions">
                 <button type="button" class="p-btn p-btn-ghost p-btn-xs ${rating > 0 ? 'is-active' : ''}" data-task-id="${core.esc(tid)}" data-task-feedback="1" title="Boa resposta">👍</button>

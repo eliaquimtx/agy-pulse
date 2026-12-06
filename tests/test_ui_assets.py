@@ -62,7 +62,7 @@ class TestUiAssets(unittest.TestCase):
             "/api/quota/calibrate",
             "/api/settings",
             "/api/notifications/action",
-            "/api/accounts/exhaust",
+            "exhausted_window",
             "set_mode",
             "Compacto",
             "Essencial",
@@ -87,7 +87,7 @@ class TestUiAssets(unittest.TestCase):
             "/api/models/refresh",
             "/api/notifications/action",
             "hdr-hud-btn",
-            "launchHud",
+            "togglePopup",
             "Modo Avançado",
         ):
             self.assertIn(marker, bundle, f"ui/aux_pane.html+pulse_app.js missing marker: {marker}")
@@ -100,6 +100,18 @@ class TestUiAssets(unittest.TestCase):
                 self.assertIn(f"id: '{tab}'", src, f"{label} missing tab id: {tab}")
             self.assertIn("TAB_MIGRATION", src, f"{label} missing legacy TAB_MIGRATION map")
             self.assertNotIn('id="pane-config"', src, f"{label} still has legacy merged pane-config")
+            self.assertIn("transport.init(", src, f"{label} must initialize transport (MCP listener / HTTP SSE)")
+            for legacy_key in ("now:", "predict:", "rec:", "explore:", "longterm:", "accounts:", "settings:", "methodology:"):
+                self.assertIn(legacy_key, src, f"{label} missing legacy migration key: {legacy_key}")
+
+    def test_default_ui_has_zero_external_urls_and_no_jargon_leaks(self) -> None:
+        for name in ("dashboard.html", "aux_pane.html", "hud.html", "tokens.css", "pulse_app.js"):
+            txt = (UI_DIR / name).read_text(encoding="utf-8")
+            self.assertNotRegex(txt, r"https?://", f"ui/{name} must not contain external http(s):// URLs")
+        for src_file in sorted((UI_DIR / "src").glob("*.js")):
+            txt = src_file.read_text(encoding="utf-8")
+            for forbidden in ("HierTS", "BwK", "EWMA", "Spillover", "Camada A", "Camada B", "Camada C", "contrafactual", "Laudei", "glass-card", "hover-glow"):
+                self.assertNotIn(forbidden, txt, f"{src_file.name} leaked forbidden jargon/legacy token: {forbidden}")
 
 
 if __name__ == "__main__":

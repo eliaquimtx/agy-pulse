@@ -3,17 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AGY Pulse — Side Panel</title>
+  <title>Agy Pulse — Side Panel</title>
   <link rel="stylesheet" href="/tokens.css">
   <style>
-    body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
-    .surface-sidepanel { max-width: 100%; padding: 8px; }
-    .surface-sidepanel .p-grid-2,
-    .surface-sidepanel .p-grid-3 { grid-template-columns: 1fr; }
-    .surface-sidepanel .p-header { flex-wrap: wrap; gap: 6px; }
+    body { margin: 0; padding: 0; background: var(--canvas); color: var(--ink); }
+    .surface-aux .p-grid-2,
+    .surface-aux .p-grid-3,
+    .surface-aux .p-quota-grid,
+    .surface-aux .p-guide-grid,
+    .surface-aux .p-form-grid { grid-template-columns: 1fr; }
+    .surface-aux .p-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .surface-aux .p-header { flex-wrap: wrap; gap: 6px; }
   </style>
 </head>
-<body>
+<body class="pulse-ui pulse-surface-aux">
   <div id="aux-root" class="surface-sidepanel"></div>
   <script src="/pulse_app.js"></script>
   <script>

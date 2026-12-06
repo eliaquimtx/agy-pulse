@@ -77,6 +77,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     category_tokens_json TEXT NOT NULL DEFAULT '{}',
     project_name TEXT,
     prompt_preview TEXT NOT NULL DEFAULT '',
+    root_task_seq INTEGER NOT NULL DEFAULT 0,
+    checklist_step_id INTEGER,
+    checklist_step_title TEXT NOT NULL DEFAULT '',
     model_matrix_version TEXT,
     extra_json TEXT NOT NULL DEFAULT '{}',
     UNIQUE(conversation_id, task_seq)
@@ -170,11 +173,38 @@ CREATE TABLE IF NOT EXISTS monthly_rollups (
     PRIMARY KEY (month_key, account_id, model_id, task_archetype)
 );
 
+CREATE TABLE IF NOT EXISTS checklist_steps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL,
+    root_task_seq INTEGER NOT NULL,
+    step_order INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL,
+    normalized_title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    first_seen_at TEXT NOT NULL,
+    last_updated_at TEXT NOT NULL,
+    UNIQUE(conversation_id, root_task_seq, normalized_title)
+);
+
+CREATE TABLE IF NOT EXISTS hierarchical_feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope_level TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    root_task_seq INTEGER NOT NULL,
+    checklist_step_id INTEGER NOT NULL DEFAULT 0,
+    rating INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(scope_level, conversation_id, root_task_seq, checklist_step_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_conv_seq ON tasks(conversation_id, task_seq);
+CREATE INDEX IF NOT EXISTS idx_tasks_conv_root ON tasks(conversation_id, root_task_seq);
 CREATE INDEX IF NOT EXISTS idx_tasks_account_started ON tasks(account_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_steps_conv_step ON steps_rollup(conversation_id, step_index);
 CREATE INDEX IF NOT EXISTS idx_account_events_ts ON account_events(ts);
 CREATE INDEX IF NOT EXISTS idx_quota_snapshots_acc_pool ON quota_snapshots(account_id, pool, window_type, ts);
+CREATE INDEX IF NOT EXISTS idx_checklist_steps_conv_root ON checklist_steps(conversation_id, root_task_seq, step_order);
+CREATE INDEX IF NOT EXISTS idx_hier_fb_conv_root ON hierarchical_feedback(conversation_id, root_task_seq);
 """
 
 _DEFAULT_ACCOUNTS: tuple[tuple[str, str, str, str, int], ...] = (
@@ -240,6 +270,51 @@ def init_db(db_path: Path | None = None) -> int:
         }
         if "prompt_preview" not in task_cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN prompt_preview TEXT NOT NULL DEFAULT ''")
+        if "root_task_seq" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN root_task_seq INTEGER NOT NULL DEFAULT 0")
+        if "checklist_step_id" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN checklist_step_id INTEGER")
+        if "checklist_step_title" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN checklist_step_title TEXT NOT NULL DEFAULT ''")
+
+        existing_tables = {
+            str(r["name"])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "checklist_steps" not in existing_tables or "hierarchical_feedback" not in existing_tables:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS checklist_steps (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    conversation_id TEXT NOT NULL,
+                    root_task_seq INTEGER NOT NULL,
+                    step_order INTEGER NOT NULL DEFAULT 0,
+                    title TEXT NOT NULL,
+                    normalized_title TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    first_seen_at TEXT NOT NULL,
+                    last_updated_at TEXT NOT NULL,
+                    UNIQUE(conversation_id, root_task_seq, normalized_title)
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hierarchical_feedback (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope_level TEXT NOT NULL,
+                    conversation_id TEXT NOT NULL,
+                    root_task_seq INTEGER NOT NULL,
+                    checklist_step_id INTEGER NOT NULL DEFAULT 0,
+                    rating INTEGER NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(scope_level, conversation_id, root_task_seq, checklist_step_id)
+                )
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_conv_root ON tasks(conversation_id, root_task_seq)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_checklist_steps_conv_root ON checklist_steps(conversation_id, root_task_seq, step_order)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_hier_fb_conv_root ON hierarchical_feedback(conversation_id, root_task_seq)")
 
         snap_cols = {
             str(r["name"])

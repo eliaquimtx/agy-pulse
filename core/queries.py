@@ -858,11 +858,23 @@ def handle_task_feedback(
     db_path: Path | None = None,
 ) -> dict[str, object]:
     db.init_db(db_path)
+    scope_level = str(payload.get("scope_level") or "task").strip().lower()
     task_id = int(payload.get("task_id") or 0)
     rating = int(payload.get("rating") or 0)
+    conversation_id = str(payload.get("conversation_id") or "").strip()
+    root_task_seq = int(payload.get("root_task_seq") or 0)
+    checklist_step_id = int(payload.get("checklist_step_id") or 0)
     conn = db.connect(db_path)
     try:
-        return bandit.record_task_feedback(conn, task_id, rating)
+        return bandit.record_hierarchical_feedback(
+            conn,
+            scope_level,
+            rating,
+            task_id=task_id,
+            conversation_id=conversation_id,
+            root_task_seq=root_task_seq,
+            checklist_step_id=checklist_step_id,
+        )
     finally:
         conn.close()
 
@@ -871,7 +883,7 @@ def query_tasks_explorer(
     payload: dict[str, object],
     db_path: Path | None = None,
 ) -> dict[str, object]:
-    """Filterable task explorer supporting period, account, project, model, tier, pool, archetype, errors."""
+    """Filterable task explorer supporting period, account, project, model, tier, pool, archetype, errors, task_query, and 3-level hierarchy."""
     db.init_db(db_path)
     period = str(payload.get("period") or "30d").strip().lower()
     account_id = str(payload.get("account_id") or "").strip()
@@ -880,6 +892,7 @@ def query_tasks_explorer(
     tier = str(payload.get("tier") or "").strip().upper()
     pool = str(payload.get("pool") or "").strip().lower()
     archetype = str(payload.get("task_archetype") or "").strip().lower()
+    task_query = str(payload.get("task_query") or "").strip().lower()
     errors_only = bool(payload.get("errors_only", False))
     limit = max(1, min(200, int(payload.get("limit") or 50)))
     offset = max(0, int(payload.get("offset") or 0))
@@ -926,12 +939,23 @@ def query_tasks_explorer(
 
     conn = db.connect(db_path)
     try:
+        # Lazy one-time backfill of root_task_seq & update_steps checklists for existing DBs
+        needs_bf = conn.execute(
+            "SELECT 1 FROM tasks WHERE COALESCE(root_task_seq, 0) = 0 LIMIT 1"
+        ).fetchone()
+        if needs_bf is not None:
+            transcript.backfill_checklist_steps(conn)
+
+        checklist_ratings, prompt_ratings = bandit.load_hierarchical_feedback_maps(conn)
+
         all_rows = [
             dict(r)
             for r in conn.execute(
                 f"""
                 SELECT
-                    t.id, t.conversation_id, t.task_seq, t.account_id,
+                    t.id, t.conversation_id, t.task_seq, t.root_task_seq,
+                    t.checklist_step_id, t.checklist_step_title,
+                    t.account_id,
                     t.started_at, t.ended_at, t.duration_sec,
                     t.model_id, t.tier, t.task_archetype, t.project_name,
                     t.prompt_preview,
@@ -986,9 +1010,17 @@ def query_tasks_explorer(
                 first_pass += 1
             cid = str(r.get("conversation_id") or "")
             cmeta = chat_meta_map.get(cid) or {}
+            rseq = int(r.get("root_task_seq") or r.get("task_seq") or 0)
+            csid = int(r["checklist_step_id"]) if r.get("checklist_step_id") is not None else None
+            eff_rating, rating_src = bandit.resolve_effective_rating(
+                r, checklist_ratings, prompt_ratings
+            )
             enriched.append(
                 {
                     **r,
+                    "root_task_seq": rseq,
+                    "checklist_step_id": csid,
+                    "checklist_step_title": str(r.get("checklist_step_title") or ""),
                     "chat_short_id": cmeta.get("chat_short_id", cid[:8]),
                     "chat_title": cmeta.get("chat_title", ""),
                     "project_name": str(r.get("project_name") or cmeta.get("project_name") or ""),
@@ -1008,7 +1040,40 @@ def query_tasks_explorer(
                     "quota_pct_weekly": round(qwk, 3),
                     "exec_outcome": extra_obj.get("exec_outcome", "unknown"),
                     "user_rating": extra_obj.get("user_rating"),
+                    "checklist_rating": checklist_ratings.get(csid) if csid else None,
+                    "prompt_rating": prompt_ratings.get((cid, rseq)),
+                    "effective_rating": eff_rating,
+                    "rating_source": rating_src,
                 }
+            )
+
+        _attach_effective_prompts(conn, enriched)
+
+        if task_query:
+            enriched = [
+                row
+                for row in enriched
+                if (
+                    task_query in str(row.get("effective_prompt") or "").lower()
+                    or task_query in str(row.get("prompt_preview") or "").lower()
+                    or task_query in str(row.get("checklist_step_title") or "").lower()
+                    or task_query in str(row.get("chat_title") or "").lower()
+                    or task_query in str(row.get("chat_label") or "").lower()
+                    or task_query in str(row.get("task_archetype") or "").lower()
+                )
+            ]
+            total_count = len(enriched)
+            per_turn_costs = sorted(float(r.get("usd_per_turn") or 0.0) for r in enriched)
+            total_usd = sum(float(r.get("total_usd") or 0.0) for r in enriched)
+            total_savings = sum(float(r.get("savings_usd_vs_baseline") or 0.0) for r in enriched)
+            total_q5h = sum(float(r.get("quota_pct_5h") or 0.0) for r in enriched)
+            total_qwk = sum(float(r.get("quota_pct_weekly") or 0.0) for r in enriched)
+            total_dur_sec = sum(float(r.get("duration_sec") or 0.0) for r in enriched)
+            first_pass = sum(
+                1
+                for r in enriched
+                if int(r.get("tool_error_count") or 0) == 0
+                and int(r.get("user_correction_flag") or 0) == 0
             )
 
         per_turn_costs.sort()
@@ -1116,11 +1181,161 @@ def query_tasks_explorer(
                     row["task_subagent_count"] = t_sub_cnt
                     row["task_subagent_models"] = sorted(matched_models)
 
-            _attach_effective_prompts(conn, page_rows)
+            pass
+
+        # Build 3-level hierarchy: Level 1 (Prompt/Task group) -> Level 2 (Checklist steps) -> Level 3 (Archetype executions)
+        group_order: list[tuple[str, int]] = []
+        grouped_tasks: dict[tuple[str, int], list[dict[str, object]]] = {}
+        for row in enriched:
+            gk = (str(row.get("conversation_id") or ""), int(row.get("root_task_seq") or row.get("task_seq") or 0))
+            if gk not in grouped_tasks:
+                group_order.append(gk)
+                grouped_tasks[gk] = []
+            grouped_tasks[gk].append(row)
+
+        # Fetch checklist_steps metadata for all visible groups
+        vis_cids = sorted({cid for cid, _ in group_order if cid})
+        cs_meta_by_group: dict[tuple[str, int], list[dict[str, object]]] = {}
+        cs_by_id: dict[int, dict[str, object]] = {}
+        if vis_cids:
+            ph_c = ",".join("?" for _ in vis_cids)
+            for csr in conn.execute(
+                f"""
+                SELECT id, conversation_id, root_task_seq, step_order, title, status, first_seen_at, last_updated_at
+                FROM checklist_steps
+                WHERE conversation_id IN ({ph_c})
+                ORDER BY root_task_seq ASC, step_order ASC, id ASC
+                """,
+                vis_cids,
+            ).fetchall():
+                d = dict(csr)
+                cs_by_id[int(d["id"])] = d
+                cs_meta_by_group.setdefault(
+                    (str(d["conversation_id"]), int(d["root_task_seq"])), []
+                ).append(d)
+
+        groups: list[dict[str, object]] = []
+        for gk in group_order[: max(limit, 50)]:
+            cid, rseq = gk
+            g_tasks = grouped_tasks[gk]
+            # Sort executions chronologically newest-first or oldest-first inside group (oldest-first reads like a timeline)
+            g_tasks_chrono = sorted(g_tasks, key=lambda x: (int(x.get("task_seq") or 0), int(x.get("id") or 0)))
+            lead = g_tasks[0]  # newest for timestamp
+            prompt_title = ""
+            for gt in g_tasks_chrono:
+                ep = str(gt.get("effective_prompt") or gt.get("prompt_preview") or "").strip()
+                if ep:
+                    prompt_title = ep
+                    break
+            if not prompt_title:
+                prompt_title = str(lead.get("chat_title") or lead.get("chat_label") or f"Tarefa #{rseq}")
+
+            p_rating = prompt_ratings.get(gk)
+            g_usd = round(sum(float(x.get("total_usd") or 0.0) for x in g_tasks), 4)
+            g_q5 = round(sum(float(x.get("quota_pct_5h") or 0.0) for x in g_tasks), 3)
+            g_qw = round(sum(float(x.get("quota_pct_weekly") or 0.0) for x in g_tasks), 3)
+            g_models = list(dict.fromkeys(str(x.get("model_id") or "") for x in g_tasks_chrono if x.get("model_id")))
+            g_tiers = list(dict.fromkeys(str(x.get("tier") or "") for x in g_tasks_chrono if x.get("tier")))
+            g_archs = list(dict.fromkeys(str(x.get("task_archetype") or "") for x in g_tasks_chrono if x.get("task_archetype")))
+
+            # Bucket tasks into checklist steps vs unassigned
+            tasks_by_step: dict[int, list[dict[str, object]]] = {}
+            unassigned: list[dict[str, object]] = []
+            for gt in g_tasks_chrono:
+                sid = gt.get("checklist_step_id")
+                if sid is not None and int(sid) > 0:
+                    tasks_by_step.setdefault(int(sid), []).append(gt)
+                else:
+                    unassigned.append(gt)
+
+            # Build Level 2 nodes preserving step_order (include defined steps even if 0 direct tasks matched filters only when no archetype/error filter narrows them)
+            step_nodes: list[dict[str, object]] = []
+            seen_sids: set[int] = set()
+            for cmeta_row in cs_meta_by_group.get(gk, []):
+                sid = int(cmeta_row["id"])
+                s_tasks = tasks_by_step.get(sid, [])
+                if not s_tasks and (archetype or errors_only or model_id or tier or task_query):
+                    continue
+                seen_sids.add(sid)
+                c_rating = checklist_ratings.get(sid)
+                s_eff = c_rating if c_rating in (1, -1) else p_rating
+                s_src = "direct" if c_rating in (1, -1) else ("prompt" if p_rating in (1, -1) else "implicit")
+                step_nodes.append(
+                    {
+                        "checklist_step_id": sid,
+                        "step_order": int(cmeta_row.get("step_order") or 0),
+                        "title": str(cmeta_row.get("title") or ""),
+                        "status": str(cmeta_row.get("status") or "pending"),
+                        "task_count": len(s_tasks),
+                        "total_usd": round(sum(float(x.get("total_usd") or 0.0) for x in s_tasks), 4),
+                        "quota_pct_5h": round(sum(float(x.get("quota_pct_5h") or 0.0) for x in s_tasks), 3),
+                        "quota_pct_weekly": round(sum(float(x.get("quota_pct_weekly") or 0.0) for x in s_tasks), 3),
+                        "models": list(dict.fromkeys(str(x.get("model_id") or "") for x in s_tasks if x.get("model_id"))),
+                        "archetypes": list(dict.fromkeys(str(x.get("task_archetype") or "") for x in s_tasks if x.get("task_archetype"))),
+                        "checklist_rating": c_rating,
+                        "effective_rating": s_eff,
+                        "rating_source": s_src,
+                        "tasks": s_tasks,
+                    }
+                )
+            for sid, s_tasks in tasks_by_step.items():
+                if sid in seen_sids:
+                    continue
+                c_rating = checklist_ratings.get(sid)
+                s_eff = c_rating if c_rating in (1, -1) else p_rating
+                s_src = "direct" if c_rating in (1, -1) else ("prompt" if p_rating in (1, -1) else "implicit")
+                step_nodes.append(
+                    {
+                        "checklist_step_id": sid,
+                        "step_order": 999,
+                        "title": str(s_tasks[0].get("checklist_step_title") or f"Passo #{sid}"),
+                        "status": "done",
+                        "task_count": len(s_tasks),
+                        "total_usd": round(sum(float(x.get("total_usd") or 0.0) for x in s_tasks), 4),
+                        "quota_pct_5h": round(sum(float(x.get("quota_pct_5h") or 0.0) for x in s_tasks), 3),
+                        "quota_pct_weekly": round(sum(float(x.get("quota_pct_weekly") or 0.0) for x in s_tasks), 3),
+                        "models": list(dict.fromkeys(str(x.get("model_id") or "") for x in s_tasks if x.get("model_id"))),
+                        "archetypes": list(dict.fromkeys(str(x.get("task_archetype") or "") for x in s_tasks if x.get("task_archetype"))),
+                        "checklist_rating": c_rating,
+                        "effective_rating": s_eff,
+                        "rating_source": s_src,
+                        "tasks": s_tasks,
+                    }
+                )
+
+            groups.append(
+                {
+                    "group_key": f"{cid}:{rseq}",
+                    "conversation_id": cid,
+                    "root_task_seq": rseq,
+                    "chat_short_id": lead.get("chat_short_id", cid[:8]),
+                    "chat_title": lead.get("chat_title", ""),
+                    "chat_label": lead.get("chat_label", ""),
+                    "project_name": lead.get("project_name", ""),
+                    "repo_name": lead.get("repo_name", ""),
+                    "prompt_title": prompt_title,
+                    "started_at": g_tasks_chrono[0].get("started_at"),
+                    "ended_at": lead.get("ended_at") or lead.get("started_at"),
+                    "task_count": len(g_tasks),
+                    "checklist_count": len(step_nodes),
+                    "total_usd": g_usd,
+                    "quota_pct_5h": g_q5,
+                    "quota_pct_weekly": g_qw,
+                    "models": g_models,
+                    "tiers": g_tiers,
+                    "archetypes": g_archs,
+                    "prompt_rating": p_rating,
+                    "effective_rating": p_rating,
+                    "rating_source": "direct" if p_rating in (1, -1) else "implicit",
+                    "checklist_steps": step_nodes,
+                    "unassigned_tasks": unassigned,
+                }
+            )
 
         return {
             "summary": {
                 "total_tasks": total_count,
+                "total_groups": len(group_order),
                 "total_usd": round(total_usd, 4),
                 "total_savings_usd": round(total_savings, 4),
                 "total_quota_5h_pct": round(total_q5h, 2),
@@ -1136,9 +1351,11 @@ def query_tasks_explorer(
                 "archetypes": archetypes,
             },
             "total": total_count,
+            "total_groups": len(group_order),
             "offset": offset,
             "limit": limit,
             "rows": page_rows,
+            "groups": groups,
         }
     finally:
         conn.close()

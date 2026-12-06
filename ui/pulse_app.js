@@ -404,14 +404,22 @@
             <span class="meta-label">Explorar Tarefas &amp; Feedback</span>
             <span id="explore-summary" class="badge badge-subtle tabular-nums">0 tarefas</span>
           </div>
-          <div class="preset-bar">
-            <span class="meta-label" style="margin-right:4px;">Período:</span>
-            <button class="preset-btn exp-preset" data-period="today" type="button">Hoje</button>
-            <button class="preset-btn exp-preset" data-period="7d" type="button">7 dias</button>
-            <button class="preset-btn exp-preset active" data-period="30d" type="button">30 dias</button>
-            <button class="preset-btn exp-preset" data-period="all" type="button">Tudo</button>
+          <div class="preset-bar" style="justify-content:space-between;flex-wrap:wrap;gap:6px;">
+            <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+              <span class="meta-label" style="margin-right:4px;">Período:</span>
+              <button class="preset-btn exp-preset" data-period="today" type="button">Hoje</button>
+              <button class="preset-btn exp-preset" data-period="7d" type="button">7 dias</button>
+              <button class="preset-btn exp-preset active" data-period="30d" type="button">30 dias</button>
+              <button class="preset-btn exp-preset" data-period="all" type="button">Tudo</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:4px;">
+              <span class="meta-label" style="margin-right:2px;">Visão:</span>
+              <button id="exp-view-grouped" class="preset-btn exp-view-btn active" data-view="grouped" type="button">Por Tarefa (Árvore)</button>
+              <button id="exp-view-flat" class="preset-btn exp-view-btn" data-view="flat" type="button">Lista Plana</button>
+            </div>
           </div>
           <div class="filter-grid">
+            <input id="exp-task-q" class="input" type="search" placeholder="Filtrar por tarefa, passo ou chat..." style="min-width:190px;grid-column:span 2;" />
             <select id="exp-period" class="select"><option value="today">Hoje</option><option value="7d">7 dias</option><option value="30d" selected>30 dias</option><option value="all">Tudo</option></select>
             <select id="exp-account" class="select"><option value="">Todas contas</option></select>
             <select id="exp-project" class="select"><option value="">Todos projetos</option></select>
@@ -421,7 +429,8 @@
             <select id="exp-arch" class="select"><option value="">Todos arq.</option><option value="code_edit">code_edit</option><option value="debug">debug</option><option value="refactor">refactor</option><option value="plan">plan</option><option value="research">research</option><option value="review">review</option><option value="ops">ops</option><option value="chat">chat</option></select>
             <label style="display:flex;align-items:center;gap:5px;font-size:12px;"><input id="exp-errors" type="checkbox" /> Só erros</label>
           </div>
-          <div class="table-wrap" style="padding-bottom:90px;">
+          <div id="explore-hier" style="display:flex;flex-direction:column;gap:8px;margin-top:8px;padding-bottom:60px;"></div>
+          <div id="explore-flat-wrap" class="table-wrap" style="display:none;padding-bottom:90px;">
             <table class="table">
               <thead><tr><th>Data</th><th>Chat / Repo / ID</th><th>Agentes</th><th>Tarefa</th><th>Modelo</th><th>Cota / $</th><th>Nota</th></tr></thead>
               <tbody id="explore-body"><tr><td colspan="7" class="meta-label">Carregando...</td></tr></tbody>
@@ -1418,6 +1427,219 @@
       renderRecommendation(rec, Number(lastGlobal?.kpis?.total_tasks || 0));
     }
 
+    let exploreViewMode = 'grouped';
+    const expandedGroups = new Set();
+    const expandedSteps = new Set();
+    let expSearchTimer = null;
+
+    function fmtRatingSourceBadge(effRating, directRating, source) {
+      if (directRating === 1 || directRating === -1) {
+        return `<span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;color:var(--accent-primary);">Direto</span>`;
+      }
+      if (effRating === 1 || effRating === -1) {
+        const lbl = source === 'checklist' ? 'Herdado passo' : (source === 'prompt' ? 'Herdado tarefa' : 'Herdado');
+        const icon = effRating === 1 ? '👍' : '👎';
+        return `<span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;opacity:.82;" title="Calibração herdada do nível superior (clique em 👍/👎 para sobrescrever só este nível)">${icon} ${lbl}</span>`;
+      }
+      return '';
+    }
+
+    function stepStatusGlyph(status) {
+      if (status === 'done') return '<span style="color:var(--accent-primary);" title="Concluído">✓</span>';
+      if (status === 'in_progress') return '<span style="color:#f59e0b;" title="Em andamento">●</span>';
+      if (status === 'failed') return '<span style="color:#ef4444;" title="Falhou">✕</span>';
+      if (status === 'skipped') return '<span style="opacity:.55;" title="Pulado">↷</span>';
+      return '<span style="opacity:.6;" title="Pendente">○</span>';
+    }
+
+    function renderFeedbackControls(directRating, effRating, source, onVote) {
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'display:flex;align-items:center;gap:4px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;';
+      const badgeHtml = fmtRatingSourceBadge(effRating, directRating, source);
+      if (badgeHtml) {
+        const sp = document.createElement('span');
+        sp.innerHTML = badgeHtml;
+        wrap.appendChild(sp);
+      }
+      const upBtn = document.createElement('button');
+      upBtn.type = 'button';
+      upBtn.className = `btn btn-xs ${Number(directRating) === 1 ? 'btn-primary' : ''}`;
+      upBtn.textContent = '👍';
+      upBtn.title = Number(directRating) === 1 ? 'Clique novamente para limpar voto direto' : 'Boa escolha';
+      if (Number(directRating) !== 1 && Number(effRating) === 1) upBtn.style.opacity = '0.7';
+      upBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        onVote(Number(directRating) === 1 ? 0 : 1);
+      });
+
+      const dnBtn = document.createElement('button');
+      dnBtn.type = 'button';
+      dnBtn.className = `btn btn-xs ${Number(directRating) === -1 ? 'btn-accent' : ''}`;
+      dnBtn.textContent = '👎';
+      dnBtn.title = Number(directRating) === -1 ? 'Clique novamente para limpar voto direto' : 'Escolha ruim / cara';
+      if (Number(directRating) !== -1 && Number(effRating) === -1) dnBtn.style.opacity = '0.7';
+      dnBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        onVote(Number(directRating) === -1 ? 0 : -1);
+      });
+
+      wrap.appendChild(upBtn);
+      wrap.appendChild(dnBtn);
+      return wrap;
+    }
+
+    function renderExecutionRowEl(t) {
+      const el = document.createElement('div');
+      el.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,0.025);border:1px solid rgba(255,255,255,0.06);flex-wrap:wrap;';
+      const q5 = Number(t.quota_pct_5h ?? t.quota_pct_delta ?? 0);
+      const usd = Number(t.total_usd ?? t.usd_equivalent ?? 0);
+      const left = document.createElement('div');
+      left.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;flex:1;';
+      left.innerHTML =
+        `<span class="badge badge-subtle" style="font-size:10.5px;">${esc(t.task_archetype || 'chat')}</span>` +
+        `<span style="font-size:11.5px;">${formatModelCell(t.model_id, t.models_sequence, t.distinct_model_count)}</span>` +
+        `<span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;">${esc(t.tier || '—')}</span>` +
+        `<span class="meta-label tabular-nums" style="font-size:10.5px;">${esc(fmtSpDateTime(t.started_at || t.ended_at))} · <strong>${q5.toFixed(2)}%</strong> · $${usd.toFixed(2)}</span>`;
+      const fb = renderFeedbackControls(
+        t.user_rating != null ? Number(t.user_rating) : null,
+        t.effective_rating != null ? Number(t.effective_rating) : null,
+        t.rating_source || 'implicit',
+        (rating) => apiPost('/api/tasks/feedback', { scope_level: 'task', task_id: t.id, rating }).then(() => loadExplorer()),
+      );
+      el.appendChild(left);
+      el.appendChild(fb);
+      return el;
+    }
+
+    function renderHierarchicalGroups(groups) {
+      const rootEl = q('#explore-hier');
+      if (!rootEl) return;
+      rootEl.innerHTML = '';
+      if (!groups.length) {
+        rootEl.innerHTML = '<div class="meta-label" style="padding:12px 4px;">Nenhuma tarefa encontrada.</div>';
+        return;
+      }
+      groups.forEach((g) => {
+        const card = document.createElement('div');
+        card.style.cssText = 'border:1px solid var(--border-subtle, rgba(255,255,255,0.09));border-radius:10px;background:rgba(255,255,255,0.02);overflow:hidden;';
+        const isOpen = expandedGroups.has(g.group_key);
+
+        const hdr = document.createElement('div');
+        hdr.style.cssText = 'display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:9px 11px;cursor:pointer;';
+        hdr.addEventListener('click', () => {
+          if (expandedGroups.has(g.group_key)) expandedGroups.delete(g.group_key);
+          else expandedGroups.add(g.group_key);
+          renderHierarchicalGroups(groups);
+        });
+
+        const left = document.createElement('div');
+        left.style.cssText = 'display:flex;align-items:flex-start;gap:8px;min-width:0;flex:1;';
+        const chev = `<span style="font-size:12px;opacity:.75;margin-top:2px;flex-shrink:0;">${isOpen ? '▾' : '▸'}</span>`;
+        const metaParts = [];
+        if (g.chat_title || g.chat_label) metaParts.push(esc(g.chat_title || g.chat_label));
+        if (g.project_name) metaParts.push(`📁 ${esc(g.project_name)}`);
+        if (g.checklist_count > 0) metaParts.push(`${g.checklist_count} passos`);
+        metaParts.push(`${g.task_count} exec.`);
+        const archChips = (g.archetypes || []).slice(0, 4).map((a) => `<span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;">${esc(a)}</span>`).join(' ');
+        left.innerHTML =
+          `${chev}` +
+          `<div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:3px;">` +
+          `  <div style="font-size:12.5px;font-weight:600;line-height:1.35;word-break:break-word;">${esc(g.prompt_title || 'Tarefa')}</div>` +
+          `  <div class="meta-label" style="font-size:10.5px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;">` +
+          `    <span class="tabular-nums">${esc(fmtSpDateTime(g.ended_at || g.started_at))}</span>` +
+          `    <span>· ${metaParts.join(' · ')}</span>` +
+          `    <span>· <strong>${Number(g.quota_pct_5h || 0).toFixed(2)}%</strong> · $${Number(g.total_usd || 0).toFixed(2)}</span>` +
+          `    ${archChips}` +
+          `  </div>` +
+          `</div>`;
+
+        const fb = renderFeedbackControls(
+          g.prompt_rating != null ? Number(g.prompt_rating) : null,
+          g.effective_rating != null ? Number(g.effective_rating) : null,
+          g.rating_source || 'implicit',
+          (rating) => apiPost('/api/tasks/feedback', {
+            scope_level: 'prompt',
+            conversation_id: g.conversation_id,
+            root_task_seq: g.root_task_seq,
+            rating,
+          }).then(() => loadExplorer()),
+        );
+        hdr.appendChild(left);
+        hdr.appendChild(fb);
+        card.appendChild(hdr);
+
+        if (isOpen) {
+          const body = document.createElement('div');
+          body.style.cssText = 'border-top:1px solid rgba(255,255,255,0.07);padding:8px 10px 10px 22px;display:flex;flex-direction:column;gap:7px;';
+
+          const steps = Array.isArray(g.checklist_steps) ? g.checklist_steps : [];
+          steps.forEach((st) => {
+            const skey = `${g.group_key}:s:${st.checklist_step_id}`;
+            const sOpen = expandedSteps.has(skey);
+            const sBox = document.createElement('div');
+            sBox.style.cssText = 'border-left:2px solid var(--accent-primary, #2a9d8f);padding-left:9px;display:flex;flex-direction:column;gap:5px;';
+
+            const sHdr = document.createElement('div');
+            sHdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;padding:4px 6px;border-radius:7px;background:rgba(255,255,255,0.03);flex-wrap:wrap;';
+            sHdr.addEventListener('click', () => {
+              if (expandedSteps.has(skey)) expandedSteps.delete(skey);
+              else expandedSteps.add(skey);
+              renderHierarchicalGroups(groups);
+            });
+
+            const sLeft = document.createElement('div');
+            sLeft.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;flex:1;flex-wrap:wrap;';
+            const sTasks = Array.isArray(st.tasks) ? st.tasks : [];
+            sLeft.innerHTML =
+              `<span style="font-size:11px;opacity:.7;">${sTasks.length ? (sOpen ? '▾' : '▸') : '·'}</span>` +
+              `${stepStatusGlyph(st.status)}` +
+              `<span style="font-size:12px;font-weight:500;">${esc(st.title)}</span>` +
+              `<span class="meta-label tabular-nums" style="font-size:10.5px;">(${st.task_count} exec. · ${Number(st.quota_pct_5h || 0).toFixed(2)}% · $${Number(st.total_usd || 0).toFixed(2)})</span>`;
+
+            const sFb = renderFeedbackControls(
+              st.checklist_rating != null ? Number(st.checklist_rating) : null,
+              st.effective_rating != null ? Number(st.effective_rating) : null,
+              st.rating_source || 'implicit',
+              (rating) => apiPost('/api/tasks/feedback', {
+                scope_level: 'checklist',
+                checklist_step_id: st.checklist_step_id,
+                rating,
+              }).then(() => loadExplorer()),
+            );
+            sHdr.appendChild(sLeft);
+            sHdr.appendChild(sFb);
+            sBox.appendChild(sHdr);
+
+            if (sOpen && sTasks.length) {
+              const tList = document.createElement('div');
+              tList.style.cssText = 'display:flex;flex-direction:column;gap:4px;padding-left:14px;';
+              sTasks.forEach((t) => tList.appendChild(renderExecutionRowEl(t)));
+              sBox.appendChild(tList);
+            }
+            body.appendChild(sBox);
+          });
+
+          const unassigned = Array.isArray(g.unassigned_tasks) ? g.unassigned_tasks : [];
+          if (unassigned.length) {
+            const uWrap = document.createElement('div');
+            uWrap.style.cssText = 'display:flex;flex-direction:column;gap:4px;';
+            if (steps.length) {
+              const uLbl = document.createElement('div');
+              uLbl.className = 'meta-label';
+              uLbl.style.fontSize = '10px';
+              uLbl.textContent = 'Execuções fora de checklist:';
+              uWrap.appendChild(uLbl);
+            }
+            unassigned.forEach((t) => uWrap.appendChild(renderExecutionRowEl(t)));
+            body.appendChild(uWrap);
+          }
+
+          card.appendChild(body);
+        }
+        rootEl.appendChild(card);
+      });
+    }
+
     async function loadExplorer() {
       exploreLoaded = true;
       const res = await apiPost('/api/explore', {
@@ -1428,8 +1650,9 @@
         tier: q('#exp-tier').value,
         pool: q('#exp-pool').value,
         task_archetype: q('#exp-arch').value,
+        task_query: q('#exp-task-q') ? q('#exp-task-q').value.trim() : '',
         errors_only: q('#exp-errors').checked,
-        limit: 60,
+        limit: 80,
       });
       const facets = res.facets || {};
       const fillFacet = (selId, defaultLbl, items) => {
@@ -1450,7 +1673,23 @@
       fillFacet('#exp-arch', 'Todos arq.', facets.archetypes);
 
       const rows = res.rows || res.tasks || res.items || [];
-      q('#explore-summary').textContent = `${res.total ?? res.total_count ?? rows.length} tarefas`;
+      const groups = res.groups || [];
+      const totalExecs = res.total ?? res.total_count ?? rows.length;
+      const totalGroups = res.total_groups ?? groups.length;
+      q('#explore-summary').textContent = `${totalGroups} tarefas · ${totalExecs} exec.`;
+
+      const hierEl = q('#explore-hier');
+      const flatWrap = q('#explore-flat-wrap');
+      if (hierEl && flatWrap) {
+        hierEl.style.display = exploreViewMode === 'grouped' ? 'flex' : 'none';
+        flatWrap.style.display = exploreViewMode === 'flat' ? 'block' : 'none';
+      }
+
+      if (exploreViewMode === 'grouped') {
+        renderHierarchicalGroups(groups);
+        return;
+      }
+
       const tbody = q('#explore-body');
       tbody.innerHTML = rows.length ? '' : '<tr><td colspan="7" class="meta-label">Nenhuma tarefa encontrada.</td></tr>';
       rows.forEach((t) => {
@@ -1459,10 +1698,14 @@
         const qw = Number(t.quota_pct_weekly ?? 0);
         const chatHtml = formatChatCell(t, 0);
         const agentsHtml = formatAgentsCell(Boolean(t.has_subagents), Number(t.subagent_count || 0), t.subagent_models || [], Number(t.task_subagent_count || 0), t.task_subagent_models || []);
-        const taskHtml = formatTaskCell(t, t.task_archetype);
+        const stepTag = t.checklist_step_title ? `<div class="meta-label" style="font-size:10px;margin-top:2px;">☑ ${esc(t.checklist_step_title)}</div>` : '';
+        const taskHtml = formatTaskCell(t, t.task_archetype) + stepTag;
         const modelHtml = formatModelCell(t.model_id, t.models_sequence, t.distinct_model_count);
-        const upCls = Number(t.user_rating) === 1 ? 'btn-primary' : '';
-        const dnCls = Number(t.user_rating) === -1 ? 'btn-accent' : '';
+        const directR = t.user_rating != null ? Number(t.user_rating) : null;
+        const effR = t.effective_rating != null ? Number(t.effective_rating) : null;
+        const upCls = directR === 1 ? 'btn-primary' : '';
+        const dnCls = directR === -1 ? 'btn-accent' : '';
+        const srcBadge = fmtRatingSourceBadge(effR, directR, t.rating_source || 'implicit');
         tr.innerHTML =
           `<td class="tabular-nums" style="white-space:nowrap;font-size:11px;">${esc(fmtSpDateTime(t.started_at || t.ended_at))}</td>` +
           `<td style="white-space:normal;">${chatHtml}</td>` +
@@ -1470,9 +1713,9 @@
           `<td style="overflow:visible;">${taskHtml}</td>` +
           `<td style="white-space:normal;max-width:155px;"><div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;line-height:1.25;"><span>${modelHtml}</span><span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;">${esc(t.tier)}</span></div></td>` +
           `<td class="tabular-nums" style="white-space:nowrap;line-height:1.3;"><div><strong>${q5.toFixed(2)}%</strong> · $${Number(t.total_usd ?? t.usd_equivalent ?? 0).toFixed(2)}</div><div class="meta-label" style="font-size:10px;">Sem ${qw.toFixed(2)}% · $${Number(t.usd_per_turn || 0).toFixed(3)}/t</div></td>` +
-          `<td style="white-space:nowrap;"><button class="btn btn-xs fb-up ${upCls}" type="button" title="Boa escolha">👍</button> <button class="btn btn-xs fb-dn ${dnCls}" type="button" title="Escolha ruim / cara">👎</button></td>`;
-        tr.querySelector('.fb-up').addEventListener('click', () => apiPost('/api/tasks/feedback', { task_id: t.id, rating: 1 }).then(() => loadExplorer()));
-        tr.querySelector('.fb-dn').addEventListener('click', () => apiPost('/api/tasks/feedback', { task_id: t.id, rating: -1 }).then(() => loadExplorer()));
+          `<td style="white-space:nowrap;"><div style="display:flex;align-items:center;gap:4px;">${srcBadge}<button class="btn btn-xs fb-up ${upCls}" type="button" title="Boa escolha">👍</button><button class="btn btn-xs fb-dn ${dnCls}" type="button" title="Escolha ruim / cara">👎</button></div></td>`;
+        tr.querySelector('.fb-up').addEventListener('click', () => apiPost('/api/tasks/feedback', { scope_level: 'task', task_id: t.id, rating: directR === 1 ? 0 : 1 }).then(() => loadExplorer()));
+        tr.querySelector('.fb-dn').addEventListener('click', () => apiPost('/api/tasks/feedback', { scope_level: 'task', task_id: t.id, rating: directR === -1 ? 0 : -1 }).then(() => loadExplorer()));
         tbody.appendChild(tr);
       });
     }
@@ -1596,6 +1839,17 @@
       q('#exp-period').value = btn.dataset.period;
       loadExplorer();
     }));
+    qa('.exp-view-btn').forEach((btn) => btn.addEventListener('click', () => {
+      exploreViewMode = btn.dataset.view === 'flat' ? 'flat' : 'grouped';
+      qa('.exp-view-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      loadExplorer();
+    }));
+    if (q('#exp-task-q')) {
+      q('#exp-task-q').addEventListener('input', () => {
+        if (expSearchTimer) clearTimeout(expSearchTimer);
+        expSearchTimer = setTimeout(() => loadExplorer(), 180);
+      });
+    }
     ['#exp-period', '#exp-account', '#exp-project', '#exp-model', '#exp-tier', '#exp-pool', '#exp-arch', '#exp-errors']
       .forEach((id) => q(id).addEventListener('change', loadExplorer));
 

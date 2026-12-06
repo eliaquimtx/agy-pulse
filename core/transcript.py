@@ -102,6 +102,147 @@ _OPS_TOOLS = frozenset({"run_command", "manage_task"})
 _PLAN_TOOLS = frozenset({"update_steps", "ask_question"})
 
 
+def _normalize_step_title(title: str) -> str:
+    return re.sub(r"\s+", " ", str(title or "").strip()).lower()
+
+
+def _parse_update_steps_args(tc: dict[str, object]) -> list[dict[str, str]]:
+    """Extract ordered [{title, status}] items from an update_steps tool call."""
+    args = tc.get("args")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError:
+            return []
+    if not isinstance(args, dict):
+        return []
+    raw_steps = args.get("steps")
+    if isinstance(raw_steps, str):
+        try:
+            raw_steps = json.loads(raw_steps)
+        except json.JSONDecodeError:
+            return []
+    if not isinstance(raw_steps, list):
+        return []
+    out: list[dict[str, str]] = []
+    for item in raw_steps:
+        if not isinstance(item, dict):
+            continue
+        title = re.sub(r"\s+", " ", str(item.get("title") or "").strip())[:160]
+        if not title:
+            continue
+        status = str(item.get("status") or "pending").strip().lower()
+        if status not in ("pending", "in_progress", "done", "skipped", "failed"):
+            status = "pending"
+        out.append({"title": title, "status": status})
+    return out
+
+
+def _upsert_checklist_steps(
+    conn: sqlite3.Connection,
+    conversation_id: str,
+    root_task_seq: int,
+    steps: list[dict[str, str]],
+    ts: str,
+) -> tuple[int | None, str]:
+    """Upsert checklist steps for (conversation_id, root_task_seq) and return active (id, title)."""
+    if not steps or root_task_seq <= 0:
+        return None, ""
+
+    active_id: int | None = None
+    active_title = ""
+    last_done_id: int | None = None
+    last_done_title = ""
+    first_id: int | None = None
+    first_title = ""
+
+    for idx, item in enumerate(steps):
+        title = item["title"]
+        norm = _normalize_step_title(title)
+        status = item["status"]
+        conn.execute(
+            """
+            INSERT INTO checklist_steps(
+                conversation_id, root_task_seq, step_order, title, normalized_title,
+                status, first_seen_at, last_updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(conversation_id, root_task_seq, normalized_title) DO UPDATE SET
+                step_order = excluded.step_order,
+                title = excluded.title,
+                status = excluded.status,
+                last_updated_at = excluded.last_updated_at
+            """,
+            (conversation_id, int(root_task_seq), idx, title, norm, status, ts, ts),
+        )
+        row = conn.execute(
+            "SELECT id, title FROM checklist_steps "
+            "WHERE conversation_id = ? AND root_task_seq = ? AND normalized_title = ?",
+            (conversation_id, int(root_task_seq), norm),
+        ).fetchone()
+        if row is None:
+            continue
+        sid = int(row["id"])
+        stitle = str(row["title"])
+        if first_id is None:
+            first_id, first_title = sid, stitle
+        if status == "in_progress":
+            active_id, active_title = sid, stitle
+        elif status == "done":
+            last_done_id, last_done_title = sid, stitle
+
+    if active_id is not None:
+        return active_id, active_title
+    if last_done_id is not None:
+        return last_done_id, last_done_title
+    return first_id, first_title
+
+
+def _resolve_root_task_seq(
+    conn: sqlite3.Connection,
+    conversation_id: str,
+    task_seq: int,
+    has_own_prompt: bool,
+) -> int:
+    if has_own_prompt:
+        return int(task_seq)
+    prev = conn.execute(
+        """
+        SELECT root_task_seq, task_seq, prompt_preview
+        FROM tasks
+        WHERE conversation_id = ? AND task_seq < ?
+        ORDER BY task_seq DESC
+        LIMIT 1
+        """,
+        (conversation_id, int(task_seq)),
+    ).fetchone()
+    if prev is not None:
+        rseq = int(prev["root_task_seq"] or 0)
+        if rseq > 0:
+            return rseq
+        return int(prev["task_seq"])
+    return int(task_seq)
+
+
+def _lookup_active_checklist_step(
+    conn: sqlite3.Connection,
+    conversation_id: str,
+    root_task_seq: int,
+) -> tuple[int | None, str]:
+    row = conn.execute(
+        """
+        SELECT id, title
+        FROM checklist_steps
+        WHERE conversation_id = ? AND root_task_seq = ? AND status = 'in_progress'
+        ORDER BY last_updated_at DESC, step_order DESC
+        LIMIT 1
+        """,
+        (conversation_id, int(root_task_seq)),
+    ).fetchone()
+    if row is not None:
+        return int(row["id"]), str(row["title"])
+    return None, ""
+
+
 def classify_archetype(tool_counts: dict[str, int], tool_error_count: int) -> str:
     if not tool_counts:
         return "chat"
@@ -464,6 +605,7 @@ def ingest_delta(
         committed = False
         saw_test_cmd = False
         seg_prompt_preview = ""
+        seg_checklist_updates: list[tuple[list[dict[str, str]], str]] = []
 
         for ev in seg_events:
             ev_ts = str(ev.get("created_at") or now)
@@ -547,6 +689,10 @@ def ingest_delta(
                                     saw_test_cmd = True
                                 if _COMMIT_CMD_RE.search(tc_json):
                                     committed = True
+                            if tname == "update_steps":
+                                parsed_steps = _parse_update_steps_args(tc)
+                                if parsed_steps:
+                                    seg_checklist_updates.append((parsed_steps, ev_ts))
 
                 conn.execute(
                     """
@@ -618,10 +764,45 @@ def ingest_delta(
         )
 
         existing_task = conn.execute(
-            "SELECT task_archetype, tool_error_count, tier, extra_json, usd_equivalent FROM tasks "
+            "SELECT task_archetype, tool_error_count, tier, extra_json, usd_equivalent, "
+            "prompt_preview, root_task_seq, checklist_step_id, checklist_step_title FROM tasks "
             "WHERE conversation_id = ? AND task_seq = ?",
             (conversation_id, task_seq),
         ).fetchone()
+        existing_has_prompt = bool(
+            existing_task is not None and str(existing_task["prompt_preview"] or "").strip()
+        )
+        if existing_task is not None and int(existing_task["root_task_seq"] or 0) > 0:
+            root_task_seq = int(existing_task["root_task_seq"])
+        else:
+            root_task_seq = _resolve_root_task_seq(
+                conn,
+                conversation_id,
+                task_seq,
+                has_own_prompt=bool(seg_prompt_preview) or existing_has_prompt,
+            )
+
+        seg_checklist_step_id: int | None = (
+            int(existing_task["checklist_step_id"])
+            if existing_task is not None and existing_task["checklist_step_id"] is not None
+            else None
+        )
+        seg_checklist_step_title = (
+            str(existing_task["checklist_step_title"] or "")
+            if existing_task is not None
+            else ""
+        )
+        for steps_list, upd_ts in seg_checklist_updates:
+            act_id, act_title = _upsert_checklist_steps(
+                conn, conversation_id, root_task_seq, steps_list, upd_ts
+            )
+            if act_id is not None:
+                seg_checklist_step_id = act_id
+                seg_checklist_step_title = act_title
+        if seg_checklist_step_id is None:
+            seg_checklist_step_id, seg_checklist_step_title = _lookup_active_checklist_step(
+                conn, conversation_id, root_task_seq
+            )
         existing_extra: dict[str, object] = {}
         if existing_task is not None and existing_task["extra_json"]:
             try:
@@ -733,8 +914,10 @@ def ingest_delta(
                 context_growth_per_turn, subagent_count, subagent_usd_equivalent,
                 user_correction_flag,
                 top_heavy_tools_json, baseline_model_id, savings_usd_vs_baseline,
-                project_name, prompt_preview, model_matrix_version, extra_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                project_name, prompt_preview, root_task_seq,
+                checklist_step_id, checklist_step_title,
+                model_matrix_version, extra_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(conversation_id, task_seq) DO UPDATE SET
                 ended_at = COALESCE(excluded.ended_at, tasks.ended_at),
                 duration_sec = ROUND(tasks.duration_sec + excluded.duration_sec, 2),
@@ -782,6 +965,15 @@ def ingest_delta(
                     WHEN excluded.prompt_preview != '' THEN excluded.prompt_preview
                     ELSE tasks.prompt_preview
                 END,
+                root_task_seq = CASE
+                    WHEN tasks.root_task_seq > 0 THEN tasks.root_task_seq
+                    ELSE excluded.root_task_seq
+                END,
+                checklist_step_id = COALESCE(excluded.checklist_step_id, tasks.checklist_step_id),
+                checklist_step_title = CASE
+                    WHEN excluded.checklist_step_title != '' THEN excluded.checklist_step_title
+                    ELSE tasks.checklist_step_title
+                END,
                 extra_json = excluded.extra_json
             """,
             (
@@ -821,6 +1013,9 @@ def ingest_delta(
                 savings_usd,
                 project_name,
                 seg_prompt_preview,
+                root_task_seq,
+                seg_checklist_step_id,
+                seg_checklist_step_title,
                 str(matrix.get("last_verified") or ""),
                 json.dumps(merged_extra),
             ),
@@ -1145,6 +1340,190 @@ def backfill_prompt_previews(
 
     conn.commit()
     return {"updated_tasks": updated}
+
+
+def backfill_checklist_steps(
+    conn: sqlite3.Connection,
+    brain_dir: Path | None = None,
+    force: bool = False,
+) -> dict[str, int]:
+    """Backfill root_task_seq, checklist_steps, and task checklist links from local transcripts."""
+    if brain_dir is None:
+        brain_dir = Path.home() / ".gemini" / "antigravity" / "brain"
+
+    # 1) Ensure root_task_seq is populated for all tasks
+    root_updated = 0
+    zero_convs = conn.execute(
+        "SELECT DISTINCT conversation_id FROM tasks WHERE COALESCE(root_task_seq, 0) = 0"
+    ).fetchall()
+    for cr in zero_convs:
+        cid = str(cr["conversation_id"])
+        trows = conn.execute(
+            "SELECT id, task_seq, prompt_preview, root_task_seq FROM tasks "
+            "WHERE conversation_id = ? ORDER BY task_seq ASC",
+            (cid,),
+        ).fetchall()
+        cur_root = 0
+        for tr in trows:
+            tseq = int(tr["task_seq"])
+            has_prompt = bool(str(tr["prompt_preview"] or "").strip())
+            if has_prompt or cur_root <= 0:
+                cur_root = tseq
+            if int(tr["root_task_seq"] or 0) != cur_root:
+                conn.execute(
+                    "UPDATE tasks SET root_task_seq = ? WHERE id = ?",
+                    (cur_root, int(tr["id"])),
+                )
+                root_updated += 1
+
+    if not brain_dir.exists():
+        conn.commit()
+        return {"root_updated": root_updated, "steps_upserted": 0, "tasks_linked": 0}
+
+    # 2) Extract update_steps from transcript.jsonl for conversations not yet scanned
+    if force:
+        conv_rows = conn.execute(
+            """
+            SELECT DISTINCT t.conversation_id
+            FROM tasks t
+            LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+            WHERE COALESCE(s.is_subagent, 0) = 0
+            """
+        ).fetchall()
+    else:
+        conv_rows = conn.execute(
+            """
+            SELECT DISTINCT t.conversation_id
+            FROM tasks t
+            LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+            WHERE COALESCE(s.is_subagent, 0) = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM checklist_steps cs
+                  WHERE cs.conversation_id = t.conversation_id
+              )
+            """
+        ).fetchall()
+
+    steps_upserted = 0
+    tasks_linked = 0
+    for cr in conv_rows:
+        cid = str(cr["conversation_id"])
+        tr_path = brain_dir / cid / ".system_generated" / "logs" / "transcript.jsonl"
+        if not tr_path.exists():
+            continue
+        try:
+            raw_text = tr_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "update_steps" not in raw_text:
+            continue
+
+        trows = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT id, task_seq, root_task_seq, started_at, ended_at, checklist_step_id
+                FROM tasks
+                WHERE conversation_id = ?
+                ORDER BY task_seq ASC
+                """,
+                (cid,),
+            ).fetchall()
+        ]
+        if not trows:
+            continue
+
+        task_windows: list[tuple[int, int, int, float, float]] = []
+        for tr in trows:
+            t_start = _parse_iso_ts(str(tr.get("started_at") or "")) or 0.0
+            t_end = _parse_iso_ts(str(tr.get("ended_at") or "")) or (t_start + 30.0)
+            if t_end < t_start:
+                t_end = t_start
+            task_windows.append(
+                (
+                    int(tr["id"]),
+                    int(tr["task_seq"]),
+                    int(tr["root_task_seq"] or tr["task_seq"]),
+                    t_start,
+                    t_end,
+                )
+            )
+
+        def _match_root_for_ts(ts_epoch: float) -> tuple[int, int]:
+            # Returns (task_id, root_task_seq)
+            for tid, _tseq, rseq, ts0, ts1 in task_windows:
+                if (ts0 - 5.0) <= ts_epoch <= (ts1 + 5.0):
+                    return tid, rseq
+            best_tid, best_rseq, best_diff = task_windows[0][0], task_windows[0][2], float("inf")
+            for tid, _tseq, rseq, ts0, ts1 in task_windows:
+                mid = (ts0 + ts1) * 0.5
+                diff = abs(ts_epoch - mid)
+                if diff < best_diff:
+                    best_diff = diff
+                    best_tid, best_rseq = tid, rseq
+            return best_tid, best_rseq
+
+        # Timeline per root_task_seq: [(ts_epoch, step_id, step_title)]
+        timeline_by_root: dict[int, list[tuple[float, int, str]]] = {}
+        direct_task_step: dict[int, tuple[int, str]] = {}
+
+        for line in raw_text.splitlines():
+            if "update_steps" not in line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(ev, dict) or ev.get("type") != "PLANNER_RESPONSE":
+                continue
+            raw_tcs = ev.get("tool_calls")
+            if not isinstance(raw_tcs, list):
+                continue
+            ev_ts_str = str(ev.get("created_at") or _utc_now_iso())
+            ev_ts_epoch = _parse_iso_ts(ev_ts_str) or 0.0
+            for tc in raw_tcs:
+                if not isinstance(tc, dict) or str(tc.get("name") or "") != "update_steps":
+                    continue
+                parsed = _parse_update_steps_args(tc)
+                if not parsed:
+                    continue
+                matched_tid, matched_rseq = _match_root_for_ts(ev_ts_epoch)
+                act_id, act_title = _upsert_checklist_steps(
+                    conn, cid, matched_rseq, parsed, ev_ts_str
+                )
+                steps_upserted += len(parsed)
+                if act_id is not None:
+                    timeline_by_root.setdefault(matched_rseq, []).append(
+                        (ev_ts_epoch, act_id, act_title)
+                    )
+                    direct_task_step[matched_tid] = (act_id, act_title)
+
+        for tid, _tseq, rseq, ts0, ts1 in task_windows:
+            chosen = direct_task_step.get(tid)
+            if chosen is None:
+                tl = timeline_by_root.get(rseq)
+                if tl:
+                    # Pick most recent active checklist step at or before task end
+                    for ev_e, sid, stitle in tl:
+                        if ev_e <= ts1 + 5.0:
+                            chosen = (sid, stitle)
+                        else:
+                            break
+                    if chosen is None:
+                        chosen = (tl[0][1], tl[0][2])
+            if chosen is not None:
+                conn.execute(
+                    "UPDATE tasks SET checklist_step_id = ?, checklist_step_title = ? WHERE id = ?",
+                    (chosen[0], chosen[1], tid),
+                )
+                tasks_linked += 1
+
+    conn.commit()
+    return {
+        "root_updated": root_updated,
+        "steps_upserted": steps_upserted,
+        "tasks_linked": tasks_linked,
+    }
 
 
 def get_latest_primary_conversation_id(conn: sqlite3.Connection) -> str | None:

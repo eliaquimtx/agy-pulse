@@ -131,18 +131,88 @@ def _parse_extra(raw: object) -> dict[str, object]:
     return {}
 
 
+def load_hierarchical_feedback_maps(
+    conn: sqlite3.Connection,
+) -> tuple[dict[int, int], dict[tuple[str, int], int]]:
+    """Return (checklist_ratings_by_step_id, prompt_ratings_by_conv_root)."""
+    checklist_ratings: dict[int, int] = {}
+    prompt_ratings: dict[tuple[str, int], int] = {}
+    try:
+        rows = conn.execute(
+            """
+            SELECT scope_level, conversation_id, root_task_seq, checklist_step_id, rating
+            FROM hierarchical_feedback
+            WHERE rating IN (1, -1)
+            """
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return checklist_ratings, prompt_ratings
+
+    for r in rows:
+        scope = str(r["scope_level"] or "").strip().lower()
+        rating = int(r["rating"])
+        if scope == "checklist":
+            sid = int(r["checklist_step_id"] or 0)
+            if sid > 0:
+                checklist_ratings[sid] = rating
+        elif scope == "prompt":
+            cid = str(r["conversation_id"] or "")
+            rseq = int(r["root_task_seq"] or 0)
+            if cid and rseq > 0:
+                prompt_ratings[(cid, rseq)] = rating
+    return checklist_ratings, prompt_ratings
+
+
+def resolve_effective_rating(
+    task: dict[str, object],
+    checklist_ratings: dict[int, int] | None = None,
+    prompt_ratings: dict[tuple[str, int], int] | None = None,
+) -> tuple[int | None, str]:
+    """Resolve hierarchical rating with strict specificity precedence:
+    Level 3 (direct task/archetype) > Level 2 (checklist step) > Level 1 (prompt/task group) > implicit.
+    """
+    extra = _parse_extra(task.get("extra_json"))
+    direct = extra.get("user_rating")
+    if direct in (1, "1", True):
+        return 1, "direct"
+    if direct in (-1, "-1", False):
+        return -1, "direct"
+
+    if checklist_ratings:
+        raw_sid = task.get("checklist_step_id")
+        if raw_sid is not None:
+            try:
+                sid = int(raw_sid)
+            except (TypeError, ValueError):
+                sid = 0
+            if sid > 0 and sid in checklist_ratings:
+                return int(checklist_ratings[sid]), "checklist"
+
+    if prompt_ratings:
+        cid = str(task.get("conversation_id") or "")
+        rseq = int(task.get("root_task_seq") or task.get("task_seq") or 0)
+        if cid and rseq > 0 and (cid, rseq) in prompt_ratings:
+            return int(prompt_ratings[(cid, rseq)]), "prompt"
+
+    return None, "implicit"
+
+
 def compute_task_reward(
     task: dict[str, object],
     max_cost_ref: float,
     lam: float,
+    *,
+    effective_rating: int | None = None,
+    rating_source: str | None = None,
 ) -> tuple[float, float]:
-    """Compute (estimated_success_0_1, pareto_reward) using execution & implicit signals."""
+    """Compute (estimated_success_0_1, pareto_reward) using execution, implicit & hierarchical signals."""
     tool_errors = max(0, int(task.get("tool_error_count") or 0))
     user_corrected = bool(int(task.get("user_correction_flag") or 0))
     extra = _parse_extra(task.get("extra_json"))
     exec_outcome = str(extra.get("exec_outcome") or "unknown")
     file_thrash = max(0, int(extra.get("file_thrash") or 0))
-    user_rating = extra.get("user_rating")
+    user_rating = effective_rating if effective_rating is not None else extra.get("user_rating")
+    src = rating_source or ("direct" if extra.get("user_rating") in (1, -1, "1", "-1", True, False) else "implicit")
 
     success = 1.0
     if user_corrected:
@@ -156,11 +226,13 @@ def compute_task_reward(
     if file_thrash >= 3:
         success -= min(0.25, 0.08 * (file_thrash - 2))
 
-    # Optional explicit 1-click user rating overrides noisy heuristics
+    # Hierarchical explicit rating overrides noisy heuristics (direct > checklist > prompt)
+    pos_floor = 0.95 if src == "direct" else (0.90 if src == "checklist" else 0.88)
+    neg_ceil = 0.15 if src == "direct" else (0.22 if src == "checklist" else 0.25)
     if user_rating in (1, "1", True):
-        success = max(success, 0.95)
+        success = max(success, pos_floor)
     elif user_rating in (-1, "-1", False):
-        success = min(success, 0.15)
+        success = min(success, neg_ceil)
 
     success = max(0.0, min(1.0, success))
 
@@ -179,15 +251,19 @@ def record_task_feedback(
     task_id: int,
     rating: int,
 ) -> dict[str, object]:
-    """Record optional 1-click user rating (+1 thumbs up, -1 thumbs down) in extra_json."""
-    if rating not in (1, -1):
-        raise ValueError("rating must be 1 or -1")
+    """Record or clear 1-click user rating (+1, -1, or 0 to clear) in tasks.extra_json."""
+    if rating not in (1, -1, 0):
+        raise ValueError("rating must be 1, -1, or 0")
     row = conn.execute("SELECT extra_json FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
     if row is None:
         raise ValueError(f"Task {task_id} not found")
     extra = _parse_extra(row["extra_json"])
-    extra["user_rating"] = int(rating)
-    extra["user_rating_at"] = _utc_now_iso()
+    if rating == 0:
+        extra.pop("user_rating", None)
+        extra.pop("user_rating_at", None)
+    else:
+        extra["user_rating"] = int(rating)
+        extra["user_rating_at"] = _utc_now_iso()
     with conn:
         conn.execute(
             "UPDATE tasks SET extra_json = ?, user_correction_flag = CASE WHEN ? = -1 THEN 1 ELSE user_correction_flag END WHERE id = ?",
@@ -195,7 +271,107 @@ def record_task_feedback(
         )
         # Invalidate bandit_state so next recommendation reflects the feedback
         conn.execute("DELETE FROM bandit_state")
-    return {"ok": True, "task_id": int(task_id), "rating": int(rating)}
+    return {
+        "ok": True,
+        "scope_level": "task",
+        "task_id": int(task_id),
+        "rating": int(rating),
+    }
+
+
+def record_hierarchical_feedback(
+    conn: sqlite3.Connection,
+    scope_level: str,
+    rating: int,
+    *,
+    task_id: int = 0,
+    conversation_id: str = "",
+    root_task_seq: int = 0,
+    checklist_step_id: int = 0,
+) -> dict[str, object]:
+    """Record or clear feedback at Level 3 ('task'), Level 2 ('checklist'), or Level 1 ('prompt')."""
+    scope = str(scope_level or "task").strip().lower()
+    if rating not in (1, -1, 0):
+        raise ValueError("rating must be 1, -1, or 0")
+
+    if scope == "task":
+        return record_task_feedback(conn, int(task_id), int(rating))
+
+    if scope == "checklist":
+        sid = int(checklist_step_id or 0)
+        if sid <= 0:
+            raise ValueError("checklist_step_id is required for scope_level='checklist'")
+        row = conn.execute(
+            "SELECT conversation_id, root_task_seq FROM checklist_steps WHERE id = ?",
+            (sid,),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Checklist step {sid} not found")
+        cid = str(row["conversation_id"])
+        rseq = int(row["root_task_seq"])
+        with conn:
+            if rating == 0:
+                conn.execute(
+                    "DELETE FROM hierarchical_feedback "
+                    "WHERE scope_level = 'checklist' AND conversation_id = ? AND root_task_seq = ? AND checklist_step_id = ?",
+                    (cid, rseq, sid),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO hierarchical_feedback(
+                        scope_level, conversation_id, root_task_seq, checklist_step_id, rating, updated_at
+                    ) VALUES ('checklist', ?, ?, ?, ?, ?)
+                    ON CONFLICT(scope_level, conversation_id, root_task_seq, checklist_step_id) DO UPDATE SET
+                        rating = excluded.rating,
+                        updated_at = excluded.updated_at
+                    """,
+                    (cid, rseq, sid, int(rating), _utc_now_iso()),
+                )
+            conn.execute("DELETE FROM bandit_state")
+        return {
+            "ok": True,
+            "scope_level": "checklist",
+            "conversation_id": cid,
+            "root_task_seq": rseq,
+            "checklist_step_id": sid,
+            "rating": int(rating),
+        }
+
+    if scope == "prompt":
+        cid = str(conversation_id or "").strip()
+        rseq = int(root_task_seq or 0)
+        if not cid or rseq <= 0:
+            raise ValueError("conversation_id and root_task_seq are required for scope_level='prompt'")
+        with conn:
+            if rating == 0:
+                conn.execute(
+                    "DELETE FROM hierarchical_feedback "
+                    "WHERE scope_level = 'prompt' AND conversation_id = ? AND root_task_seq = ? AND checklist_step_id = 0",
+                    (cid, rseq),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO hierarchical_feedback(
+                        scope_level, conversation_id, root_task_seq, checklist_step_id, rating, updated_at
+                    ) VALUES ('prompt', ?, ?, 0, ?, ?)
+                    ON CONFLICT(scope_level, conversation_id, root_task_seq, checklist_step_id) DO UPDATE SET
+                        rating = excluded.rating,
+                        updated_at = excluded.updated_at
+                    """,
+                    (cid, rseq, int(rating), _utc_now_iso()),
+                )
+            conn.execute("DELETE FROM bandit_state")
+        return {
+            "ok": True,
+            "scope_level": "prompt",
+            "conversation_id": cid,
+            "root_task_seq": rseq,
+            "rating": int(rating),
+        }
+
+    raise ValueError(f"Unsupported scope_level: {scope}")
 
 
 def update_bandit_state(
@@ -207,6 +383,10 @@ def update_bandit_state(
     rows = conn.execute(
         """
         SELECT
+            t.conversation_id,
+            t.task_seq,
+            t.root_task_seq,
+            t.checklist_step_id,
             t.task_archetype,
             t.context_after_tokens,
             t.model_id,
@@ -232,6 +412,8 @@ def update_bandit_state(
         conn.commit()
         return 0
 
+    checklist_ratings, prompt_ratings = load_hierarchical_feedback_maps(conn)
+
     parsed_rows: list[tuple[dict[str, object], datetime | None]] = []
     latest_ts: datetime | None = None
     for row in rows:
@@ -254,7 +436,16 @@ def update_bandit_state(
         if tier not in ("T1", "T2", "T3", "T4"):
             tier = spec.tier if spec.tier in ("T1", "T2", "T3", "T4") else "unknown"
 
-        success, _ = compute_task_reward(item, max_cost_ref=1.0, lam=0.0)
+        eff_rating, rating_src = resolve_effective_rating(
+            item, checklist_ratings, prompt_ratings
+        )
+        success, _ = compute_task_reward(
+            item,
+            max_cost_ref=1.0,
+            lam=0.0,
+            effective_rating=eff_rating,
+            rating_source=rating_src,
+        )
         raw_cost = max(
             0.0,
             float(item.get("usd_equivalent") or 0.0)

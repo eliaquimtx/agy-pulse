@@ -355,6 +355,7 @@ def app_explore_tasks(
     tier: str = "",
     pool: str = "",
     task_archetype: str = "",
+    task_query: str = "",
     errors_only: bool = False,
     limit: int = 50,
     offset: int = 0,
@@ -369,6 +370,7 @@ def app_explore_tasks(
             "tier": tier,
             "pool": pool,
             "task_archetype": task_archetype,
+            "task_query": task_query,
             "errors_only": errors_only,
             "limit": limit,
             "offset": offset,
@@ -409,12 +411,23 @@ def app_resolve_quota_anomaly(
 
 
 def app_task_feedback(
-    task_id: int,
-    rating: int,
+    task_id: int = 0,
+    rating: int = 0,
+    scope_level: str = "task",
+    conversation_id: str = "",
+    root_task_seq: int = 0,
+    checklist_step_id: int = 0,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     return queries.handle_task_feedback(
-        {"task_id": task_id, "rating": rating},
+        {
+            "scope_level": scope_level,
+            "task_id": task_id,
+            "rating": rating,
+            "conversation_id": conversation_id,
+            "root_task_seq": root_task_seq,
+            "checklist_step_id": checklist_step_id,
+        },
         db_path=db_path,
     )
 
@@ -797,6 +810,7 @@ def build_fastmcp_server() -> Any:
         tier: str = "",
         pool: str = "",
         task_archetype: str = "",
+        task_query: str = "",
         errors_only: bool = False,
         limit: int = 50,
         offset: int = 0,
@@ -809,6 +823,7 @@ def build_fastmcp_server() -> Any:
             tier=tier,
             pool=pool,
             task_archetype=task_archetype,
+            task_query=task_query,
             errors_only=errors_only,
             limit=limit,
             offset=offset,
@@ -853,8 +868,22 @@ def build_fastmcp_server() -> Any:
         )
 
     @server.tool(name="app_task_feedback", meta=APP_ONLY_META)
-    def _tool_app_task_feedback(task_id: int, rating: int) -> dict[str, Any]:
-        return app_task_feedback(task_id=task_id, rating=rating)
+    def _tool_app_task_feedback(
+        task_id: int = 0,
+        rating: int = 0,
+        scope_level: str = "task",
+        conversation_id: str = "",
+        root_task_seq: int = 0,
+        checklist_step_id: int = 0,
+    ) -> dict[str, Any]:
+        return app_task_feedback(
+            task_id=task_id,
+            rating=rating,
+            scope_level=scope_level,
+            conversation_id=conversation_id,
+            root_task_seq=root_task_seq,
+            checklist_step_id=checklist_step_id,
+        )
 
     @server.tool(name="app_preview_price_sync", meta=APP_ONLY_META)
     def _tool_app_preview_price_sync(source_url: str = "") -> dict[str, Any]:

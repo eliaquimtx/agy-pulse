@@ -434,9 +434,14 @@
           <select id="exp-arch" class="select" aria-label="Arquétipo">
             <option value="">Todos os arquétipos</option>
           </select>
+          <input id="exp-task-q" class="input" type="search" placeholder="Filtrar por tarefa, passo ou chat..." style="min-width:190px;grid-column:span 2;" />
           <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;">
             <input id="exp-errors" type="checkbox" /> Só com erro/retrabalho
           </label>
+          <div style="display:flex;align-items:center;gap:4px;">
+            <button id="exp-view-grouped" class="btn btn-xs btn-primary exp-view-btn" data-view="grouped" type="button">Por Tarefa</button>
+            <button id="exp-view-flat" class="btn btn-xs exp-view-btn" data-view="flat" type="button">Lista Plana</button>
+          </div>
         </div>
         <div class="kpi-row">
           <div class="kpi-mini"><div class="meta-label">Tarefas</div><div id="exp-kpi-n" class="kpi-mini-val tabular-nums">0</div></div>
@@ -445,13 +450,14 @@
           <div class="kpi-mini"><div class="meta-label">Mediana $/Turno</div><div id="exp-kpi-med" class="kpi-mini-val tabular-nums">$0.00</div></div>
           <div class="kpi-mini"><div class="meta-label">Acerto 1ª</div><div id="exp-kpi-fp" class="kpi-mini-val tabular-nums">100%</div></div>
         </div>
-        <div class="table-wrap">
+        <div id="exp-hier-wrap" style="display:flex;flex-direction:column;gap:8px;margin-top:8px;"></div>
+        <div id="exp-flat-wrap" class="table-wrap" style="display:none;">
           <table class="table">
             <thead>
               <tr><th>Data</th><th>Chat / Repo / ID</th><th>Agentes</th><th>Tarefa</th><th>Modelo</th><th>Cota / $</th><th>Nota</th></tr>
             </thead>
             <tbody id="exp-table-body">
-              <tr><td colspan="11" class="meta-label">Carregando...</td></tr>
+              <tr><td colspan="7" class="meta-label">Carregando...</td></tr>
             </tbody>
           </table>
         </div>
@@ -1448,6 +1454,103 @@
         renderNotifications(state.notifications || {});
       }
 
+      let expViewMode = 'grouped';
+      const expOpenGroups = new Set();
+      const expOpenSteps = new Set();
+      let expQueryTimer = null;
+
+      function expSourceBadge(effR, directR, src) {
+        if (directR === 1 || directR === -1) return '<span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;color:var(--accent-primary);">Direto</span>';
+        if (effR === 1 || effR === -1) {
+          const lbl = src === 'checklist' ? 'Herdado passo' : (src === 'prompt' ? 'Herdado tarefa' : 'Herdado');
+          return `<span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;opacity:.82;">${effR === 1 ? '👍' : '👎'} ${lbl}</span>`;
+        }
+        return '';
+      }
+
+      function expFbControls(directR, effR, src, onVote) {
+        const w = document.createElement('div');
+        w.style.cssText = 'display:flex;align-items:center;gap:4px;flex-shrink:0;';
+        const bHtml = expSourceBadge(effR, directR, src);
+        if (bHtml) { const s = document.createElement('span'); s.innerHTML = bHtml; w.appendChild(s); }
+        const up = document.createElement('button');
+        up.type = 'button'; up.className = `btn btn-xs ${directR === 1 ? 'btn-primary' : ''}`; up.textContent = '👍';
+        up.addEventListener('click', (e) => { e.stopPropagation(); onVote(directR === 1 ? 0 : 1); });
+        const dn = document.createElement('button');
+        dn.type = 'button'; dn.className = `btn btn-xs ${directR === -1 ? 'btn-accent' : ''}`; dn.textContent = '👎';
+        dn.addEventListener('click', (e) => { e.stopPropagation(); onVote(directR === -1 ? 0 : -1); });
+        w.appendChild(up); w.appendChild(dn);
+        return w;
+      }
+
+      function renderExpHier(groups) {
+        const wrap = document.getElementById('exp-hier-wrap');
+        if (!wrap) return;
+        wrap.innerHTML = '';
+        if (!groups.length) { wrap.innerHTML = '<div class="meta-label">Nenhuma tarefa neste filtro.</div>'; return; }
+        const mkTaskEl = (r) => {
+          const d = document.createElement('div');
+          d.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,0.025);border:1px solid rgba(255,255,255,0.06);flex-wrap:wrap;';
+          const l = document.createElement('div');
+          l.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;flex:1;';
+          l.innerHTML = `<span class="badge badge-subtle">${esc(r.task_archetype)}</span><span>${formatModelCell(r.model_id, r.models_sequence, r.distinct_model_count)}</span><span class="badge badge-subtle" style="font-size:9.5px;">${esc(r.tier)}</span><span class="meta-label tabular-nums">${esc(fmtSpDateTime(r.ended_at || r.started_at))} · <strong>${Number(r.quota_pct_5h || 0).toFixed(2)}%</strong> · $${Number(r.total_usd || 0).toFixed(2)}</span>`;
+          d.appendChild(l);
+          d.appendChild(expFbControls(r.user_rating ?? null, r.effective_rating ?? null, r.rating_source || 'implicit', async (rating) => {
+            await callTool('app_task_feedback', { scope_level: 'task', task_id: r.id, rating });
+            loadExplorer(); loadDashboard();
+          }));
+          return d;
+        };
+        groups.forEach((g) => {
+          const card = document.createElement('div');
+          card.style.cssText = 'border:1px solid var(--border-subtle, rgba(255,255,255,0.09));border-radius:10px;background:rgba(255,255,255,0.02);overflow:hidden;';
+          const open = expOpenGroups.has(g.group_key);
+          const hdr = document.createElement('div');
+          hdr.style.cssText = 'display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:9px 11px;cursor:pointer;';
+          hdr.addEventListener('click', () => { if (open) expOpenGroups.delete(g.group_key); else expOpenGroups.add(g.group_key); renderExpHier(groups); });
+          const left = document.createElement('div');
+          left.style.cssText = 'display:flex;align-items:flex-start;gap:8px;min-width:0;flex:1;';
+          left.innerHTML = `<span>${open ? '▾' : '▸'}</span><div style="min-width:0;flex:1;"><div style="font-size:12.5px;font-weight:600;">${esc(g.prompt_title || 'Tarefa')}</div><div class="meta-label" style="font-size:10.5px;">${esc(fmtSpDateTime(g.ended_at || g.started_at))} · ${esc(g.chat_title || g.chat_label)} · ${g.checklist_count ? `${g.checklist_count} passos · ` : ''}${g.task_count} exec. · <strong>${Number(g.quota_pct_5h || 0).toFixed(2)}%</strong> · $${Number(g.total_usd || 0).toFixed(2)}</div></div>`;
+          hdr.appendChild(left);
+          hdr.appendChild(expFbControls(g.prompt_rating ?? null, g.effective_rating ?? null, g.rating_source || 'implicit', async (rating) => {
+            await callTool('app_task_feedback', { scope_level: 'prompt', conversation_id: g.conversation_id, root_task_seq: g.root_task_seq, rating });
+            loadExplorer(); loadDashboard();
+          }));
+          card.appendChild(hdr);
+          if (open) {
+            const body = document.createElement('div');
+            body.style.cssText = 'border-top:1px solid rgba(255,255,255,0.07);padding:8px 10px 10px 22px;display:flex;flex-direction:column;gap:7px;';
+            (g.checklist_steps || []).forEach((st) => {
+              const sk = `${g.group_key}:s:${st.checklist_step_id}`;
+              const sOpen = expOpenSteps.has(sk);
+              const sb = document.createElement('div');
+              sb.style.cssText = 'border-left:2px solid var(--accent-primary, #2a9d8f);padding-left:9px;display:flex;flex-direction:column;gap:5px;';
+              const sh = document.createElement('div');
+              sh.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;padding:4px 6px;border-radius:7px;background:rgba(255,255,255,0.03);';
+              sh.addEventListener('click', () => { if (sOpen) expOpenSteps.delete(sk); else expOpenSteps.add(sk); renderExpHier(groups); });
+              const sl = document.createElement('div');
+              sl.innerHTML = `<span>${(st.tasks || []).length ? (sOpen ? '▾' : '▸') : '·'}</span> <span style="font-size:12px;font-weight:500;">${esc(st.title)}</span> <span class="meta-label">(${st.task_count} exec. · ${Number(st.quota_pct_5h || 0).toFixed(2)}% · $${Number(st.total_usd || 0).toFixed(2)})</span>`;
+              sh.appendChild(sl);
+              sh.appendChild(expFbControls(st.checklist_rating ?? null, st.effective_rating ?? null, st.rating_source || 'implicit', async (rating) => {
+                await callTool('app_task_feedback', { scope_level: 'checklist', checklist_step_id: st.checklist_step_id, rating });
+                loadExplorer(); loadDashboard();
+              }));
+              sb.appendChild(sh);
+              if (sOpen && (st.tasks || []).length) {
+                const tl = document.createElement('div');
+                tl.style.cssText = 'display:flex;flex-direction:column;gap:4px;padding-left:14px;';
+                st.tasks.forEach((r) => tl.appendChild(mkTaskEl(r)));
+                sb.appendChild(tl);
+              }
+              body.appendChild(sb);
+            });
+            (g.unassigned_tasks || []).forEach((r) => body.appendChild(mkTaskEl(r)));
+            card.appendChild(body);
+          }
+          wrap.appendChild(card);
+        });
+      }
+
       async function loadExplorer() {
         try {
           const res = await callTool('app_explore_tasks', {
@@ -1458,12 +1561,13 @@
             tier: document.getElementById('exp-tier').value,
             pool: document.getElementById('exp-pool').value,
             task_archetype: document.getElementById('exp-arch').value,
+            task_query: (document.getElementById('exp-task-q') || {}).value || '',
             errors_only: document.getElementById('exp-errors').checked,
-            limit: 60,
+            limit: 80,
           });
           exploreLoaded = true;
           const s = res.summary || {};
-          document.getElementById('exp-kpi-n').textContent = String(s.total_tasks || 0);
+          document.getElementById('exp-kpi-n').textContent = `${s.total_groups ?? (res.groups || []).length} / ${s.total_tasks || 0}`;
           document.getElementById('exp-kpi-q5').textContent = `${Number(s.total_quota_5h_pct || 0).toFixed(1)}%`;
           document.getElementById('exp-kpi-qwk').textContent = `${Number(s.total_quota_weekly_pct || 0).toFixed(1)}%`;
           document.getElementById('exp-kpi-med').textContent = `$${Number(s.median_usd_per_turn || 0).toFixed(3)}`;
@@ -1484,6 +1588,17 @@
           fillSelect('exp-project', 'Todos os projetos', facets.projects);
           fillSelect('exp-model', 'Todos os modelos', facets.models);
           fillSelect('exp-arch', 'Todos os arquétipos', facets.archetypes);
+
+          const hw = document.getElementById('exp-hier-wrap');
+          const fw = document.getElementById('exp-flat-wrap');
+          if (hw && fw) {
+            hw.style.display = expViewMode === 'grouped' ? 'flex' : 'none';
+            fw.style.display = expViewMode === 'flat' ? 'block' : 'none';
+          }
+          if (expViewMode === 'grouped') {
+            renderExpHier(res.groups || []);
+            return;
+          }
 
           const body = document.getElementById('exp-table-body');
           const rows = res.rows || [];
@@ -1636,9 +1751,24 @@
       ['exp-period', 'exp-account', 'exp-project', 'exp-model', 'exp-tier', 'exp-pool', 'exp-arch', 'exp-errors'].forEach((id) => {
         document.getElementById(id).addEventListener('change', loadExplorer);
       });
+      document.querySelectorAll('.exp-view-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          expViewMode = btn.dataset.view === 'flat' ? 'flat' : 'grouped';
+          document.querySelectorAll('.exp-view-btn').forEach((b) => b.classList.toggle('btn-primary', b === btn));
+          loadExplorer();
+        });
+      });
+      const expTaskQEl = document.getElementById('exp-task-q');
+      if (expTaskQEl) {
+        expTaskQEl.addEventListener('input', () => {
+          if (expQueryTimer) clearTimeout(expQueryTimer);
+          expQueryTimer = setTimeout(() => loadExplorer(), 180);
+        });
+      }
       document.getElementById('btn-exp-reset').addEventListener('click', () => {
         document.getElementById('exp-period').value = '30d';
         ['exp-account', 'exp-project', 'exp-model', 'exp-tier', 'exp-pool', 'exp-arch'].forEach((id) => { document.getElementById(id).value = ''; });
+        if (expTaskQEl) expTaskQEl.value = '';
         document.getElementById('exp-errors').checked = false;
         loadExplorer();
       });

@@ -474,6 +474,20 @@ def handle_notification_action(
         for h in state["history"]:
             if str(h.get("id")) in read_set and h.get("status") != "dismissed":
                 h["status"] = "read"
+    elif action in ("dismiss_all", "clear_all"):
+        ids = payload.get("ids") or []
+        custom_ids = [str(c.get("id") or "").strip() for c in state.get("custom", []) if isinstance(c, dict)]
+        all_ids = {str(i).strip() for i in list(ids) + custom_ids if str(i).strip()}
+        for sid in all_ids:
+            if sid not in state["dismissed"]:
+                state["dismissed"].append(sid)
+            if sid not in state["read"]:
+                state["read"].append(sid)
+        state["custom"] = []
+        for h in state["history"]:
+            if str(h.get("id")) in all_ids:
+                h["status"] = "dismissed"
+                h["dismissed_at"] = now_iso
     elif action == "clear_dismissed":
         state["dismissed"] = []
     elif action == "clear_history":

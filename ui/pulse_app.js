@@ -598,6 +598,7 @@
         </div>
         <div class="actions" style="display:flex;gap:6px;flex-wrap:wrap;">
           <button id="btn-notif-mark-all" class="btn btn-xs" type="button">Marcar todas lidas</button>
+          <button id="btn-notif-dismiss-all" class="btn btn-xs btn-accent" type="button">Limpar todas</button>
           <button id="btn-notif-restore" class="btn btn-xs" type="button">Restaurar dispensadas</button>
           <button id="btn-notif-clear-hist" class="btn btn-xs" type="button" style="display:none;">Limpar histórico</button>
           <button id="btn-notif-go-cfg" class="btn btn-xs" type="button">Configurar</button>
@@ -1604,6 +1605,15 @@
       renderNotifDrawerBody();
       applyOptimisticBadgeDelta();
       apiPost('/api/notifications/action', { action: 'mark_all_read', ids }).catch(() => {});
+    });
+    q('#btn-notif-dismiss-all').addEventListener('click', () => {
+      const ids = (lastGlobal?.notifications?.items || []).map((x) => x.id);
+      ids.forEach((id) => { optimisticDismissed.add(id); optimisticRead.add(id); });
+      const stack = q('#toast-stack');
+      if (stack) stack.innerHTML = '';
+      renderNotifDrawerBody();
+      applyOptimisticBadgeDelta();
+      apiPost('/api/notifications/action', { action: 'dismiss_all', ids }).catch(() => {});
     });
     q('#btn-notif-restore').addEventListener('click', async () => {
       optimisticDismissed.clear();

@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core import accounts, chat_meta, db, intent, paths, pricing, quota, settings, transcript
+from core import accounts, chat_meta, db, intent, paths, predictor, pricing, quota, settings, transcript
 
 
 def _build_footer_markdown(summary: dict[str, object]) -> str:
@@ -82,6 +82,26 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
                     conversation_id=conv_id,
                 )
                 intent.save_live_advisory(advisory)
+                # O QUE FAZ: Grava previsao rapida (Camada A, <5ms, sem rede/llm_refiner) para auto-validacao no Stop
+                try:
+                    seq_row = conn.execute(
+                        "SELECT COALESCE(MAX(task_seq), 0) + 1 AS next_seq FROM tasks WHERE conversation_id = ?",
+                        (conv_id,),
+                    ).fetchone()
+                    next_seq = int(seq_row["next_seq"] or 1) if seq_row else 1
+                    predictor.record_pre_invocation_prediction(
+                        conn=conn,
+                        matrix=matrix,
+                        conversation_id=conv_id,
+                        task_seq=next_seq,
+                        account_id=account_id,
+                        prompt_text=raw_prompt,
+                        model_id=curr_model,
+                        context_tokens=ctx_now,
+                        project_name=project_name,
+                    )
+                except Exception:
+                    pass
                 if advisory.get("should_notify"):
                     return {
                         "injectSteps": [
@@ -133,6 +153,35 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
                 pass
 
             if event_name == "Stop":
+                # O QUE FAZ: Concilia prediction_runs aberta pelo par (conversation_id, task_seq) sem cruzar chats
+                try:
+                    t_seq = int(summary.get("task_seq") or 0)
+                    if t_seq <= 0:
+                        seq_row = conn.execute(
+                            "SELECT MAX(task_seq) AS last_seq FROM tasks WHERE conversation_id = ?",
+                            (conv_id,),
+                        ).fetchone()
+                        t_seq = int(seq_row["last_seq"] or 0) if seq_row and seq_row["last_seq"] is not None else 0
+                    actual_usd = float(summary.get("usd_equivalent") or 0.0)
+                    raw_q_delta = summary.get("quota_pct_delta")
+                    if raw_q_delta is not None:
+                        actual_q5h = float(raw_q_delta)
+                    else:
+                        spec = pricing.resolve_model(str(summary.get("model_id") or ""), matrix)
+                        q_est = quota.estimate_task_quota_deltas(conn, account_id, spec.pool, actual_usd)
+                        actual_q5h = float(q_est.get("pct_5h") or 0.0)
+                    predictor.reconcile_prediction_run(
+                        conn=conn,
+                        conversation_id=conv_id,
+                        task_seq=t_seq,
+                        actual_usd=actual_usd,
+                        actual_quota_5h_pct=actual_q5h,
+                        actual_steps=int(summary.get("inference_calls") or 0),
+                        actual_duration_sec=float(summary.get("duration_sec") or 0.0),
+                    )
+                except Exception:
+                    pass
+
                 # Populate chat_title & repo_name lazily when still missing on session
                 try:
                     s_meta = conn.execute(

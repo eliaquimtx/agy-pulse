@@ -639,7 +639,7 @@ def get_global_state(
                 conn, matrix=matrix, account_id=active_acc_id
             )
             pacing_info = predictor.compute_pacing_and_spillover(
-                conn, matrix=matrix, account_id=active_acc_id
+                conn, account_id=active_acc_id, forecast=q_forecast
             )
             latest_cid = (
                 str(latest_chat.get("conversation_id") or "").strip()
@@ -1861,18 +1861,19 @@ def get_prediction_overview(
     req = payload or {}
     cfg = settings.load_settings(settings_path)
     matrix = pricing.load_matrix()
-    conn = db.init_db(db_path)
+    db.init_db(db_path)
+    conn = db.connect(db_path)
     try:
         acc_id = str(req.get("account_id") or "").strip() or accounts.get_active_account_id(conn)
         conv_id = str(req.get("conversation_id") or "").strip()
         if not conv_id:
             row = conn.execute(
-                "SELECT conversation_id FROM sessions ORDER BY last_seen_at DESC LIMIT 1"
+                "SELECT conversation_id FROM sessions ORDER BY last_active_at DESC LIMIT 1"
             ).fetchone()
             conv_id = str(row["conversation_id"]) if row else ""
         days = int(req.get("days") or 30)
         forecast = predictor.compute_quota_forecast(conn, matrix=matrix, account_id=acc_id)
-        pacing = predictor.compute_pacing_and_spillover(conn, matrix=matrix, account_id=acc_id)
+        pacing = predictor.compute_pacing_and_spillover(conn, account_id=acc_id, forecast=forecast)
         profiles = predictor.compute_project_cost_profiles(conn, days=days)
         accuracy = predictor.compute_prediction_accuracy(conn, days=days)
         chat_behavior = (
@@ -1902,7 +1903,8 @@ def handle_simulate_prompt(
 ) -> dict[str, object]:
     cfg = settings.load_settings(settings_path)
     matrix = pricing.load_matrix()
-    conn = db.init_db(db_path)
+    db.init_db(db_path)
+    conn = db.connect(db_path)
     try:
         acc_id = str(payload.get("account_id") or "").strip() or accounts.get_active_account_id(conn)
         mode = str(payload.get("mode") or "single").strip().lower()
@@ -1915,14 +1917,18 @@ def handle_simulate_prompt(
                 account_id=acc_id,
                 settings_cfg=cfg,
             )
-        if mode == "concurrency" or payload.get("extra_chats") is not None:
+        if mode == "concurrency" or payload.get("extra_chats") is not None or isinstance(payload.get("hypothetical_chats"), list):
+            hyps = payload.get("hypothetical_chats")
+            if not isinstance(hyps, list):
+                n_extra = max(1, int(payload.get("extra_chats") or 1))
+                pool = str(payload.get("pool") or "gemini")
+                model_id = str(payload.get("model_id") or "")
+                hyps = [{"pool": pool, "model_id": model_id} for _ in range(n_extra)]
             return predictor.simulate_concurrency_what_if(
                 conn,
                 matrix=matrix,
                 account_id=acc_id,
-                extra_chats=int(payload.get("extra_chats") or 1),
-                pool=str(payload.get("pool") or "gemini"),
-                model_id=str(payload.get("model_id") or ""),
+                hypothetical_chats=hyps,
             )
         return predictor.simulate_prompt(
             conn,
@@ -1966,7 +1972,8 @@ def handle_refine_history(
     cfg = settings.load_settings(settings_path)
     refiner_cfg = dict((cfg.get("predictor") or {}).get("llmRefiner") or {})
     limit = int(req.get("limit") or 20)
-    conn = db.init_db(db_path)
+    db.init_db(db_path)
+    conn = db.connect(db_path)
     try:
         return llm_refiner.refine_recent_tasks_batch(conn, refiner_cfg, limit=limit)
     finally:

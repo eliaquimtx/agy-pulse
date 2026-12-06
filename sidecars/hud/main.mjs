@@ -443,6 +443,18 @@ export async function startLoopbackServer(options = {}) {
     async notificationAction(body) {
       return runQuery('notification-action', body || {}, envOverrides);
     },
+    async predictOverview(body) {
+      return runQuery('predict-overview', body || {}, envOverrides);
+    },
+    async predictSimulate(body) {
+      return runQuery('predict-simulate', body || {}, envOverrides);
+    },
+    async predictTestRefiner(body) {
+      return runQuery('predict-test-refiner', body || {}, envOverrides);
+    },
+    async predictRefineHistory(body) {
+      return runQuery('predict-refine-history', body || {}, envOverrides);
+    },
   };
 
   const server = http.createServer(async (req, res) => {
@@ -650,6 +662,28 @@ export async function startLoopbackServer(options = {}) {
         broadcastSync('notifications');
         return;
       }
+      if (method === 'GET' && pathname === '/api/predict/overview') {
+        const params = {};
+        if (parsed.searchParams.get('account_id')) params.account_id = parsed.searchParams.get('account_id');
+        if (parsed.searchParams.get('conversation_id')) params.conversation_id = parsed.searchParams.get('conversation_id');
+        if (parsed.searchParams.get('days')) params.days = Number(parsed.searchParams.get('days'));
+        sendJson(res, 200, await handlers.predictOverview(params));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/predict/simulate') {
+        sendJson(res, 200, await handlers.predictSimulate(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/predict/test-refiner') {
+        sendJson(res, 200, await handlers.predictTestRefiner(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/predict/refine-history') {
+        const out = await handlers.predictRefineHistory(await readJsonBody(req));
+        sendJson(res, 200, out);
+        broadcastSync('predict_refine');
+        return;
+      }
 
       sendJson(res, 404, { error: 'not_found', path: pathname });
     } catch (err) {
@@ -819,6 +853,10 @@ if (isMain) {
   app.api('/api/quota/resolve-anomaly', mutateAndBroadcast(loopback.handlers.resolveQuotaAnomaly, 'quota_anomaly'), 'POST');
   app.api('/api/tasks/feedback', mutateAndBroadcast(loopback.handlers.taskFeedback, 'task_feedback'), 'POST');
   app.api('/api/notifications/action', mutateAndBroadcast(loopback.handlers.notificationAction, 'notifications'), 'POST');
+  app.api('/api/predict/overview', async (data) => loopback.handlers.predictOverview(data || {}), 'GET');
+  app.api('/api/predict/simulate', async (data) => loopback.handlers.predictSimulate(data || {}), 'POST');
+  app.api('/api/predict/test-refiner', async (data) => loopback.handlers.predictTestRefiner(data || {}), 'POST');
+  app.api('/api/predict/refine-history', mutateAndBroadcast(loopback.handlers.predictRefineHistory, 'predict_refine'), 'POST');
 
   app.run();
   refreshCatalog();

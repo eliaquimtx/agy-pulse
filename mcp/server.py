@@ -581,6 +581,141 @@ def app_start_model_refresh(project_id: str = "") -> dict[str, Any]:
     }
 
 
+def simulate_prompt_cost(
+    prompt_text: str,
+    project_name: str = "",
+    context_tokens: int = 0,
+    execution_mode: str = "auto",
+    use_llm_refiner: bool = False,
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    """Pre-flight cost, quota (%5h / %weekly), and model recommendation simulator."""
+    return queries.handle_simulate_prompt(
+        {
+            "prompt_text": prompt_text,
+            "project_name": project_name,
+            "context_tokens": context_tokens,
+            "execution_mode": execution_mode,
+            "use_llm_refiner": use_llm_refiner,
+        },
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+
+
+def get_quota_forecast(
+    account_id: str = "",
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    """Return probabilistic quota runway (P50/P85/P95), burn-down, and pacing forecast."""
+    overview = queries.get_prediction_overview(
+        {"account_id": account_id} if account_id else {},
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+    return {
+        "account_id": overview.get("account_id"),
+        "forecast": overview.get("forecast"),
+        "pacing": overview.get("pacing"),
+        "accuracy": overview.get("accuracy"),
+    }
+
+
+def app_get_prediction_overview(
+    account_id: str = "",
+    conversation_id: str = "",
+    days: int = 30,
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    """App-only full prediction overview for the Dashboard Previsoes tab."""
+    return queries.get_prediction_overview(
+        {
+            "account_id": account_id,
+            "conversation_id": conversation_id,
+            "days": days,
+        },
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+
+
+def app_simulate_prompt(
+    prompt_text: str = "",
+    project_name: str = "",
+    context_tokens: int = 0,
+    execution_mode: str = "auto",
+    use_llm_refiner: bool = False,
+    mode: str = "single",
+    items: list[dict[str, Any]] | None = None,
+    extra_chats: int | None = None,
+    pool: str = "gemini",
+    model_id: str = "",
+    account_id: str = "",
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    """App-only simulator supporting single prompt, batch, and +N concurrency what-if."""
+    payload: dict[str, object] = {
+        "prompt_text": prompt_text,
+        "project_name": project_name,
+        "context_tokens": context_tokens,
+        "execution_mode": execution_mode,
+        "use_llm_refiner": use_llm_refiner,
+        "mode": mode,
+        "pool": pool,
+        "model_id": model_id,
+        "account_id": account_id,
+    }
+    if items is not None:
+        payload["items"] = items
+    if extra_chats is not None:
+        payload["extra_chats"] = extra_chats
+    return queries.handle_simulate_prompt(
+        payload,
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+
+
+def app_test_llm_refiner(
+    provider: str = "",
+    base_url: str = "",
+    model: str = "",
+    api_key_env_var: str = "",
+    timeout_sec: float | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    """App-only connection test for the opt-in Layer C LLM refiner."""
+    override: dict[str, object] = {}
+    if provider:
+        override["provider"] = provider
+    if base_url:
+        override["baseUrl"] = base_url
+    if model:
+        override["model"] = model
+    if api_key_env_var:
+        override["apiKeyEnvVar"] = api_key_env_var
+    if timeout_sec is not None:
+        override["timeoutSec"] = timeout_sec
+    return queries.handle_test_llm_refiner(override, settings_path=settings_path)
+
+
+def app_refine_history(
+    limit: int = 20,
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    """App-only batch semantic refinement of recent historical tasks."""
+    return queries.handle_refine_history(
+        {"limit": limit},
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+
+
 # Declarative tool metadata registry used both by FastMCP registration and unit tests.
 TOOL_SPECS: dict[str, dict[str, Any]] = {
     "open_dashboard": {
@@ -707,6 +842,36 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "title": "App Delete Calibration Snapshot",
         "meta": APP_ONLY_META,
         "handler": app_delete_calibration,
+    },
+    "simulate_prompt_cost": {
+        "title": "Simulate Prompt Cost",
+        "meta": {},
+        "handler": simulate_prompt_cost,
+    },
+    "get_quota_forecast": {
+        "title": "Get Quota Forecast",
+        "meta": {},
+        "handler": get_quota_forecast,
+    },
+    "app_get_prediction_overview": {
+        "title": "App Get Prediction Overview",
+        "meta": APP_ONLY_META,
+        "handler": app_get_prediction_overview,
+    },
+    "app_simulate_prompt": {
+        "title": "App Simulate Prompt",
+        "meta": APP_ONLY_META,
+        "handler": app_simulate_prompt,
+    },
+    "app_test_llm_refiner": {
+        "title": "App Test LLM Refiner",
+        "meta": APP_ONLY_META,
+        "handler": app_test_llm_refiner,
+    },
+    "app_refine_history": {
+        "title": "App Refine History",
+        "meta": APP_ONLY_META,
+        "handler": app_refine_history,
     },
 }
 

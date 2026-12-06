@@ -164,5 +164,21 @@ test('sidecar loopback API serves global state and persists mutations', async (t
   const followData = await followRes.json();
   assert.equal(followData.conversation_id, '11111111-1111-1111-1111-111111111111');
   assert.equal(followData.host_active_conversation_id, '11111111-1111-1111-1111-111111111111');
+
+  // 9. Verify predictive engine routes (/api/predict/overview & /api/predict/simulate)
+  const predOvRes = await fetch(`${srv.url}/api/predict/overview`);
+  assert.equal(predOvRes.status, 200);
+  const predOv = await predOvRes.json();
+  assert.ok(predOv.forecast && predOv.pacing && predOv.accuracy, 'overview should return forecast, pacing, accuracy');
+
+  const predSimRes = await fetch(`${srv.url}/api/predict/simulate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt_text: 'Add unit tests for core/queries.py', context_tokens: 15000 }),
+  });
+  assert.equal(predSimRes.status, 200);
+  const predSim = await predSimRes.json();
+  assert.ok(predSim.recommended_model_id && Array.isArray(predSim.models), 'simulate should return recommendation and model breakdown');
+
   sseAc.abort();
 });

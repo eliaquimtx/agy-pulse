@@ -206,6 +206,7 @@ def build_notifications(
     now_dt = now or datetime.now(timezone.utc)
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     items: list[dict[str, Any]] = []
+    reactive_context_cids: set[str] = set()
 
     if enabled:
         # 1. Custom / test notifications
@@ -216,6 +217,7 @@ def build_notifications(
             items.append(
                 {
                     "id": cid,
+                    "kind": str(custom.get("kind") or "reactive"),
                     "category": str(custom.get("category") or "info"),
                     "severity": str(custom.get("severity") or "info"),
                     "title": str(custom.get("title") or "Notificação Agy Pulse"),
@@ -237,6 +239,7 @@ def build_notifications(
                 items.append(
                     {
                         "id": aid,
+                        "kind": "reactive",
                         "category": "quotaAnomaly",
                         "severity": "critical",
                         "title": f"Anomalia pós-esgotamento ({pool.upper()} {win})",
@@ -297,6 +300,7 @@ def build_notifications(
                             items.append(
                                 {
                                     "id": nid,
+                                    "kind": "reactive",
                                     "category": "quotaLow",
                                     "severity": "critical",
                                     "title": f"Cota 5h crítica: {pool_label} em {rem_val:.0f}%",
@@ -316,6 +320,7 @@ def build_notifications(
                             items.append(
                                 {
                                     "id": nid,
+                                    "kind": "reactive",
                                     "category": "quotaLow",
                                     "severity": "warning",
                                     "title": f"Cota 5h baixa: {pool_label} em {rem_val:.0f}%",
@@ -337,6 +342,7 @@ def build_notifications(
                             items.append(
                                 {
                                     "id": nid,
+                                    "kind": "reactive",
                                     "category": "quotaLow",
                                     "severity": "warning",
                                     "title": f"Cota semanal baixa: {pool_label} em {wk_val:.0f}%",
@@ -364,6 +370,7 @@ def build_notifications(
                                     items.append(
                                         {
                                             "id": nid,
+                                            "kind": "reactive",
                                             "category": "calibrationStale",
                                             "severity": "info",
                                             "title": f"Calibração de {pool_label} há {age_h:.0f}h",
@@ -398,6 +405,7 @@ def build_notifications(
                     chat_info = _resolve_chat_info(full_cid, global_state)
                     item_dict: dict[str, Any] = {
                         "id": nid,
+                        "kind": "reactive",
                         "category": "modelMismatch",
                         "severity": sev,
                         "title": title,
@@ -435,6 +443,7 @@ def build_notifications(
                     chat_info = _resolve_chat_info(full_cid, global_state)
                     ctx_item: dict[str, Any] = {
                         "id": nid,
+                        "kind": "reactive",
                         "category": "contextCompact",
                         "severity": "warning" if ctx_pct < 95 else "critical",
                         "title": f"Contexto em {round(ctx_tokens / 1000)}k ({ctx_pct:.0f}% do teto)",
@@ -449,6 +458,8 @@ def build_notifications(
                     }
                     if chat_info is not None:
                         ctx_item["chat"] = chat_info
+                    if full_cid:
+                        reactive_context_cids.add(full_cid)
                     items.append(ctx_item)
 
         # 6. Model matrix TTL expired
@@ -459,6 +470,7 @@ def build_notifications(
                 items.append(
                     {
                         "id": nid,
+                        "kind": "reactive",
                         "category": "matrixExpired",
                         "severity": "info",
                         "title": f"Matriz de modelos com {mmh.get('days_old', '?')} dias",
@@ -473,8 +485,174 @@ def build_notifications(
                     }
                 )
 
+        # 7. Predictive notifications (kind="predictive") from global_state["predictions"]
+        preds = global_state.get("predictions")
+        if isinstance(preds, dict):
+            active_acc = str(global_state.get("active_account_id") or "acc-1")
+            runway_warn_pct = float(thr.get("runwayBreachProbWarnPct", 65))
+            surplus_min_pct = float(thr.get("surplusMinPct", 25))
+            surplus_max_h = float(thr.get("surplusMaxHoursToReset", 2.0))
+            ctx_forecast_turns = int(thr.get("contextForecastTurns", 3))
+            rework_warn_score = float(thr.get("reworkRiskWarnScore", 65))
+
+            # 7a. quotaRunwayRisk
+            if cats.get("quotaRunwayRisk", True):
+                runway_pools = preds.get("runway_by_pool")
+                if not isinstance(runway_pools, dict):
+                    runway_pools = (preds.get("forecast") or {}).get("pools") if isinstance(preds.get("forecast"), dict) else {}
+                if isinstance(runway_pools, dict):
+                    for pool_key, pdata in runway_pools.items():
+                        if not isinstance(pdata, dict):
+                            continue
+                        breach_prob = float(pdata.get("breach_prob_pct") or 0.0)
+                        if breach_prob >= runway_warn_pct:
+                            pool_label = "Gemini" if pool_key == "gemini" else "Claude/GPT"
+                            sev = "critical" if breach_prob >= 85.0 else "warning"
+                            bucket = int(breach_prob // 10) * 10
+                            nid = f"pred-runway:{active_acc}:{pool_key}:{bucket}"
+                            if nid not in dismissed:
+                                p50_m = pdata.get("runway_p50_min")
+                                eta_str = f" (~{int(round(float(p50_m)))} min P50)" if p50_m is not None else ""
+                                items.append(
+                                    {
+                                        "id": nid,
+                                        "kind": "predictive",
+                                        "category": "quotaRunwayRisk",
+                                        "severity": sev,
+                                        "title": f"Risco de esgotar {pool_label} antes do reset{eta_str}",
+                                        "body": f"Probabilidade estimada de {breach_prob:.0f}% de romper a janela 5h no ritmo atual.",
+                                        "confidence_label": f"{round(breach_prob)}% risco",
+                                        "timestamp": now_iso,
+                                        "read": nid in read_ids,
+                                        "action": {
+                                            "type": "switch_tab",
+                                            "label": "Abrir Previsões",
+                                            "payload": {"tab": "predict"},
+                                        },
+                                    }
+                                )
+
+            # 7b. quotaSurplus
+            if cats.get("quotaSurplus", True):
+                pacing_obj = preds.get("pacing")
+                pacing_pools: dict[str, Any] = {}
+                if isinstance(pacing_obj, dict):
+                    if isinstance(pacing_obj.get("pools"), dict):
+                        pacing_pools = pacing_obj["pools"]
+                    elif isinstance(pacing_obj.get("by_pool"), dict):
+                        pacing_pools = pacing_obj["by_pool"]
+                for pool_key, pdata in pacing_pools.items():
+                    if not isinstance(pdata, dict):
+                        continue
+                    surplus_pct = float(pdata.get("projected_surplus_pct", pdata.get("surplus_pct")) or 0.0)
+                    hours_left = pdata.get("hours_to_reset")
+                    if hours_left is None:
+                        continue
+                    hours_val = float(hours_left)
+                    if surplus_pct >= surplus_min_pct and 0.0 < hours_val <= surplus_max_h:
+                        pool_label = "Gemini" if pool_key == "gemini" else "Claude/GPT"
+                        nid = f"pred-surplus:{active_acc}:{pool_key}:{int(surplus_pct // 10)}"
+                        if nid not in dismissed:
+                            items.append(
+                                {
+                                    "id": nid,
+                                    "kind": "predictive",
+                                    "category": "quotaSurplus",
+                                    "severity": "info",
+                                    "title": f"Sobra projetada em {pool_label}: ~{surplus_pct:.0f}%",
+                                    "body": f"Faltam {hours_val:.1f}h para o reset com folga de cota. Bom momento para tarefas T1/revisões.",
+                                    "confidence_label": f"{round(surplus_pct)}% sobra",
+                                    "timestamp": now_iso,
+                                    "read": nid in read_ids,
+                                    "action": {
+                                        "type": "switch_tab",
+                                        "label": "Abrir Previsões",
+                                        "payload": {"tab": "predict"},
+                                    },
+                                }
+                            )
+
+            # 7c & 7d. contextForecast & reworkLoopRisk per active chat
+            chat_behaviors: list[dict[str, Any]] = []
+            raw_behaviors = preds.get("active_chats_behavior")
+            if isinstance(raw_behaviors, list):
+                chat_behaviors = [b for b in raw_behaviors if isinstance(b, dict)]
+            elif isinstance(preds.get("latest_chat_behavior"), dict):
+                chat_behaviors = [preds["latest_chat_behavior"]]
+
+            for beh in chat_behaviors:
+                full_cid = str(beh.get("conversation_id") or "").strip()
+                conv_short = (full_cid or "chat")[:12]
+                chat_info = _resolve_chat_info(full_cid, global_state) if full_cid else None
+
+                # 7c. contextForecast (never duplicate reactive contextCompact, and only when < 150k)
+                if cats.get("contextForecast", True):
+                    curr_ctx = int(beh.get("current_context_tokens") or 0)
+                    turns_to_150k = beh.get("turns_to_150k")
+                    if (
+                        full_cid not in reactive_context_cids
+                        and curr_ctx < 150_000
+                        and turns_to_150k is not None
+                    ):
+                        turns_val = int(turns_to_150k)
+                        if 1 <= turns_val <= ctx_forecast_turns:
+                            nid = f"pred-ctx-forecast:{conv_short}:{turns_val}"
+                            if nid not in dismissed:
+                                item_cf: dict[str, Any] = {
+                                    "id": nid,
+                                    "kind": "predictive",
+                                    "category": "contextForecast",
+                                    "severity": "warning" if turns_val <= 2 else "info",
+                                    "title": f"/compact previsto em ~{turns_val} turno(s)",
+                                    "body": f"Contexto atual em {round(curr_ctx / 1000)}k tokens. Planeje /compact antes de cruzar 150k.",
+                                    "confidence_label": f"~{turns_val} turnos",
+                                    "timestamp": now_iso,
+                                    "read": nid in read_ids,
+                                    "action": {
+                                        "type": "switch_tab",
+                                        "label": "Abrir Previsões",
+                                        "payload": {"tab": "predict", "conversation_id": full_cid},
+                                    },
+                                }
+                                if chat_info is not None:
+                                    item_cf["chat"] = chat_info
+                                items.append(item_cf)
+
+                # 7d. reworkLoopRisk
+                if cats.get("reworkLoopRisk", True):
+                    rework = beh.get("rework_loop")
+                    if isinstance(rework, dict):
+                        risk_score = float(rework.get("risk_score") or 0.0)
+                        if risk_score >= rework_warn_score:
+                            bucket = int(risk_score // 10) * 10
+                            nid = f"pred-rework:{conv_short}:{bucket}"
+                            if nid not in dismissed:
+                                reasons = rework.get("reasons") or []
+                                reason_txt = "; ".join(str(r) for r in reasons[:2]) if isinstance(reasons, list) and reasons else "Sinais de retrabalho detectados nas últimas interações."
+                                item_rw: dict[str, Any] = {
+                                    "id": nid,
+                                    "kind": "predictive",
+                                    "category": "reworkLoopRisk",
+                                    "severity": "critical" if risk_score >= 80.0 else "warning",
+                                    "title": f"Risco de loop de retrabalho ({round(risk_score)}/100)",
+                                    "body": reason_txt,
+                                    "confidence_label": f"{round(risk_score)}/100 risco",
+                                    "timestamp": now_iso,
+                                    "read": nid in read_ids,
+                                    "action": {
+                                        "type": "switch_tab",
+                                        "label": "Abrir Previsões",
+                                        "payload": {"tab": "predict", "conversation_id": full_cid},
+                                    },
+                                }
+                                if chat_info is not None:
+                                    item_rw["chat"] = chat_info
+                                items.append(item_rw)
+
     items.sort(key=lambda x: (_SEVERITY_ORDER.get(str(x.get("severity")), 9), str(x.get("timestamp") or "")))
     unread_count = sum(1 for x in items if not x.get("read"))
+    reactive_unread_count = sum(1 for x in items if not x.get("read") and x.get("kind") != "predictive")
+    predictive_unread_count = sum(1 for x in items if not x.get("read") and x.get("kind") == "predictive")
 
     # Persist newly seen notifications into chronological history (without churn when unchanged)
     history: list[dict[str, Any]] = list(persisted.get("history", []))
@@ -487,6 +665,7 @@ def build_notifications(
         if iid not in by_hist_id:
             rec = {
                 "id": iid,
+                "kind": str(it.get("kind") or "reactive"),
                 "category": it.get("category", "info"),
                 "severity": it.get("severity", "info"),
                 "title": it.get("title", ""),
@@ -510,6 +689,8 @@ def build_notifications(
     history_out = list(reversed(history[-150:]))
     for h in history_out:
         hid = str(h.get("id") or "")
+        if "kind" not in h:
+            h["kind"] = "reactive"
         if hid in dismissed:
             h["status"] = "dismissed"
         elif hid in read_ids:
@@ -519,6 +700,10 @@ def build_notifications(
         "enabled": enabled,
         "quiet_active": quiet_active,
         "unread_count": unread_count,
+        "reactive_unread_count": reactive_unread_count,
+        "predictive_unread_count": predictive_unread_count,
+        "predictive_toast_policy": str(notif_cfg.get("predictiveToastPolicy") or "high_only"),
+        "predictive_sound_enabled": bool(notif_cfg.get("predictiveSoundEnabled", False)),
         "total_count": len(items),
         "dismissed_count": len(dismissed),
         "items": items,

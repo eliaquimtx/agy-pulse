@@ -708,6 +708,7 @@ export async function startLoopbackServer(options = {}) {
     port: actualPort,
     url: boundUrl,
     handlers,
+    broadcastSync,
     async close() {
       clearInterval(syncWatchTimer);
       for (const client of sseClients) {
@@ -763,26 +764,31 @@ if (isMain) {
     return new Response(js, { contentType: 'application/javascript' });
   });
 
+  const mutateAndBroadcast = (fn, reason) => async (data) => {
+    const out = await fn(data || {});
+    if (typeof loopback.broadcastSync === 'function') loopback.broadcastSync(reason);
+    return out;
+  };
   app.api('/api/chat', async (data) => loopback.handlers.chat(data?.conversationId, data?.workspace), 'GET');
   app.api('/api/active-chat', async (data) => loopback.handlers.setActiveChat(data || {}), 'POST');
   app.api('/api/global', async () => loopback.handlers.global(), 'GET');
-  app.api('/api/accounts/switch', async (data) => loopback.handlers.switchAccount(data || {}), 'POST');
-  app.api('/api/accounts/upsert', async (data) => loopback.handlers.upsertAccount(data || {}), 'POST');
-  app.api('/api/quota/calibrate', async (data) => loopback.handlers.calibrateQuota(data || {}), 'POST');
-  app.api('/api/quota/delete-calibration', async (data) => loopback.handlers.deleteCalibration(data || {}), 'POST');
-  app.api('/api/settings', async (data) => loopback.handlers.updateSettings(data || {}), 'POST');
+  app.api('/api/accounts/switch', mutateAndBroadcast(loopback.handlers.switchAccount, 'accounts_switch'), 'POST');
+  app.api('/api/accounts/upsert', mutateAndBroadcast(loopback.handlers.upsertAccount, 'accounts_upsert'), 'POST');
+  app.api('/api/quota/calibrate', mutateAndBroadcast(loopback.handlers.calibrateQuota, 'quota_calibrate'), 'POST');
+  app.api('/api/quota/delete-calibration', mutateAndBroadcast(loopback.handlers.deleteCalibration, 'quota_delete'), 'POST');
+  app.api('/api/settings', mutateAndBroadcast(loopback.handlers.updateSettings, 'settings_update'), 'POST');
   app.api('/api/popup/toggle', async () => loopback.handlers.popupToggle(), 'POST');
   app.api('/api/models/refresh', async (data) => loopback.handlers.startModelRefresh(data || {}), 'POST');
   app.api('/api/recommendation', async (data) => loopback.handlers.recommendation(data || {}), 'GET');
   app.api('/api/pricing/sync-preview', async (data) => loopback.handlers.previewPriceSync(data || {}), 'POST');
-  app.api('/api/pricing/sync-apply', async (data) => loopback.handlers.applyPriceSync(data || {}), 'POST');
-  app.api('/api/maintenance/rollup', async (data) => loopback.handlers.runRollup(data || {}), 'POST');
+  app.api('/api/pricing/sync-apply', mutateAndBroadcast(loopback.handlers.applyPriceSync, 'pricing_apply'), 'POST');
+  app.api('/api/maintenance/rollup', mutateAndBroadcast(loopback.handlers.runRollup, 'rollup'), 'POST');
   app.api('/api/explore', async (data) => loopback.handlers.explore(data || {}), 'POST');
   app.api('/api/long-term', async (data) => loopback.handlers.longTerm(data || {}), 'GET');
   app.api('/api/routing-profile', async (data) => loopback.handlers.routingProfile(data || {}), 'GET');
-  app.api('/api/quota/resolve-anomaly', async (data) => loopback.handlers.resolveQuotaAnomaly(data || {}), 'POST');
-  app.api('/api/tasks/feedback', async (data) => loopback.handlers.taskFeedback(data || {}), 'POST');
-  app.api('/api/notifications/action', async (data) => loopback.handlers.notificationAction(data || {}), 'POST');
+  app.api('/api/quota/resolve-anomaly', mutateAndBroadcast(loopback.handlers.resolveQuotaAnomaly, 'quota_anomaly'), 'POST');
+  app.api('/api/tasks/feedback', mutateAndBroadcast(loopback.handlers.taskFeedback, 'task_feedback'), 'POST');
+  app.api('/api/notifications/action', mutateAndBroadcast(loopback.handlers.notificationAction, 'notifications'), 'POST');
 
   app.run();
   refreshCatalog();

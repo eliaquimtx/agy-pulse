@@ -1285,11 +1285,18 @@
         (state.accounts || []).forEach((acc) => {
           const b = document.createElement('button');
           b.type = 'button';
-          b.className = acc.id === state.active_account_id ? 'btn btn-primary btn-sm' : 'btn btn-sm';
-          b.textContent = acc.label;
+          const isAct = acc.id === state.active_account_id;
+          b.className = isAct ? 'btn btn-primary btn-sm' : 'btn btn-sm';
+          b.textContent = `${acc.label}${isAct ? ' (ativa)' : ''}`;
           b.addEventListener('click', async () => {
-            await callTool('app_switch_account', { target_account_id: acc.id });
-            loadDashboard();
+            if (isAct) return;
+            b.disabled = true;
+            try {
+              await callTool('app_switch_account', { target_account_id: acc.id });
+              await loadDashboard();
+            } finally {
+              b.disabled = false;
+            }
           });
           chips.appendChild(b);
           const opt = document.createElement('option');

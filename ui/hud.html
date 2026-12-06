@@ -447,7 +447,8 @@
         document.getElementById('pill-ctx').textContent = fmtK(used);
         document.getElementById('pill-q5h').textContent = qGem != null ? `${Math.round(Number(qGem))}%` : '—%';
 
-        document.getElementById('ess-acc-badge').textContent = g.active_account_id || 'acc-1';
+        const activeAccObj = (g.accounts || []).find((a) => a.id === g.active_account_id) || (g.accounts || []).find((a) => a.is_active);
+        document.getElementById('ess-acc-badge').textContent = activeAccObj?.label || g.active_account_id || 'acc-1';
         document.getElementById('ess-ctx-ratio').textContent = `${fmtK(used)} / ${fmtK(budget)} (${pctBudget}%)`;
         const essIdent = document.getElementById('ess-chat-identity');
         if (essIdent) {
@@ -492,14 +493,20 @@
 
         const accSel = document.getElementById('ess-acc-target');
         const prevAcc = accSel.value;
+        const accs = g.accounts || [];
         accSel.innerHTML = '';
-        (g.accounts || []).forEach((a) => {
+        accs.forEach((a) => {
           const o = document.createElement('option');
           o.value = a.id;
-          o.textContent = a.label;
+          o.textContent = `${a.label}${a.id === g.active_account_id ? ' (ativa)' : ''}`;
           accSel.appendChild(o);
         });
-        if (prevAcc) accSel.value = prevAcc;
+        if (prevAcc && accs.some((a) => a.id === prevAcc) && prevAcc !== g.active_account_id) {
+          accSel.value = prevAcc;
+        } else if (accs.length) {
+          const idx = accs.findIndex((a) => a.id === g.active_account_id);
+          accSel.value = (accs[(idx + 1) % accs.length] || accs[0]).id;
+        }
 
         renderEssentialRec(g.recommendation || {});
 

@@ -463,12 +463,13 @@
       <section id="pane-accounts" class="tab-pane" role="tabpanel">
         <section class="glass-card hover-glow card" aria-label="Contas e Calibração">
           <div class="row">
-            <span class="meta-label">Contas &amp; Calibração de Cota</span>
+            <span class="meta-label">Contas &amp; Calibração de Cota <span id="accounts-active-badge" class="badge badge-subtle" style="margin-left:6px;">—</span></span>
             <button id="btn-open-qcal" class="btn btn-primary btn-xs" type="button">Calibração Rápida</button>
           </div>
           <div id="accounts-list" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
           <div class="filter-grid">
             <select id="switch-target" class="select" aria-label="Conta alvo"></select>
+            <button id="btn-switch-acc" class="btn btn-sm" type="button">Trocar Conta</button>
             <select id="exhaust-pool" class="select"><option value="gemini">Pool: Gemini</option><option value="claude_gpt">Pool: Claude/GPT</option></select>
             <select id="exhaust-win" class="select"><option value="5h">Janela 5h</option><option value="weekly">Janela Semanal</option></select>
             <button id="btn-exhaust" class="btn btn-accent btn-sm" type="button">Cota acabou → Trocar</button>
@@ -1181,8 +1182,16 @@
         anomBanner.style.display = 'none';
       }
 
-      const activeAcc = state.active_account_id || 'acc-1';
-      q('#live-quota-acc').textContent = activeAcc;
+      const accountsArr = Array.isArray(state.accounts) ? state.accounts : [];
+      const activeAccObj = accountsArr.find((a) => a.id === state.active_account_id)
+        || accountsArr.find((a) => a.is_active)
+        || accountsArr[0]
+        || null;
+      const activeAcc = (activeAccObj && activeAccObj.id) || state.active_account_id || 'acc-1';
+      const activeAccLabel = (activeAccObj && activeAccObj.label) || activeAcc;
+      q('#live-quota-acc').textContent = activeAccLabel;
+      const accActiveBadge = q('#accounts-active-badge');
+      if (accActiveBadge) accActiveBadge.textContent = `Ativa: ${activeAccLabel}`;
       const lqGrid = q('#live-quota-grid');
       lqGrid.innerHTML = '';
       const liveList = Array.isArray(state.live_quota) ? state.live_quota : [];
@@ -1192,7 +1201,8 @@
         const wins = Array.isArray(accQ.windows) ? accQ.windows : [];
         const calWins = wins.filter((w) => w.calibrated);
         const displayWins = calWins.length ? calWins : wins.filter((w) => w.pool === 'gemini');
-        let html = `<div class="row"><strong style="font-size:12.5px;">${esc(accQ.label || accQ.account_id)}</strong>${accQ.is_active ? '<span class="badge">Ativa</span>' : '<span class="badge badge-subtle">Standby</span>'}</div>`;
+        const isActiveCard = accQ.account_id === activeAcc;
+        let html = `<div class="row"><strong style="font-size:12.5px;">${esc(accQ.label || accQ.account_id)}</strong>${isActiveCard ? '<span class="badge">Ativa</span>' : '<span class="badge badge-subtle">Standby</span>'}</div>`;
         displayWins.forEach((w) => {
           const pLbl = w.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
           const wLbl = w.window_type === '5h' ? '5h' : 'Semanal';
@@ -1215,6 +1225,53 @@
         lqGrid.appendChild(box);
       });
 
+      // Accounts & calibration controls (kept directly in sync with activeAcc)
+      const accList = q('#accounts-list');
+      const swSel = q('#switch-target');
+      const expAcc = q('#exp-account');
+      const prevSwVal = swSel ? swSel.value : '';
+      const prevExpAcc = expAcc ? expAcc.value : '';
+      if (accList) accList.innerHTML = '';
+      if (swSel) swSel.innerHTML = '';
+      if (expAcc) expAcc.innerHTML = '<option value="">Todas contas</option>';
+      accountsArr.forEach((a) => {
+        if (accList) {
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          pill.className = `btn btn-xs ${a.id === activeAcc ? 'btn-primary' : ''}`;
+          pill.textContent = `${a.label}${a.id === activeAcc ? ' (ativa)' : ''}`;
+          pill.disabled = false;
+          pill.addEventListener('click', async () => {
+            if (a.id === activeAcc) return;
+            await switchAccountTo(a.id, pill);
+          });
+          accList.appendChild(pill);
+        }
+        if (swSel) {
+          const o1 = document.createElement('option');
+          o1.value = a.id;
+          o1.textContent = `${a.label}${a.id === activeAcc ? ' (ativa)' : ''}`;
+          swSel.appendChild(o1);
+        }
+        if (expAcc) {
+          const o2 = document.createElement('option');
+          o2.value = a.id;
+          o2.textContent = a.label;
+          expAcc.appendChild(o2);
+        }
+      });
+      if (swSel && accountsArr.length) {
+        const hasPrev = prevSwVal && accountsArr.some((a) => a.id === prevSwVal);
+        if (hasPrev && prevSwVal !== activeAcc) {
+          swSel.value = prevSwVal;
+        } else {
+          const idx = accountsArr.findIndex((a) => a.id === activeAcc);
+          const nextAcc = accountsArr[(idx + 1) % accountsArr.length];
+          swSel.value = (nextAcc && nextAcc.id) || accountsArr[0].id;
+        }
+      }
+      if (expAcc) expAcc.value = prevExpAcc;
+
       renderTimeline(state.timeline?.blocks || [], state.timeline?.events || []);
 
       const guideGrid = q('#archetype-guide-grid');
@@ -1236,37 +1293,6 @@
       });
 
       renderRecommendation(state.recommendation || {}, Number(k.total_tasks) || 0);
-
-      // Accounts & calibration controls
-      const accList = q('#accounts-list');
-      const swSel = q('#switch-target');
-      const expAcc = q('#exp-account');
-      accList.innerHTML = '';
-      swSel.innerHTML = '';
-      const prevExpAcc = expAcc.value;
-      expAcc.innerHTML = '<option value="">Todas contas</option>';
-      (state.accounts || []).forEach((a) => {
-        const pill = document.createElement('button');
-        pill.type = 'button';
-        pill.className = `btn btn-xs ${a.id === activeAcc ? 'btn-primary' : ''}`;
-        pill.textContent = `${a.label}${a.id === activeAcc ? ' (ativa)' : ''}`;
-        pill.addEventListener('click', async () => {
-          await apiPost('/api/accounts/switch', { target_account_id: a.id });
-          refreshAll();
-        });
-        accList.appendChild(pill);
-
-        const o1 = document.createElement('option');
-        o1.value = a.id;
-        o1.textContent = a.label;
-        swSel.appendChild(o1);
-
-        const o2 = document.createElement('option');
-        o2.value = a.id;
-        o2.textContent = a.label;
-        expAcc.appendChild(o2);
-      });
-      expAcc.value = prevExpAcc;
 
       const calBody = q('#cal-history-body');
       const calRows = state.calibration_history || [];
@@ -1573,13 +1599,42 @@
     ['#exp-period', '#exp-account', '#exp-project', '#exp-model', '#exp-tier', '#exp-pool', '#exp-arch', '#exp-errors']
       .forEach((id) => q(id).addEventListener('change', loadExplorer));
 
+    async function switchAccountTo(targetId, triggerBtn, extraPayload) {
+      if (!targetId) return;
+      if (triggerBtn) triggerBtn.disabled = true;
+      try {
+        await apiPost('/api/accounts/switch', Object.assign({ target_account_id: targetId }, extraPayload || {}));
+        if (lastGlobal) {
+          lastGlobal.active_account_id = targetId;
+          if (Array.isArray(lastGlobal.accounts)) {
+            lastGlobal.accounts = lastGlobal.accounts.map((acc) => Object.assign({}, acc, { is_active: acc.id === targetId }));
+          }
+          if (Array.isArray(lastGlobal.live_quota)) {
+            lastGlobal.live_quota = lastGlobal.live_quota.map((qItem) => Object.assign({}, qItem, { is_active: qItem.account_id === targetId }));
+          }
+          renderGlobal(lastGlobal);
+        }
+        await refreshAll();
+      } catch (err) {
+        console.error('[agy-pulse] switch account failed:', err);
+      } finally {
+        if (triggerBtn) triggerBtn.disabled = false;
+      }
+    }
+
+    const btnSwitchAcc = q('#btn-switch-acc');
+    if (btnSwitchAcc) {
+      btnSwitchAcc.addEventListener('click', async () => {
+        const targetId = q('#switch-target').value;
+        await switchAccountTo(targetId, btnSwitchAcc);
+      });
+    }
+
     q('#btn-exhaust').addEventListener('click', async () => {
-      await apiPost('/api/accounts/switch', {
-        target_account_id: q('#switch-target').value,
+      await switchAccountTo(q('#switch-target').value, q('#btn-exhaust'), {
         exhausted_window: q('#exhaust-win').value,
         pool: q('#exhaust-pool').value,
       });
-      refreshAll();
     });
 
     q('#btn-cal').addEventListener('click', async () => {

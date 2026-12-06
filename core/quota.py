@@ -796,9 +796,15 @@ def get_chats_agent_metadata(
         return {}
 
     placeholders = ",".join("?" for _ in unique_ids)
+    sess_cols = {
+        str(r["name"])
+        for r in conn.execute("PRAGMA table_info(sessions)").fetchall()
+    }
+    title_col = "chat_title" if "chat_title" in sess_cols else "NULL AS chat_title"
+    repo_col = "repo_name" if "repo_name" in sess_cols else "NULL AS repo_name"
     sess_rows = conn.execute(
         f"""
-        SELECT conversation_id, project_name, last_active_at
+        SELECT conversation_id, project_name, {title_col}, {repo_col}, last_active_at
         FROM sessions
         WHERE conversation_id IN ({placeholders})
         """,
@@ -855,13 +861,18 @@ def get_chats_agent_metadata(
         short_id = cid[:8]
         s_info = sess_map.get(cid) or {}
         proj = str(s_info.get("project_name") or "").strip()
-        chat_label = proj if proj else f"Chat {short_id}"
+        title = str(s_info.get("chat_title") or "").strip()
+        repo = str(s_info.get("repo_name") or "").strip()
+        chat_label = title or proj or repo or f"Chat {short_id}"
         sub_count = max(len(sub_ids_by_parent.get(cid, set())), task_sub_map.get(cid, 0))
         sub_models = sorted(sub_models_by_parent.get(cid, set()))
         has_sub = sub_count > 0 or len(sub_models) > 0
         result[cid] = {
             "conversation_id": cid,
             "chat_short_id": short_id,
+            "chat_title": title,
+            "project_name": proj,
+            "repo_name": repo,
             "chat_label": chat_label,
             "has_subagents": has_sub,
             "subagent_count": sub_count,
@@ -999,6 +1010,9 @@ def get_calibration_history(
                     {
                         "conversation_id": cid,
                         "chat_short_id": meta.get("chat_short_id", cid[:8]),
+                        "chat_title": meta.get("chat_title", ""),
+                        "project_name": meta.get("project_name", ""),
+                        "repo_name": meta.get("repo_name", ""),
                         "chat_label": meta.get("chat_label", f"Chat {cid[:8]}"),
                         "tasks": int(cr["c"] or 0),
                         "usd": float(cr["usd"] or 0.0),
@@ -1040,6 +1054,9 @@ def get_calibration_history(
                     {
                         "conversation_id": cid,
                         "chat_short_id": meta.get("chat_short_id", cid[:8]),
+                        "chat_title": meta.get("chat_title", ""),
+                        "project_name": meta.get("project_name", ""),
+                        "repo_name": meta.get("repo_name", ""),
                         "chat_label": meta.get("chat_label", f"Chat {cid[:8]}"),
                         "tasks": 0,
                         "usd": 0.0,

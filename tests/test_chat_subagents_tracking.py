@@ -43,8 +43,8 @@ class ChatAndSubagentTrackingTests(unittest.TestCase):
             try:
                 # Primary chat with 1 subagent running gemini-3.5-flash-lite
                 conn.execute(
-                    "INSERT INTO sessions(conversation_id, is_subagent, parent_conversation_id, account_id, project_name, last_active_at) "
-                    "VALUES ('2e606c62-02dd-43cb-add3-842e0b34a571', 0, NULL, 'acc-1', 'agy-pulse', '2026-12-06T10:10:00Z')"
+                    "INSERT INTO sessions(conversation_id, is_subagent, parent_conversation_id, account_id, project_name, chat_title, repo_name, last_active_at) "
+                    "VALUES ('2e606c62-02dd-43cb-add3-842e0b34a571', 0, NULL, 'acc-1', 'bloco_1', 'Integrated Plugin Development Plan', 'agy-pulse', '2026-12-06T10:10:00Z')"
                 )
                 conn.execute(
                     "INSERT INTO sessions(conversation_id, is_subagent, parent_conversation_id, account_id, project_name, last_active_at) "
@@ -78,7 +78,10 @@ class ChatAndSubagentTrackingTests(unittest.TestCase):
                 self.assertEqual(latest["subagent_models"], ["gemini-3.5-flash-lite"])
                 self.assertIsNotNone(latest["primary_chat"])
                 self.assertEqual(latest["primary_chat"]["conversation_id"], "2e606c62-02dd-43cb-add3-842e0b34a571")
-                self.assertEqual(latest["primary_chat"]["chat_label"], "agy-pulse")
+                self.assertEqual(latest["primary_chat"]["chat_title"], "Integrated Plugin Development Plan")
+                self.assertEqual(latest["primary_chat"]["project_name"], "bloco_1")
+                self.assertEqual(latest["primary_chat"]["repo_name"], "agy-pulse")
+                self.assertEqual(latest["primary_chat"]["chat_label"], "Integrated Plugin Development Plan")
                 self.assertEqual(latest["primary_chat"]["agent_mode"], "subagents")
             finally:
                 conn.close()
@@ -88,7 +91,9 @@ class ChatAndSubagentTrackingTests(unittest.TestCase):
             row = exp["rows"][0]
             self.assertEqual(row["conversation_id"], "2e606c62-02dd-43cb-add3-842e0b34a571")
             self.assertEqual(row["chat_short_id"], "2e606c62")
-            self.assertEqual(row["chat_label"], "agy-pulse")
+            self.assertEqual(row["chat_title"], "Integrated Plugin Development Plan")
+            self.assertEqual(row["repo_name"], "agy-pulse")
+            self.assertEqual(row["chat_label"], "Integrated Plugin Development Plan")
             self.assertTrue(row["has_subagents"])
             self.assertEqual(row["subagent_count"], 1)
             self.assertEqual(row["agent_mode"], "subagents")

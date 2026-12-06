@@ -447,7 +447,7 @@
         <div class="table-wrap">
           <table class="table">
             <thead>
-              <tr><th>Data</th><th>Chat / ID</th><th>Agentes</th><th>Arq.</th><th>Modelo</th><th>Tier</th><th>% 5h</th><th>% Sem.</th><th>$/Turno</th><th>Total</th><th>Nota</th></tr>
+              <tr><th>Data</th><th>Chat / Projeto / Repo / ID</th><th>Agentes</th><th>Arq.</th><th>Modelo</th><th>Tier</th><th>% 5h</th><th>% Sem.</th><th>$/Turno</th><th>Total</th><th>Nota</th></tr>
             </thead>
             <tbody id="exp-table-body">
               <tr><td colspan="11" class="meta-label">Carregando...</td></tr>
@@ -538,7 +538,7 @@
         <div class="table-wrap">
           <table class="table">
             <thead>
-              <tr><th>Horário (SP)</th><th>Conta</th><th>Chat / ID</th><th>Agentes</th><th>Pool / Janela</th><th>Origem</th><th>Antes → Agora (Δ%)</th><th>Tarefas &amp; Modelos no Intervalo</th><th>$ Intervalo</th><th>Taxa (EWMA)</th><th>Ação</th></tr>
+              <tr><th>Horário (SP)</th><th>Conta</th><th>Chat / Projeto / Repo / ID</th><th>Agentes</th><th>Pool / Janela</th><th>Origem</th><th>Antes → Agora (Δ%)</th><th>Tarefas &amp; Modelos no Intervalo</th><th>$ Intervalo</th><th>Taxa (EWMA)</th><th>Ação</th></tr>
             </thead>
             <tbody id="cal-history-body">
               <tr><td colspan="11" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>
@@ -1018,13 +1018,35 @@
         return Number.isNaN(d.getTime()) ? String(iso).slice(5, 16).replace('T', ' ') : _spFmt.format(d);
       }
 
-      function formatChatCell(chatLabel, shortId, fullId, extraCount) {
-        if (!fullId && !shortId) return '<span class="meta-label">—</span>';
-        const sid = shortId || String(fullId || '').slice(0, 8);
-        const lbl = chatLabel || `Chat ${sid}`;
-        const showId = lbl.toLowerCase().includes(sid.toLowerCase()) ? '' : ` <code style="font-size:10px;opacity:0.75;">${esc(sid)}</code>`;
-        const extra = extraCount > 0 ? ` <span class="badge badge-subtle">+${extraCount}</span>` : '';
-        return `<span title="ID completo: ${esc(fullId || sid)}">${esc(lbl)}${showId}${extra}</span>`;
+      function formatChatCell(info, extraCount) {
+        if (!info || (!info.conversation_id && !info.chat_short_id)) return '<span class="meta-label">—</span>';
+        const fullId = String(info.conversation_id || '');
+        const sid = String(info.chat_short_id || fullId.slice(0, 8));
+        const title = String(info.chat_title || '').trim();
+        const proj = String(info.project_name || '').trim();
+        const repo = String(info.repo_name || '').trim();
+        const primary = title || proj || repo || `Chat ${sid}`;
+        const chips = [];
+        if (proj && proj.toLowerCase() !== primary.toLowerCase()) {
+          chips.push(`<span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;" title="Projeto: ${esc(proj)}">📁 ${esc(proj)}</span>`);
+        }
+        if (repo && repo.toLowerCase() !== proj.toLowerCase()) {
+          chips.push(`<span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;" title="Repositório: ${esc(repo)}">⎇ ${esc(repo)}</span>`);
+        } else if (repo && !proj) {
+          chips.push(`<span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;" title="Repositório: ${esc(repo)}">⎇ ${esc(repo)}</span>`);
+        }
+        chips.push(`<code style="font-size:9.5px;opacity:0.78;">${esc(sid)}</code>`);
+        if (extraCount > 0) chips.push(`<span class="badge badge-subtle" style="font-size:9.5px;padding:1px 4px;">+${extraCount}</span>`);
+        const tip = [
+          title ? `Chat: ${title}` : '',
+          proj ? `Projeto: ${proj}` : '',
+          repo ? `Repo: ${repo}` : '',
+          fullId ? `ID: ${fullId}` : '',
+        ].filter(Boolean).join('\n');
+        return `<div style="display:flex;flex-direction:column;gap:2px;max-width:240px;" title="${esc(tip)}">` +
+          `<span style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(primary)}</span>` +
+          `<span style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;line-height:1.2;">${chips.join('')}</span>` +
+          `</div>`;
       }
 
       function formatAgentsCell(hasSub, subCount, subModels) {
@@ -1152,12 +1174,12 @@
             const ewmaStr = h.ewma_after_pct_per_usd != null ? `${Number(h.ewma_after_pct_per_usd).toFixed(2)}%/USD` : '—';
             const pc = h.primary_chat || (Array.isArray(h.chats_used) && h.chats_used[0]) || null;
             const extraChats = Array.isArray(h.chats_used) && h.chats_used.length > 1 ? h.chats_used.length - 1 : 0;
-            const chatHtml = pc ? formatChatCell(pc.chat_label, pc.chat_short_id, pc.conversation_id, extraChats) : '<span class="meta-label">—</span>';
+            const chatHtml = pc ? formatChatCell(pc, extraChats) : '<span class="meta-label">—</span>';
             const agentsHtml = formatAgentsCell(Boolean(h.has_subagents || pc?.has_subagents), Number(pc?.subagent_count || 0), h.subagent_models || pc?.subagent_models || []);
             tr.innerHTML =
               `<td class="tabular-nums">${esc(dt)}</td>` +
               `<td>${esc(h.account_label || h.account_id)}</td>` +
-              `<td style="max-width:170px;overflow:hidden;text-overflow:ellipsis;">${chatHtml}</td>` +
+              `<td style="white-space:normal;">${chatHtml}</td>` +
               `<td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;">${agentsHtml}</td>` +
               `<td>${pLbl} · ${wLbl}</td>` +
               `<td>${originHtml}</td>` +
@@ -1241,11 +1263,13 @@
         const cMeta = lc.chat_meta || {};
         const cBadgeEl = document.getElementById('chat-conv-badge');
         if (lc.conversation_id) {
+          const sid = String(lc.conversation_id).slice(0, 8);
+          const repoTag = cMeta.repo_name ? ` · ⎇ ${cMeta.repo_name}` : (cMeta.project_name ? ` · 📁 ${cMeta.project_name}` : '');
           const subTag = cMeta.has_subagents
             ? ` · Sub(${cMeta.subagent_count || 1}): ${(cMeta.subagent_models || []).join(', ') || 'ativo'}`
             : ' · Agente único';
-          cBadgeEl.textContent = `${cMeta.chat_label || `Chat ${String(lc.conversation_id).slice(0, 8)}`} (${String(lc.conversation_id).slice(0, 8)})${subTag}`;
-          cBadgeEl.title = `ID completo: ${lc.conversation_id}`;
+          cBadgeEl.textContent = `${cMeta.chat_title || cMeta.chat_label || `Chat ${sid}`}${repoTag} (${sid})${subTag}`;
+          cBadgeEl.title = `Chat: ${cMeta.chat_title || '—'}\nProjeto: ${cMeta.project_name || '—'}\nRepo: ${cMeta.repo_name || '—'}\nID: ${lc.conversation_id}`;
         } else {
           cBadgeEl.textContent = 'Sem conversa';
         }
@@ -1379,11 +1403,11 @@
             const dt = fmtSpDateTime(r.ended_at || r.started_at);
             const upCls = r.user_rating === 1 ? 'btn-primary' : '';
             const dnCls = r.user_rating === -1 ? 'btn-accent' : '';
-            const chatHtml = formatChatCell(r.chat_label, r.chat_short_id, r.conversation_id, 0);
+            const chatHtml = formatChatCell(r, 0);
             const agentsHtml = formatAgentsCell(Boolean(r.has_subagents), Number(r.subagent_count || 0), r.subagent_models || []);
             tr.innerHTML =
               `<td class="tabular-nums">${esc(dt)}</td>` +
-              `<td style="max-width:160px;overflow:hidden;text-overflow:ellipsis;">${chatHtml}</td>` +
+              `<td style="white-space:normal;">${chatHtml}</td>` +
               `<td style="max-width:170px;overflow:hidden;text-overflow:ellipsis;">${agentsHtml}</td>` +
               `<td>${esc(r.task_archetype)}</td><td>${esc(r.model_id)}</td>` +
               `<td><span class="badge badge-subtle">${esc(r.tier)}</span></td>` +

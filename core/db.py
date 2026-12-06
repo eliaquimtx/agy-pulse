@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     parent_conversation_id TEXT,
     account_id TEXT NOT NULL DEFAULT 'acc-1',
     project_name TEXT,
+    chat_title TEXT,
+    repo_name TEXT,
     compaction_count INTEGER NOT NULL DEFAULT 0,
     peak_context_tokens INTEGER NOT NULL DEFAULT 0,
     transcript_offset INTEGER NOT NULL DEFAULT 0,
@@ -215,6 +217,16 @@ def init_db(db_path: Path | None = None) -> int:
                 (1, _utc_now_iso()),
             )
             current_version = 1
+
+        # Idempotent additive columns on sessions for existing DBs
+        sess_cols = {
+            str(r["name"])
+            for r in conn.execute("PRAGMA table_info(sessions)").fetchall()
+        }
+        if "chat_title" not in sess_cols:
+            conn.execute("ALTER TABLE sessions ADD COLUMN chat_title TEXT")
+        if "repo_name" not in sess_cols:
+            conn.execute("ALTER TABLE sessions ADD COLUMN repo_name TEXT")
 
         acc_count = conn.execute("SELECT COUNT(*) AS c FROM accounts").fetchone()["c"]
         if acc_count == 0:

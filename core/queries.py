@@ -928,6 +928,9 @@ def query_tasks_explorer(
                 {
                     **r,
                     "chat_short_id": cmeta.get("chat_short_id", cid[:8]),
+                    "chat_title": cmeta.get("chat_title", ""),
+                    "project_name": str(r.get("project_name") or cmeta.get("project_name") or ""),
+                    "repo_name": cmeta.get("repo_name", ""),
                     "chat_label": cmeta.get("chat_label", f"Chat {cid[:8]}" if cid else "—"),
                     "has_subagents": bool(cmeta.get("has_subagents", False)),
                     "subagent_count": int(cmeta.get("subagent_count") or 0),

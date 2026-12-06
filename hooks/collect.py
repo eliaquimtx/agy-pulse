@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core import accounts, db, intent, paths, pricing, quota, settings, transcript
+from core import accounts, chat_meta, db, intent, paths, pricing, quota, settings, transcript
 
 
 def _build_footer_markdown(summary: dict[str, object]) -> str:
@@ -113,6 +113,28 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
             )
 
             if event_name == "Stop":
+                # Populate chat_title & repo_name lazily when still missing on session
+                try:
+                    s_meta = conn.execute(
+                        "SELECT chat_title, repo_name FROM sessions WHERE conversation_id = ?",
+                        (conv_id,),
+                    ).fetchone()
+                    cur_t = str(s_meta["chat_title"] or "").strip() if s_meta else ""
+                    cur_r = str(s_meta["repo_name"] or "").strip() if s_meta else ""
+                    new_t = cur_t or chat_meta.fetch_conversation_title(conv_id, timeout=0.08)
+                    new_r = cur_r or (chat_meta.detect_repo_from_path(cwd) if cwd else "")
+                    if not new_r and tr_path.is_file():
+                        new_r = chat_meta.infer_repo_from_transcript(tr_path, max_lines=300)
+                    if (new_t and new_t != cur_t) or (new_r and new_r != cur_r):
+                        conn.execute(
+                            "UPDATE sessions SET chat_title = COALESCE(NULLIF(?, ''), chat_title), "
+                            "repo_name = COALESCE(NULLIF(?, ''), repo_name) WHERE conversation_id = ?",
+                            (new_t, new_r, conv_id),
+                        )
+                        conn.commit()
+                except Exception:
+                    pass
+
                 # Auto-detect quota exhaustion (0%) from official Stop hook error payload
                 term_reason = str(payload.get("terminationReason") or "")
                 err_text = str(payload.get("error") or "")

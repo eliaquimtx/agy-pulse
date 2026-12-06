@@ -338,15 +338,21 @@
           const el = document.getElementById(id);
           if (el) el.style.opacity = pinned ? '1' : '0.45';
         });
+        apiPost('/api/settings', { uiPrefs: { hud: { alwaysOnTop: pinned } } }).catch(() => {});
       }
       document.getElementById('ess-pin-btn').addEventListener('click', togglePin);
       document.getElementById('full-pin-btn').addEventListener('click', togglePin);
 
+      function selectEssTab(tabName, persist) {
+        const target = String(tabName || 'now');
+        document.querySelectorAll('.ess-tab').forEach((b) => b.classList.toggle('active', b.dataset.essTab === target));
+        document.querySelectorAll('.ess-panel').forEach((p) => p.classList.toggle('active', p.id === `panel-${target}`));
+        if (persist !== false) {
+          apiPost('/api/settings', { uiPrefs: { hud: { essTab: target } } }).catch(() => {});
+        }
+      }
       document.querySelectorAll('.ess-tab').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          document.querySelectorAll('.ess-tab').forEach((b) => b.classList.toggle('active', b === btn));
-          document.querySelectorAll('.ess-panel').forEach((p) => p.classList.toggle('active', p.id === `panel-${btn.dataset.essTab}`));
-        });
+        btn.addEventListener('click', () => selectEssTab(btn.dataset.essTab, true));
       });
 
       const app = window.AgyPulseApp.mount({
@@ -441,9 +447,23 @@
       function syncCompactAndEssential(g, c) {
         if (!g) return;
         const cfg = g.settings || {};
-        if (!modeInitialized && cfg.popupMode) {
+        if (!modeInitialized) {
           modeInitialized = true;
-          setHudMode(cfg.popupMode, false);
+          if (cfg.popupMode) setHudMode(cfg.popupMode, false);
+          const hudPrefs = cfg.uiPrefs && cfg.uiPrefs.hud;
+          if (hudPrefs && typeof hudPrefs === 'object') {
+            if (hudPrefs.essTab) selectEssTab(hudPrefs.essTab, false);
+            if (typeof hudPrefs.alwaysOnTop === 'boolean' && hudPrefs.alwaysOnTop !== pinned) {
+              pinned = hudPrefs.alwaysOnTop;
+              if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.set_always_on_top === 'function') {
+                window.pywebview.api.set_always_on_top(pinned);
+              }
+              ['ess-pin-btn', 'full-pin-btn'].forEach((id) => {
+                const el = document.getElementById(id);
+                if (el) el.style.opacity = pinned ? '1' : '0.45';
+              });
+            }
+          }
         }
 
         const hasResolvedChat = Boolean(c && c.conversation_id);

@@ -800,13 +800,45 @@
         return '';
       }
     }
+    const UI_PREFS_LS_KEY = `agy_pulse_ui_prefs_${surface}`;
+    let uiPrefs = {};
+    try {
+      const rawPrefs = window.localStorage.getItem(UI_PREFS_LS_KEY);
+      if (rawPrefs) {
+        const parsed = JSON.parse(rawPrefs);
+        if (parsed && typeof parsed === 'object') uiPrefs = parsed;
+      }
+    } catch {
+      uiPrefs = {};
+    }
+    let uiPrefsHydratedFromServer = false;
+    let uiPrefsSaveTimer = null;
+    function saveUiPrefs(patch) {
+      if (!patch || typeof patch !== 'object') return;
+      uiPrefs = Object.assign({}, uiPrefs, patch);
+      try {
+        window.localStorage.setItem(UI_PREFS_LS_KEY, JSON.stringify(uiPrefs));
+      } catch {
+        // ignore storage errors
+      }
+      if (uiPrefsSaveTimer) clearTimeout(uiPrefsSaveTimer);
+      uiPrefsSaveTimer = setTimeout(() => {
+        const payload = { uiPrefs: {} };
+        payload.uiPrefs[surface] = uiPrefs;
+        apiPost('/api/settings', payload).catch(() => {});
+      }, 350);
+    }
+
     let pinnedConvId = loadPinnedForCurrentScope();
+    if (!pinnedConvId && surface !== 'aux' && uiPrefs.pinnedConvId) {
+      pinnedConvId = String(uiPrefs.pinnedConvId || '').trim();
+    }
     let lastReportedHostCid = '';
     let lastReportedHostWs = '';
-    let currentZoom = '7d';
-    let currentHorizon = '12m';
-    let recScopeLevel = 'step_category';
-    let recSelectedKey = '';
+    let currentZoom = String(uiPrefs.timelineZoom || '7d');
+    let currentHorizon = String(uiPrefs.ltHorizon || '12m');
+    let recScopeLevel = String(uiPrefs.recScopeLevel || 'step_category');
+    let recSelectedKey = String(uiPrefs.recSelectedKey || '');
     let exploreLoaded = false;
     let longTermLoaded = false;
     let lastRefreshPrompt = '';
@@ -815,19 +847,20 @@
     const optimisticDismissed = new Set();
     const optimisticRead = new Set();
     let notifInitialized = false;
-    let notifDrawerTab = 'active';
+    let notifDrawerTab = String(uiPrefs.notifDrawerTab || 'active');
     let notifCfgLockUntil = 0;
     let notifSaveTimer = null;
 
-    function switchTab(tab) {
-      const target = tab === 'config' ? 'settings' : tab;
+    function switchTab(tab, persist = true) {
+      const target = tab === 'config' ? 'settings' : (tab || 'now');
       qa('.nav-tab').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === target ? 'true' : 'false'));
       qa('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `pane-${target}`));
+      if (persist) saveUiPrefs({ activeTab: target });
       if (target === 'explore' && !exploreLoaded) loadExplorer();
       if (target === 'longterm' && !longTermLoaded) loadLongTerm();
     }
 
-    qa('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+    qa('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab, true)));
 
     function openQuickCal(accId, pool, win, pct) {
       const backdrop = q('#quick-cal-backdrop');
@@ -847,7 +880,7 @@
     }
     const closeQuickCal = () => q('#quick-cal-backdrop').classList.remove('open');
 
-    let showLiveInferences = false;
+    let showLiveInferences = Boolean(uiPrefs.showLiveInferences);
     let lastManualCalEval = null;
 
     function toneBadgeClass(tone) {
@@ -906,6 +939,7 @@
     if (btnToggleLiveInf) {
       btnToggleLiveInf.addEventListener('click', () => {
         showLiveInferences = !showLiveInferences;
+        saveUiPrefs({ showLiveInferences });
         if (lastGlobal) renderGlobal(lastGlobal);
       });
     }
@@ -1489,8 +1523,69 @@
         : '<div class="meta-label">Nenhuma tarefa registrada ainda.</div>';
     }
 
+    function applyUiPrefsToDom(prefs) {
+      if (!prefs || typeof prefs !== 'object') return;
+      if (prefs.timelineZoom) {
+        currentZoom = String(prefs.timelineZoom);
+        qa('.zoom-btn').forEach((b) => b.classList.toggle('btn-primary', b.dataset.zoom === currentZoom));
+      }
+      if (prefs.ltHorizon) {
+        currentHorizon = String(prefs.ltHorizon);
+        qa('.lt-horizon').forEach((b) => b.classList.toggle('btn-primary', b.dataset.horizon === currentHorizon));
+      }
+      if (typeof prefs.showLiveInferences === 'boolean') {
+        showLiveInferences = prefs.showLiveInferences;
+      }
+      if (prefs.recScopeLevel) {
+        recScopeLevel = String(prefs.recScopeLevel);
+        qa('.rec-level-btn').forEach((b) => b.classList.toggle('active', b.dataset.recLevel === recScopeLevel));
+      }
+      if (typeof prefs.recSelectedKey === 'string') {
+        recSelectedKey = prefs.recSelectedKey;
+      }
+      if (prefs.recArchetype && q('#rec-archetype')) q('#rec-archetype').value = String(prefs.recArchetype);
+      if (prefs.recCtx && q('#rec-ctx')) q('#rec-ctx').value = String(prefs.recCtx);
+      if (prefs.exploreViewMode) {
+        exploreViewMode = prefs.exploreViewMode === 'flat' ? 'flat' : 'grouped';
+        qa('.exp-view-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === exploreViewMode));
+      }
+      if (prefs.expPeriod && q('#exp-period')) {
+        q('#exp-period').value = String(prefs.expPeriod);
+        qa('.exp-preset').forEach((b) => b.classList.toggle('active', b.dataset.period === String(prefs.expPeriod)));
+      }
+      if (prefs.expAccount !== undefined && q('#exp-account')) q('#exp-account').value = String(prefs.expAccount || '');
+      if (prefs.expTier !== undefined && q('#exp-tier')) q('#exp-tier').value = String(prefs.expTier || '');
+      if (prefs.expPool !== undefined && q('#exp-pool')) q('#exp-pool').value = String(prefs.expPool || '');
+      if (prefs.expTaskQ !== undefined && q('#exp-task-q')) q('#exp-task-q').value = String(prefs.expTaskQ || '');
+      if (typeof prefs.expErrors === 'boolean' && q('#exp-errors')) q('#exp-errors').checked = prefs.expErrors;
+      if (prefs.notifDrawerTab) {
+        notifDrawerTab = String(prefs.notifDrawerTab);
+        if (q('#btn-notif-tab-active')) q('#btn-notif-tab-active').classList.toggle('active', notifDrawerTab !== 'history');
+        if (q('#btn-notif-tab-history')) q('#btn-notif-tab-history').classList.toggle('active', notifDrawerTab === 'history');
+      }
+      if (surface !== 'aux' && prefs.pinnedConvId && !pinnedConvId) {
+        pinnedConvId = String(prefs.pinnedConvId || '').trim();
+      }
+      if (prefs.activeTab) {
+        switchTab(String(prefs.activeTab), false);
+      }
+    }
+
     function renderGlobal(state) {
       lastGlobal = state;
+      if (!uiPrefsHydratedFromServer) {
+        uiPrefsHydratedFromServer = true;
+        const serverPrefs = state?.settings?.uiPrefs && state.settings.uiPrefs[surface];
+        if (serverPrefs && typeof serverPrefs === 'object' && Object.keys(serverPrefs).length > 0) {
+          uiPrefs = Object.assign({}, serverPrefs, uiPrefs);
+          try {
+            window.localStorage.setItem(UI_PREFS_LS_KEY, JSON.stringify(uiPrefs));
+          } catch {
+            // ignore
+          }
+          applyUiPrefsToDom(uiPrefs);
+        }
+      }
       const k = state.kpis || {};
       q('#kpi-hours').textContent = `${(Number(k.total_active_hours) || 0).toFixed(1)}h`;
       q('#kpi-sessions').textContent = `${k.total_sessions || 0} sessões`;
@@ -1736,6 +1831,7 @@
               `<div class="meta-label tabular-nums">${qUnit.toFixed(2)}%/${unitShort} · $${uUsd.toFixed(2)} · N=${nSam}${extraMeta}</div>`;
             card.addEventListener('click', () => {
               recSelectedKey = `${recScopeLevel}:${g.scope_key}`;
+              saveUiPrefs({ recSelectedKey });
               renderHierarchicalGuideGrid(lastGlobal || stateObj);
               renderRecommendation(g, Number(lastGlobal?.kpis?.total_tasks || 0));
             });
@@ -1951,12 +2047,13 @@
       btn.addEventListener('click', () => {
         recScopeLevel = btn.dataset.recLevel || 'step_category';
         recSelectedKey = '';
+        saveUiPrefs({ recScopeLevel, recSelectedKey: '' });
         qa('.rec-level-btn').forEach((b) => b.classList.toggle('active', b === btn));
         if (lastGlobal) renderGlobal(lastGlobal);
       });
     });
 
-    let exploreViewMode = 'grouped';
+    let exploreViewMode = String(uiPrefs.exploreViewMode || 'grouped');
     const expandedGroups = new Set();
     const expandedSteps = new Set();
     let expSearchTimer = null;
@@ -2193,10 +2290,10 @@
         limit: 80,
       });
       const facets = res.facets || {};
-      const fillFacet = (selId, defaultLbl, items) => {
+      const fillFacet = (selId, defaultLbl, items, savedPrefKey) => {
         const el = q(selId);
         if (!el || !Array.isArray(items)) return;
-        const cur = el.value;
+        const cur = el.value || (savedPrefKey && uiPrefs[savedPrefKey] ? String(uiPrefs[savedPrefKey]) : '');
         el.innerHTML = `<option value="">${defaultLbl}</option>`;
         items.forEach((v) => {
           const o = document.createElement('option');
@@ -2206,9 +2303,9 @@
         });
         el.value = cur;
       };
-      fillFacet('#exp-project', 'Todos projetos', facets.projects);
-      fillFacet('#exp-model', 'Todos modelos', facets.models);
-      fillFacet('#exp-arch', 'Todos arq.', facets.archetypes);
+      fillFacet('#exp-project', 'Todos projetos', facets.projects, 'expProject');
+      fillFacet('#exp-model', 'Todos modelos', facets.models, 'expModel');
+      fillFacet('#exp-arch', 'Todos arq.', facets.archetypes, 'expArch');
 
       const rows = res.rows || res.tasks || res.items || [];
       const groups = res.groups || [];
@@ -2398,6 +2495,9 @@
       } catch {
         // ignore storage errors
       }
+      if (surface !== 'aux') {
+        saveUiPrefs({ pinnedConvId: next });
+      }
       updatePinButtonUi(q('#chat-pin-btn'), pinnedConvId, lastChat);
       refreshAll();
     }
@@ -2521,12 +2621,14 @@
 
     qa('.zoom-btn').forEach((b) => b.addEventListener('click', () => {
       currentZoom = b.dataset.zoom;
+      saveUiPrefs({ timelineZoom: currentZoom });
       qa('.zoom-btn').forEach((x) => x.classList.toggle('btn-primary', x === b));
       if (lastGlobal) renderTimeline(lastGlobal.timeline?.blocks || [], lastGlobal.timeline?.events || []);
     }));
 
     qa('.lt-horizon').forEach((b) => b.addEventListener('click', () => {
       currentHorizon = b.dataset.horizon;
+      saveUiPrefs({ ltHorizon: currentHorizon });
       qa('.lt-horizon').forEach((x) => x.classList.toggle('btn-primary', x === b));
       loadLongTerm();
     }));
@@ -2538,27 +2640,51 @@
     });
 
     q('#btn-run-rec').addEventListener('click', loadRecommendation);
-    q('#rec-archetype').addEventListener('change', loadRecommendation);
-    q('#rec-ctx').addEventListener('change', loadRecommendation);
+    q('#rec-archetype').addEventListener('change', () => {
+      saveUiPrefs({ recArchetype: q('#rec-archetype').value });
+      loadRecommendation();
+    });
+    q('#rec-ctx').addEventListener('change', () => {
+      saveUiPrefs({ recCtx: q('#rec-ctx').value });
+      loadRecommendation();
+    });
+
+    function persistExplorerPrefs() {
+      saveUiPrefs({
+        expPeriod: q('#exp-period') ? q('#exp-period').value : '7d',
+        expAccount: q('#exp-account') ? q('#exp-account').value : '',
+        expProject: q('#exp-project') ? q('#exp-project').value : '',
+        expModel: q('#exp-model') ? q('#exp-model').value : '',
+        expTier: q('#exp-tier') ? q('#exp-tier').value : '',
+        expPool: q('#exp-pool') ? q('#exp-pool').value : '',
+        expArch: q('#exp-arch') ? q('#exp-arch').value : '',
+        expTaskQ: q('#exp-task-q') ? q('#exp-task-q').value : '',
+        expErrors: q('#exp-errors') ? Boolean(q('#exp-errors').checked) : false,
+        exploreViewMode,
+      });
+    }
 
     qa('.exp-preset').forEach((btn) => btn.addEventListener('click', () => {
       qa('.exp-preset').forEach((b) => b.classList.toggle('active', b === btn));
       q('#exp-period').value = btn.dataset.period;
+      persistExplorerPrefs();
       loadExplorer();
     }));
     qa('.exp-view-btn').forEach((btn) => btn.addEventListener('click', () => {
       exploreViewMode = btn.dataset.view === 'flat' ? 'flat' : 'grouped';
       qa('.exp-view-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      persistExplorerPrefs();
       loadExplorer();
     }));
     if (q('#exp-task-q')) {
       q('#exp-task-q').addEventListener('input', () => {
+        persistExplorerPrefs();
         if (expSearchTimer) clearTimeout(expSearchTimer);
         expSearchTimer = setTimeout(() => loadExplorer(), 180);
       });
     }
     ['#exp-period', '#exp-account', '#exp-project', '#exp-model', '#exp-tier', '#exp-pool', '#exp-arch', '#exp-errors']
-      .forEach((id) => q(id).addEventListener('change', loadExplorer));
+      .forEach((id) => q(id).addEventListener('change', () => { persistExplorerPrefs(); loadExplorer(); }));
 
     async function switchAccountTo(targetId, triggerBtn, extraPayload) {
       if (!targetId) return;
@@ -2738,12 +2864,14 @@
     notifBackdrop.addEventListener('click', (e) => { if (e.target === notifBackdrop) notifBackdrop.classList.remove('open'); });
     q('#btn-notif-tab-active').addEventListener('click', () => {
       notifDrawerTab = 'active';
+      saveUiPrefs({ notifDrawerTab });
       q('#btn-notif-tab-active').classList.add('active');
       q('#btn-notif-tab-history').classList.remove('active');
       renderNotifDrawerBody();
     });
     q('#btn-notif-tab-history').addEventListener('click', () => {
       notifDrawerTab = 'history';
+      saveUiPrefs({ notifDrawerTab });
       q('#btn-notif-tab-history').classList.add('active');
       q('#btn-notif-tab-active').classList.remove('active');
       renderNotifDrawerBody();
@@ -2889,6 +3017,7 @@
     });
     setInterval(() => { if (document.visibilityState === 'visible') refreshAll(); }, 15000);
 
+    applyUiPrefsToDom(uiPrefs);
     refreshAll();
     return {
       refreshAll,

@@ -920,14 +920,84 @@
         }
       });
 
-      function switchTab(tabName) {
-        const target = tabName === 'config' ? 'settings' : tabName;
+      let dashUiPrefs = {};
+      let dashPrefsHydrated = false;
+      let dashPrefsSaveTimer = null;
+      function saveDashUiPrefs(patch) {
+        if (!patch || typeof patch !== 'object') return;
+        dashUiPrefs = Object.assign({}, dashUiPrefs, patch);
+        if (dashPrefsSaveTimer) clearTimeout(dashPrefsSaveTimer);
+        dashPrefsSaveTimer = setTimeout(() => {
+          callTool('app_update_settings', { patch: { uiPrefs: { dashboard: dashUiPrefs } } }).catch(() => {});
+        }, 350);
+      }
+
+      function applyDashUiPrefs(prefs) {
+        if (!prefs || typeof prefs !== 'object') return;
+        if (prefs.timelineZoom) {
+          currentZoom = String(prefs.timelineZoom);
+          document.querySelectorAll('.zoom-btn').forEach((b) => b.classList.toggle('btn-primary', b.dataset.zoom === currentZoom));
+        }
+        if (prefs.ltHorizon) {
+          currentHorizon = String(prefs.ltHorizon);
+          document.querySelectorAll('.lt-horizon').forEach((b) => b.classList.toggle('btn-primary', b.dataset.horizon === currentHorizon));
+        }
+        if (typeof prefs.showLiveInferences === 'boolean') {
+          showLiveInferences = prefs.showLiveInferences;
+        }
+        if (prefs.recScopeLevel) {
+          recScopeLevel = String(prefs.recScopeLevel);
+          document.querySelectorAll('.rec-level-btn').forEach((b) => b.classList.toggle('btn-primary', b.dataset.recLevel === recScopeLevel));
+        }
+        if (typeof prefs.recSelectedKey === 'string') {
+          recSelectedKey = prefs.recSelectedKey;
+        }
+        if (prefs.expViewMode) {
+          expViewMode = prefs.expViewMode === 'flat' ? 'flat' : 'grouped';
+          document.querySelectorAll('.exp-view-btn').forEach((b) => b.classList.toggle('btn-primary', b.dataset.view === expViewMode));
+        }
+        if (prefs.expPeriod && document.getElementById('exp-period')) {
+          document.getElementById('exp-period').value = String(prefs.expPeriod);
+        }
+        if (prefs.expAccount !== undefined && document.getElementById('exp-account')) {
+          document.getElementById('exp-account').value = String(prefs.expAccount || '');
+        }
+        if (prefs.expTier !== undefined && document.getElementById('exp-tier')) {
+          document.getElementById('exp-tier').value = String(prefs.expTier || '');
+        }
+        if (prefs.expPool !== undefined && document.getElementById('exp-pool')) {
+          document.getElementById('exp-pool').value = String(prefs.expPool || '');
+        }
+        if (prefs.expTaskQ !== undefined && document.getElementById('exp-task-q')) {
+          document.getElementById('exp-task-q').value = String(prefs.expTaskQ || '');
+        }
+        if (typeof prefs.expErrors === 'boolean' && document.getElementById('exp-errors')) {
+          document.getElementById('exp-errors').checked = prefs.expErrors;
+        }
+        if (prefs.notifDrawerTab) {
+          notifDrawerTab = String(prefs.notifDrawerTab);
+          const tAct = document.getElementById('btn-notif-tab-active');
+          const tHist = document.getElementById('btn-notif-tab-history');
+          if (tAct) tAct.classList.toggle('active', notifDrawerTab !== 'history');
+          if (tHist) tHist.classList.toggle('active', notifDrawerTab === 'history');
+        }
+        if (prefs.pinnedDashConvId && !pinnedDashConvId) {
+          pinnedDashConvId = String(prefs.pinnedDashConvId || '').trim();
+        }
+        if (prefs.activeTab) {
+          switchTab(String(prefs.activeTab), false);
+        }
+      }
+
+      function switchTab(tabName, persist = true) {
+        const target = tabName === 'config' ? 'settings' : (tabName || 'now');
         document.querySelectorAll('.nav-tab').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === target)));
         document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `pane-${target}`));
+        if (persist) saveDashUiPrefs({ activeTab: target });
         if (target === 'explore' && !exploreLoaded) loadExplorer();
         if (target === 'longterm' && !longTermLoaded) loadLongTerm();
       }
-      document.querySelectorAll('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+      document.querySelectorAll('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab, true)));
       document.getElementById('btn-goto-config-quota').addEventListener('click', () => switchTab('accounts'));
 
       function renderTimeline(state) {
@@ -1251,6 +1321,14 @@
 
       function render(state) {
         lastState = state;
+        if (!dashPrefsHydrated) {
+          dashPrefsHydrated = true;
+          const serverPrefs = state?.settings?.uiPrefs && state.settings.uiPrefs.dashboard;
+          if (serverPrefs && typeof serverPrefs === 'object' && Object.keys(serverPrefs).length > 0) {
+            dashUiPrefs = Object.assign({}, serverPrefs, dashUiPrefs);
+            applyDashUiPrefs(dashUiPrefs);
+          }
+        }
         const k = state.kpis || {};
         const idleMin = Number(k.idle_cutoff_minutes || 10);
         const savUsd = Number(k.total_savings_usd) || 0;
@@ -1947,9 +2025,9 @@
           document.getElementById('exp-kpi-fp').textContent = `${Math.round((Number(s.first_pass_rate) || 1) * 100)}%`;
 
           const facets = res.facets || {};
-          const fillSelect = (id, label, items) => {
+          const fillSelect = (id, label, items, prefKey) => {
             const el = document.getElementById(id);
-            const cur = el.value;
+            const cur = el.value || (prefKey && dashUiPrefs[prefKey] ? String(dashUiPrefs[prefKey]) : '');
             el.innerHTML = `<option value="">${label}</option>`;
             (items || []).forEach((v) => {
               const o = document.createElement('option');
@@ -1958,9 +2036,9 @@
             });
             el.value = cur;
           };
-          fillSelect('exp-project', 'Todos os projetos', facets.projects);
-          fillSelect('exp-model', 'Todos os modelos', facets.models);
-          fillSelect('exp-arch', 'Todos os arquétipos', facets.archetypes);
+          fillSelect('exp-project', 'Todos os projetos', facets.projects, 'expProject');
+          fillSelect('exp-model', 'Todos os modelos', facets.models, 'expModel');
+          fillSelect('exp-arch', 'Todos os arquétipos', facets.archetypes, 'expArch');
 
           const hw = document.getElementById('exp-hier-wrap');
           const fw = document.getElementById('exp-flat-wrap');
@@ -2103,6 +2181,7 @@
           dashRecLevel = btn.dataset.recLevel || 'step_category';
           dashRecSelectedKey = '';
           document.querySelectorAll('.rec-level-btn').forEach((b) => b.classList.toggle('btn-primary', b === btn));
+          saveDashUiPrefs({ recScopeLevel, recSelectedKey: '' });
           if (lastState) render(lastState);
         });
       });
@@ -2122,6 +2201,7 @@
         } catch {
           // ignore
         }
+        saveDashUiPrefs({ pinnedDashConvId });
         loadDashboard();
       }
       const dChatSelEl = document.getElementById('chat-switcher-sel');
@@ -2153,6 +2233,7 @@
       document.querySelectorAll('.zoom-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           currentZoom = btn.dataset.zoom;
+          saveDashUiPrefs({ timelineZoom: currentZoom });
           document.querySelectorAll('.zoom-btn').forEach((b) => b.classList.toggle('btn-primary', b === btn));
           if (lastState) renderTimeline(lastState);
         });
@@ -2161,17 +2242,37 @@
       document.querySelectorAll('.lt-horizon').forEach((btn) => {
         btn.addEventListener('click', () => {
           currentHorizon = btn.dataset.horizon;
+          saveDashUiPrefs({ ltHorizon: currentHorizon });
           document.querySelectorAll('.lt-horizon').forEach((b) => b.classList.toggle('btn-primary', b === btn));
           loadLongTerm();
         });
       });
 
+      function persistDashExplorerPrefs() {
+        saveDashUiPrefs({
+          expPeriod: document.getElementById('exp-period').value,
+          expAccount: document.getElementById('exp-account').value,
+          expProject: document.getElementById('exp-project').value,
+          expModel: document.getElementById('exp-model').value,
+          expTier: document.getElementById('exp-tier').value,
+          expPool: document.getElementById('exp-pool').value,
+          expArch: document.getElementById('exp-arch').value,
+          expTaskQ: (document.getElementById('exp-task-q') || {}).value || '',
+          expErrors: Boolean(document.getElementById('exp-errors').checked),
+          expViewMode,
+        });
+      }
+
       ['exp-period', 'exp-account', 'exp-project', 'exp-model', 'exp-tier', 'exp-pool', 'exp-arch', 'exp-errors'].forEach((id) => {
-        document.getElementById(id).addEventListener('change', loadExplorer);
+        document.getElementById(id).addEventListener('change', () => { persistDashExplorerPrefs(); loadExplorer(); });
       });
+      if (document.getElementById('exp-task-q')) {
+        document.getElementById('exp-task-q').addEventListener('input', persistDashExplorerPrefs);
+      }
       document.querySelectorAll('.exp-view-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           expViewMode = btn.dataset.view === 'flat' ? 'flat' : 'grouped';
+          saveDashUiPrefs({ expViewMode });
           document.querySelectorAll('.exp-view-btn').forEach((b) => b.classList.toggle('btn-primary', b === btn));
           loadExplorer();
         });
@@ -2380,7 +2481,8 @@
       if (btnToggleLiveInf) {
         btnToggleLiveInf.addEventListener('click', () => {
           showLiveInferences = !showLiveInferences;
-          if (lastState) renderState(lastState);
+          saveDashUiPrefs({ showLiveInferences });
+          if (lastState) render(lastState);
         });
       }
 

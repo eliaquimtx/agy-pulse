@@ -50,6 +50,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "popupPosition": None,
     "themeMode": "system",
     "notifications": DEFAULT_NOTIFICATION_SETTINGS,
+    "uiPrefs": {},
 }
 
 

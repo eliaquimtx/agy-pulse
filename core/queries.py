@@ -52,16 +52,7 @@ def get_chat_state(
     conn = db.connect(db_path)
     try:
         resolved_id = (conversation_id or "").strip() or None
-        if resolved_id:
-            row = conn.execute(
-                "SELECT conversation_id FROM sessions WHERE conversation_id = ?",
-                (resolved_id,),
-            ).fetchone()
-            if row is None:
-                fallback = transcript.get_latest_primary_conversation_id(conn)
-                if fallback is not None:
-                    resolved_id = fallback
-        else:
+        if not resolved_id:
             resolved_id = transcript.get_latest_primary_conversation_id(conn)
 
         acc_list = accounts.list_accounts(conn)
@@ -873,6 +864,7 @@ def query_tasks_explorer(
                     t.id, t.conversation_id, t.task_seq, t.account_id,
                     t.started_at, t.ended_at, t.duration_sec,
                     t.model_id, t.tier, t.task_archetype, t.project_name,
+                    t.prompt_preview,
                     t.input_tokens, t.cache_read_tokens, t.output_tokens,
                     t.cache_hit_ratio, t.context_after_tokens,
                     t.inference_calls, t.tool_calls, t.tool_error_count,

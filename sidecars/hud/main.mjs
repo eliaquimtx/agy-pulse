@@ -334,24 +334,56 @@ export async function startLoopbackServer(options = {}) {
   if (runtimeStatePath) envOverrides.AGY_PULSE_RUNTIME_STATE = runtimeStatePath;
 
   let boundUrl = '';
+  let activeChat = { conversationId: '', workspace: '', updatedAt: 0 };
+
+  function updateActiveChat(conversationId, workspaceUri, notify = true) {
+    const cid = String(conversationId || '').trim();
+    const ws = String(workspaceUri || '').trim();
+    if (!cid) return false;
+    const changed = cid !== activeChat.conversationId || (ws && ws !== activeChat.workspace);
+    if (changed) {
+      activeChat = {
+        conversationId: cid,
+        workspace: ws || activeChat.workspace,
+        updatedAt: Date.now(),
+      };
+      if (notify && typeof broadcastSync === 'function') {
+        broadcastSync('active_chat');
+      }
+    }
+    return changed;
+  }
 
   const handlers = {
     async chat(conversationId, workspaceUri) {
+      const incomingCid = String(conversationId || '').trim();
+      const incomingWs = String(workspaceUri || '').trim();
+      if (incomingCid) {
+        updateActiveChat(incomingCid, incomingWs, true);
+      }
+      const effectiveCid = incomingCid || activeChat.conversationId || '';
+      const effectiveWs = incomingWs || activeChat.workspace || '';
       const chatState = await runQuery(
         'chat-state',
-        { conversation_id: conversationId || '' },
+        { conversation_id: effectiveCid },
         envOverrides,
       );
-      const resolvedId = chatState.conversation_id || conversationId || '';
+      const resolvedId = chatState.conversation_id || effectiveCid || '';
       let contextReport = { error: 'no-conversation' };
       if (resolvedId) {
         try {
-          contextReport = await getContextReport(resolvedId, workspaceUri);
+          contextReport = await getContextReport(resolvedId, effectiveWs);
         } catch (err) {
           contextReport = { error: 'failed', message: err.message };
         }
       }
       return { ...chatState, contextReport };
+    },
+    async setActiveChat(body) {
+      const cid = String(body?.conversationId || body?.conversation_id || '').trim();
+      const ws = String(body?.workspace || body?.workspaceUri || '').trim();
+      const changed = updateActiveChat(cid, ws, true);
+      return { ok: true, changed, activeChat };
     },
     async global() {
       return runQuery('global-state', {}, envOverrides);
@@ -447,6 +479,10 @@ export async function startLoopbackServer(options = {}) {
         const convId = parsed.searchParams.get('conversationId') || '';
         const ws = parsed.searchParams.get('workspace') || '';
         sendJson(res, 200, await handlers.chat(convId, ws));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/active-chat') {
+        sendJson(res, 200, await handlers.setActiveChat(await readJsonBody(req)));
         return;
       }
       if (method === 'GET' && pathname === '/api/global') {
@@ -728,6 +764,7 @@ if (isMain) {
   });
 
   app.api('/api/chat', async (data) => loopback.handlers.chat(data?.conversationId, data?.workspace), 'GET');
+  app.api('/api/active-chat', async (data) => loopback.handlers.setActiveChat(data || {}), 'POST');
   app.api('/api/global', async () => loopback.handlers.global(), 'GET');
   app.api('/api/accounts/switch', async (data) => loopback.handlers.switchAccount(data || {}), 'POST');
   app.api('/api/accounts/upsert', async (data) => loopback.handlers.upsertAccount(data || {}), 'POST');

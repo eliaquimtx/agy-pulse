@@ -112,6 +112,25 @@
     return esc(modelId || '—');
   }
 
+  function formatTaskCell(promptPreview, archetype) {
+    const prompt = String(promptPreview || '').trim();
+    const arch = String(archetype || 'chat');
+    if (!prompt) {
+      return `<span class="badge badge-subtle">${esc(arch)}</span>`;
+    }
+    return `<div style="display:flex;flex-direction:column;gap:3px;max-width:280px;" title="${esc(prompt)}">` +
+      `<span style="font-size:11.5px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal;">${esc(prompt)}</span>` +
+      `<span><span class="badge badge-subtle" style="font-size:9.5px;padding:1px 5px;">${esc(arch)}</span></span>` +
+      `</div>`;
+  }
+
+  function getFetchFn() {
+    if (window.sidecar && typeof window.sidecar.fetch === 'function') {
+      return window.sidecar.fetch.bind(window.sidecar);
+    }
+    return fetch;
+  }
+
   async function apiGet(path) {
     if (window.antigravity && typeof window.antigravity.api === 'function') {
       try {
@@ -121,7 +140,7 @@
         // Fallback to loopback fetch
       }
     }
-    const r = await fetch(path, { cache: 'no-store' });
+    const r = await getFetchFn()(path, { cache: 'no-store' });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.json();
   }
@@ -135,7 +154,7 @@
         // Fallback to loopback fetch
       }
     }
-    const r = await fetch(path, {
+    const r = await getFetchFn()(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body || {}),
@@ -393,7 +412,7 @@
           </div>
           <div class="table-wrap">
             <table class="table">
-              <thead><tr><th>Data (SP)</th><th>Chat / Projeto / Repo / ID</th><th>Subagentes (Chat)</th><th>Arq.</th><th>Modelo Principal</th><th>Tier</th><th>% 5h</th><th>% Sem.</th><th>$/turno</th><th>Total</th><th>Nota</th></tr></thead>
+              <thead><tr><th>Data (SP)</th><th>Chat / Projeto / Repo / ID</th><th>Subagentes (Chat)</th><th>Tarefa (Prompt / Arq.)</th><th>Modelo Principal</th><th>Tier</th><th>% 5h</th><th>% Sem.</th><th>$/turno</th><th>Total</th><th>Nota</th></tr></thead>
               <tbody id="explore-body"><tr><td colspan="11" class="meta-label">Carregando...</td></tr></tbody>
             </table>
           </div>
@@ -1042,10 +1061,10 @@
       }
 
       const totals = chat?.totals || {};
-      q('#chat-kpi-compactions').textContent = String(totals.compactions || 0);
-      q('#chat-kpi-cache').textContent = `${Math.round((Number(totals.cache_hit_ratio) || 0) * 100)}%`;
-      const savUsd = Number(totals.savings_usd || 0);
-      const savQ = Number(totals.savings_quota_pct_5h || 0);
+      q('#chat-kpi-compactions').textContent = String(chat?.session?.compaction_count ?? totals.compactions ?? 0);
+      q('#chat-kpi-cache').textContent = `${Math.round((Number(totals.avg_cache_hit_ratio ?? totals.cache_hit_ratio) || 0) * 100)}%`;
+      const savUsd = Number(totals.total_savings_usd ?? totals.savings_usd ?? 0);
+      const savQ = Number(totals.total_savings_quota_pct_5h ?? totals.savings_quota_pct_5h ?? 0);
       q('#chat-kpi-savings').textContent = `$${savUsd.toFixed(2)}${savQ > 0 ? ` (~${savQ.toFixed(1)}%)` : ''}`;
       const cMeta = chat?.chat_meta || {};
       const cBadge = q('#chat-conv-badge');
@@ -1080,9 +1099,16 @@
       tList.innerHTML = tasks.length
         ? tasks.map((t) => {
             const q5 = Number(t.quota_pct_5h ?? t.quota_pct_delta ?? 0);
-            return `<div class="row" style="padding:6px 8px;border-radius:8px;background:var(--card-muted);font-size:11.5px;">
-              <span><strong>${esc(t.task_archetype)}</strong> · ${esc(t.model_id)}</span>
-              <span class="tabular-nums"><strong>${q5.toFixed(2)}%</strong> · $${(Number(t.usd_equivalent) || 0).toFixed(2)}</span>
+            const pText = String(t.prompt_preview || '').trim();
+            const promptLine = pText
+              ? `<div style="font-size:11px;color:var(--foreground);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;" title="${esc(pText)}">${esc(pText)}</div>`
+              : '';
+            return `<div style="padding:6px 8px;border-radius:8px;background:var(--card-muted);font-size:11.5px;">
+              <div class="row">
+                <span><strong>${esc(t.task_archetype)}</strong> · ${esc(t.model_id)}</span>
+                <span class="tabular-nums"><strong>${q5.toFixed(2)}%</strong> · $${(Number(t.usd_equivalent) || 0).toFixed(2)}</span>
+              </div>
+              ${promptLine}
             </div>`;
           }).join('')
         : '<div class="meta-label">Nenhuma tarefa registrada ainda.</div>';
@@ -1350,18 +1376,21 @@
         const qw = Number(t.quota_pct_weekly ?? 0);
         const chatHtml = formatChatCell(t, 0);
         const agentsHtml = formatAgentsCell(Boolean(t.has_subagents), Number(t.subagent_count || 0), t.subagent_models || [], Number(t.task_subagent_count || 0), t.task_subagent_models || []);
+        const taskHtml = formatTaskCell(t.prompt_preview, t.task_archetype);
         const modelHtml = formatModelCell(t.model_id, t.models_sequence, t.distinct_model_count);
+        const upCls = Number(t.user_rating) === 1 ? 'btn-primary' : '';
+        const dnCls = Number(t.user_rating) === -1 ? 'btn-accent' : '';
         tr.innerHTML =
           `<td class="tabular-nums">${esc(fmtSpDateTime(t.started_at || t.ended_at))}</td>` +
           `<td style="white-space:normal;">${chatHtml}</td>` +
           `<td style="max-width:205px;overflow:hidden;text-overflow:ellipsis;">${agentsHtml}</td>` +
-          `<td>${esc(t.task_archetype)}</td><td>${modelHtml}</td>` +
+          `<td style="white-space:normal;">${taskHtml}</td><td>${modelHtml}</td>` +
           `<td><span class="badge badge-subtle">${esc(t.tier)}</span></td>` +
           `<td class="tabular-nums">${q5.toFixed(2)}%</td>` +
           `<td class="tabular-nums">${qw.toFixed(2)}%</td>` +
           `<td class="tabular-nums">$${Number(t.usd_per_turn || 0).toFixed(3)}</td>` +
           `<td class="tabular-nums">$${Number(t.total_usd ?? t.usd_equivalent ?? 0).toFixed(2)}</td>` +
-          `<td><button class="btn btn-xs fb-up" type="button">👍</button> <button class="btn btn-xs fb-dn" type="button">👎</button></td>`;
+          `<td><button class="btn btn-xs fb-up ${upCls}" type="button">👍</button> <button class="btn btn-xs fb-dn ${dnCls}" type="button">👎</button></td>`;
         tr.querySelector('.fb-up').addEventListener('click', () => apiPost('/api/tasks/feedback', { task_id: t.id, rating: 1 }).then(() => loadExplorer()));
         tr.querySelector('.fb-dn').addEventListener('click', () => apiPost('/api/tasks/feedback', { task_id: t.id, rating: -1 }).then(() => loadExplorer()));
         tbody.appendChild(tr);
@@ -1423,9 +1452,30 @@
         .join('');
     }
 
+    let activeConvId = '';
+    let activeWorkspace = '';
+
+    function readActiveContext() {
+      const params = new URLSearchParams(window.location.search);
+      const sidecarCid = (window.sidecar && window.sidecar.conversationId) ? String(window.sidecar.conversationId) : '';
+      const paramCid = params.get('conversationId') || '';
+      const cid = (sidecarCid || paramCid || activeConvId || '').trim();
+      const ws = (activeWorkspace || params.get('workspace') || '').trim();
+      return { conversationId: cid, workspace: ws };
+    }
+
+    function buildChatUrl() {
+      const ctx = readActiveContext();
+      const qs = new URLSearchParams();
+      if (ctx.conversationId) qs.set('conversationId', ctx.conversationId);
+      if (ctx.workspace) qs.set('workspace', ctx.workspace);
+      const qStr = qs.toString();
+      return qStr ? `/api/chat?${qStr}` : '/api/chat';
+    }
+
     async function refreshAll() {
       try {
-        const [g, c] = await Promise.all([apiGet('/api/global'), apiGet('/api/chat')]);
+        const [g, c] = await Promise.all([apiGet('/api/global'), apiGet(buildChatUrl())]);
         lastChat = c;
         renderGlobal(g);
         if (onStateUpdate) onStateUpdate({ global: g, chat: c });
@@ -1680,6 +1730,56 @@
         notifSaveTimer = setTimeout(() => saveNotifConfig(true).catch(() => {}), 200);
       });
     });
+
+    // Instant Sidecar active-chat & workspace tracking (propagates to Popup HUD via loopback SSE)
+    (async function initSidecarContext() {
+      const initial = readActiveContext();
+      activeConvId = initial.conversationId;
+      activeWorkspace = initial.workspace;
+
+      if (window.sidecar) {
+        if (typeof window.sidecar.getWorkspaceUris === 'function') {
+          try {
+            const uris = await window.sidecar.getWorkspaceUris();
+            if (Array.isArray(uris) && uris[0] && uris[0] !== activeWorkspace) {
+              activeWorkspace = String(uris[0]);
+              refreshAll();
+            }
+          } catch {
+            // ignore
+          }
+        }
+        if (typeof window.sidecar.onWorkspaceChange === 'function') {
+          window.sidecar.onWorkspaceChange((next) => {
+            const nextWs = (Array.isArray(next) && next[0]) ? String(next[0]) : '';
+            if (nextWs !== activeWorkspace) {
+              activeWorkspace = nextWs;
+              refreshAll();
+            }
+          });
+        }
+        if (typeof window.sidecar.onConversationChange === 'function') {
+          window.sidecar.onConversationChange((nextId) => {
+            const nextCid = String(nextId || '').trim();
+            if (nextCid && nextCid !== activeConvId) {
+              activeConvId = nextCid;
+              refreshAll();
+            }
+          });
+        }
+      }
+
+      if (surface === 'aux') {
+        setInterval(() => {
+          const params = new URLSearchParams(window.location.search);
+          const curCid = String((window.sidecar && window.sidecar.conversationId) || params.get('conversationId') || '').trim();
+          if (curCid && curCid !== activeConvId) {
+            activeConvId = curCid;
+            refreshAll();
+          }
+        }, 350);
+      }
+    })();
 
     // Instant cross-surface SSE sync
     try {

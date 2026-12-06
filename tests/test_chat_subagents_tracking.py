@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from core import db, queries, quota, transcript
+from core import db, pricing, queries, quota, transcript
 
 
 class ChatAndSubagentTrackingTests(unittest.TestCase):
@@ -102,6 +103,59 @@ class ChatAndSubagentTrackingTests(unittest.TestCase):
             chat_state = queries.get_chat_state("2e606c62-02dd-43cb-add3-842e0b34a571", db_path=db_path)
             self.assertTrue(chat_state["chat_meta"]["has_subagents"])
             self.assertEqual(chat_state["chat_meta"]["subagent_models"], ["gemini-3.5-flash-lite"])
+
+            # Explicit new conversation_id must NOT fall back to an older chat
+            fresh_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+            fresh_state = queries.get_chat_state(fresh_id, db_path=db_path)
+            self.assertEqual(fresh_state["conversation_id"], fresh_id)
+            self.assertEqual(fresh_state["tasks"], [])
+
+    def test_prompt_preview_sanitization_and_explorer_persistence(self) -> None:
+        raw = (
+            "<CONTEXT_SUMMARY>old summary</CONTEXT_SUMMARY>\n"
+            "<USER_REQUEST>\nCorrigir auth usando token=supersecret12345 e sk-1234567890abcdef123456\n"
+            "</USER_REQUEST>\n<ADDITIONAL_METADATA>time</ADDITIONAL_METADATA>"
+        )
+        clean = transcript.sanitize_prompt_preview(raw)
+        self.assertIn("Corrigir auth usando", clean)
+        self.assertNotIn("supersecret12345", clean)
+        self.assertNotIn("sk-1234567890abcdef123456", clean)
+        self.assertIn("[REDACTED]", clean)
+        self.assertNotIn("CONTEXT_SUMMARY", clean)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            db_path = td_path / "telemetry.db"
+            db.init_db(db_path)
+            tr_path = td_path / "transcript.jsonl"
+            tr_path.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"step_index": 0, "type": "USER_INPUT", "created_at": "2026-12-06T12:00:00Z", "content": raw}),
+                        json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": "2026-12-06T12:00:05Z", "model": "gemini-4-neon-medium", "input_tokens": 500, "cache_read_tokens": 1000, "output_tokens": 200}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            conn = db.connect(db_path)
+            try:
+                transcript.ingest_delta(
+                    conn=conn,
+                    conversation_id="11111111-2222-4333-8444-555555555555",
+                    transcript_path=tr_path,
+                    matrix=pricing.load_matrix(),
+                    baseline_model_id="gemini-4-neon-high",
+                    account_id="acc-1",
+                    project_name="demo",
+                    finalize_task=True,
+                )
+            finally:
+                conn.close()
+
+            exp = queries.query_tasks_explorer({"period": "all"}, db_path=db_path)
+            self.assertEqual(len(exp["rows"]), 1)
+            self.assertEqual(exp["rows"][0]["prompt_preview"], clean)
 
 
 if __name__ == "__main__":

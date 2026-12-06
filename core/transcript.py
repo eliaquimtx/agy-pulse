@@ -158,6 +158,36 @@ _TIER_RANK: dict[str, int] = {"T4": 1, "T3": 2, "T2": 3, "T1": 4}
 _QUICK_CORRECTION_SEC = 45.0
 _MAX_STEP_GAP_SEC = 600.0
 
+_USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL | re.IGNORECASE)
+_META_BLOCK_RE = re.compile(
+    r"<(?:ADDITIONAL_METADATA|CONTEXT_SUMMARY|USER_SETTINGS_CHANGE)>.*?</(?:ADDITIONAL_METADATA|CONTEXT_SUMMARY|USER_SETTINGS_CHANGE)>",
+    re.DOTALL | re.IGNORECASE,
+)
+_SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_JWT]"),
+    (re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[0-9A-Za-z-]{10,})\b"), "[REDACTED]"),
+    (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._\-]{16,}"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)\b(api[_-]?key|token|secret|password|passwd|pwd)(\s*[:=]\s*['\"]?)[^\s'\"]{8,}(['\"]?)"), r"\1\2[REDACTED]\3"),
+]
+
+
+def sanitize_prompt_preview(raw: str, max_len: int = 280) -> str:
+    """Extract clean user prompt text, redact common secrets, and truncate for compact UI display."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    matches = _USER_REQUEST_RE.findall(text)
+    if matches:
+        text = matches[-1].strip()
+    else:
+        text = _META_BLOCK_RE.sub(" ", text).strip()
+    for pat, repl in _SECRET_PATTERNS:
+        text = pat.sub(repl, text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > max_len:
+        text = text[: max_len - 1].rstrip() + "…"
+    return text
+
 
 def _split_into_turn_segments(
     events: list[dict[str, object]],
@@ -433,12 +463,16 @@ def ingest_delta(
         exec_outcome = "unknown"
         committed = False
         saw_test_cmd = False
+        seg_prompt_preview = ""
 
         for ev in seg_events:
             ev_ts = str(ev.get("created_at") or now)
             timestamps.append(ev_ts)
             step_index = int(ev.get("step_index") or 0)
             ev_type = str(ev.get("type") or "")
+
+            if ev_type == "USER_INPUT" and not seg_prompt_preview:
+                seg_prompt_preview = sanitize_prompt_preview(str(ev.get("content") or ""))
 
             if ev.get("is_error") or ev.get("error"):
                 tool_error_count += 1
@@ -699,8 +733,8 @@ def ingest_delta(
                 context_growth_per_turn, subagent_count, subagent_usd_equivalent,
                 user_correction_flag,
                 top_heavy_tools_json, baseline_model_id, savings_usd_vs_baseline,
-                project_name, model_matrix_version, extra_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                project_name, prompt_preview, model_matrix_version, extra_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(conversation_id, task_seq) DO UPDATE SET
                 ended_at = COALESCE(excluded.ended_at, tasks.ended_at),
                 duration_sec = ROUND(tasks.duration_sec + excluded.duration_sec, 2),
@@ -744,6 +778,10 @@ def ingest_delta(
                     ELSE tasks.top_heavy_tools_json
                 END,
                 savings_usd_vs_baseline = ROUND(tasks.savings_usd_vs_baseline + excluded.savings_usd_vs_baseline, 6),
+                prompt_preview = CASE
+                    WHEN excluded.prompt_preview != '' THEN excluded.prompt_preview
+                    ELSE tasks.prompt_preview
+                END,
                 extra_json = excluded.extra_json
             """,
             (
@@ -782,6 +820,7 @@ def ingest_delta(
                 baseline_model_id,
                 savings_usd,
                 project_name,
+                seg_prompt_preview,
                 str(matrix.get("last_verified") or ""),
                 json.dumps(merged_extra),
             ),
@@ -1015,6 +1054,97 @@ def sync_subagent_links(
                 linked += 1
     conn.commit()
     return {"linked_subagents": linked}
+
+
+def backfill_prompt_previews(
+    conn: sqlite3.Connection,
+    brain_dir: Path | None = None,
+) -> dict[str, int]:
+    """Backfill sanitized prompt_preview for existing tasks from local transcript.jsonl files."""
+    if brain_dir is None:
+        brain_dir = Path.home() / ".gemini" / "antigravity" / "brain"
+    if not brain_dir.exists():
+        return {"updated_tasks": 0}
+
+    conv_rows = conn.execute(
+        """
+        SELECT DISTINCT t.conversation_id
+        FROM tasks t
+        LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+        WHERE COALESCE(s.is_subagent, 0) = 0
+          AND COALESCE(t.prompt_preview, '') = ''
+        """
+    ).fetchall()
+
+    updated = 0
+    for cr in conv_rows:
+        cid = str(cr["conversation_id"])
+        tr_path = brain_dir / cid / ".system_generated" / "logs" / "transcript.jsonl"
+        if not tr_path.exists():
+            continue
+        events, _ = read_new_events(tr_path, 0)
+        if not events:
+            continue
+        segments = _split_into_turn_segments(events)
+        # Collect (started_ts_epoch, prompt_preview) for non-empty segments with USER_INPUT
+        seg_prompts: list[tuple[float | None, str]] = []
+        for seg in segments:
+            prompt = ""
+            seg_ts: float | None = None
+            has_activity = False
+            for ev in seg:
+                et = str(ev.get("type") or "")
+                if et == "USER_INPUT" and not prompt:
+                    prompt = sanitize_prompt_preview(str(ev.get("content") or ""))
+                    if seg_ts is None:
+                        seg_ts = _parse_iso_ts(str(ev.get("created_at") or ""))
+                elif et == "PLANNER_RESPONSE":
+                    has_activity = True
+                    if seg_ts is None:
+                        seg_ts = _parse_iso_ts(str(ev.get("created_at") or ""))
+            if prompt and has_activity:
+                seg_prompts.append((seg_ts, prompt))
+
+        if not seg_prompts:
+            continue
+
+        task_rows = conn.execute(
+            """
+            SELECT id, task_seq, started_at
+            FROM tasks
+            WHERE conversation_id = ? AND COALESCE(prompt_preview, '') = ''
+            ORDER BY task_seq ASC
+            """,
+            (cid,),
+        ).fetchall()
+
+        used_indices: set[int] = set()
+        for tr in task_rows:
+            t_ts = _parse_iso_ts(str(tr["started_at"] or ""))
+            best_idx = -1
+            if t_ts is not None:
+                best_diff = 300.0  # within 5 min
+                for idx, (s_ts, _) in enumerate(seg_prompts):
+                    if idx in used_indices or s_ts is None:
+                        continue
+                    diff = abs(t_ts - s_ts)
+                    if diff <= best_diff:
+                        best_diff = diff
+                        best_idx = idx
+            if best_idx < 0:
+                seq_idx = int(tr["task_seq"]) - 1
+                if 0 <= seq_idx < len(seg_prompts) and seq_idx not in used_indices:
+                    best_idx = seq_idx
+            if best_idx >= 0:
+                used_indices.add(best_idx)
+                conn.execute(
+                    "UPDATE tasks SET prompt_preview = ? WHERE id = ?",
+                    (seg_prompts[best_idx][1], int(tr["id"])),
+                )
+                updated += 1
+
+    conn.commit()
+    return {"updated_tasks": updated}
 
 
 def get_latest_primary_conversation_id(conn: sqlite3.Connection) -> str | None:

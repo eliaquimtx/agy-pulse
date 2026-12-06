@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     step_latencies_ms_json TEXT NOT NULL DEFAULT '[]',
     category_tokens_json TEXT NOT NULL DEFAULT '{}',
     project_name TEXT,
+    prompt_preview TEXT NOT NULL DEFAULT '',
     model_matrix_version TEXT,
     extra_json TEXT NOT NULL DEFAULT '{}',
     UNIQUE(conversation_id, task_seq)
@@ -227,6 +228,13 @@ def init_db(db_path: Path | None = None) -> int:
             conn.execute("ALTER TABLE sessions ADD COLUMN chat_title TEXT")
         if "repo_name" not in sess_cols:
             conn.execute("ALTER TABLE sessions ADD COLUMN repo_name TEXT")
+
+        task_cols = {
+            str(r["name"])
+            for r in conn.execute("PRAGMA table_info(tasks)").fetchall()
+        }
+        if "prompt_preview" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN prompt_preview TEXT NOT NULL DEFAULT ''")
 
         acc_count = conn.execute("SELECT COUNT(*) AS c FROM accounts").fetchone()["c"]
         if acc_count == 0:

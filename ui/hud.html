@@ -412,10 +412,14 @@
         document.getElementById('ess-rec-text').textContent = rec.evidence_summary || 'Sem dados suficientes.';
         const ranks = (rec.rankings || []).slice(0, 4);
         document.getElementById('ess-rec-ranks').innerHTML = ranks
-          .map((r, i) => `<div class="row" style="padding:4px 6px;border-radius:6px;background:var(--card-muted);">
+          .map((r, i) => {
+            const succPct = r.success_rate_pct != null ? Number(r.success_rate_pct) : Math.round((Number(r.posterior_success_rate) || 0) * 100);
+            const usdT = Number(r.ewma_cost_per_task_usd ?? r.avg_task_usd ?? r.ewma_cost_per_turn_usd ?? 0);
+            return `<div class="row" style="padding:4px 6px;border-radius:6px;background:var(--card-muted);">
             <span>#${i + 1} <strong>${esc(r.model_id)}</strong></span>
-            <span class="tabular-nums">${Math.round((r.posterior_success_rate || 0) * 100)}% · ${Number(r.quota_5h_per_task_pct || 0).toFixed(2)}% · $${Number(r.avg_task_usd || 0).toFixed(2)}</span>
-          </div>`)
+            <span class="tabular-nums">${succPct.toFixed(0)}% · ${Number(r.quota_5h_per_task_pct || 0).toFixed(2)}% · $${usdT.toFixed(2)}</span>
+          </div>`;
+          })
           .join('');
       }
 

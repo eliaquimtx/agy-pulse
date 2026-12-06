@@ -880,23 +880,28 @@
       tbody.innerHTML = ranks.length ? '' : '<tr><td colspan="10" class="meta-label">Sem dados suficientes.</td></tr>';
       ranks.forEach((r, idx) => {
         const tr = document.createElement('tr');
+        const nSamples = Number(r.sample_count ?? r.samples ?? 0);
+        const succPct = r.success_rate_pct != null
+          ? Number(r.success_rate_pct)
+          : Math.round((Number(r.posterior_success_rate) || 0) * 100);
         const qTaskPct = Number(r.quota_5h_per_task_pct ?? r.quota_5h_per_turn_pct ?? 0);
         const qResPct = Number(r.quota_5h_per_resolved_task_pct ?? qTaskPct);
         const cycTasks = Number(r.resolved_tasks_per_5h_cycle ?? 0);
         const cycHrs = Number(r.autonomy_hours_per_5h_cycle ?? 0);
-        const usdTask = Number(r.avg_task_usd ?? r.avg_usd_per_turn ?? 0);
+        const usdTask = Number(r.ewma_cost_per_task_usd ?? r.avg_task_usd ?? r.ewma_cost_per_turn_usd ?? r.avg_usd_per_turn ?? 0);
+        const usdTurn = Number(r.ewma_cost_per_turn_usd ?? r.avg_usd_per_turn ?? 0);
         const srcTag = r.quota_is_estimated ? 'Est.' : 'Cal.';
         tr.innerHTML =
           `<td class="tabular-nums">#${idx + 1}</td>` +
           `<td><strong>${esc(r.model_id)}</strong></td>` +
           `<td><span class="badge badge-subtle">${esc(r.tier)}</span></td>` +
           `<td>${r.pool === 'claude_gpt' ? 'Claude/GPT' : 'Gemini'}</td>` +
-          `<td class="tabular-nums">${r.samples}</td>` +
-          `<td class="tabular-nums">${Math.round((r.posterior_success_rate || 0) * 100)}%</td>` +
+          `<td class="tabular-nums">${nSamples}</td>` +
+          `<td class="tabular-nums"><strong>${succPct.toFixed(0)}%</strong></td>` +
           `<td class="tabular-nums"><strong>${qTaskPct.toFixed(2)}%</strong> <span class="meta-label">${srcTag}</span></td>` +
           `<td class="tabular-nums">${qResPct.toFixed(2)}%</td>` +
           `<td class="tabular-nums"><strong>~${Math.round(cycTasks)}</strong> <span class="meta-label">(${cycHrs.toFixed(1)}h)</span></td>` +
-          `<td class="tabular-nums">$${usdTask.toFixed(2)}</td>`;
+          `<td class="tabular-nums">$${usdTask.toFixed(2)}${usdTurn > 0 ? ` <span class="meta-label">($${usdTurn.toFixed(3)}/t)</span>` : ''}</td>`;
         tbody.appendChild(tr);
       });
     }

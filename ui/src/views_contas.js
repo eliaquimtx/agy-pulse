@@ -52,7 +52,7 @@
       '    </div>' +
       '    <div class="p-table-wrap">' +
       '      <table class="p-table">' +
-      '        <thead><tr><th>Horário</th><th>Conta</th><th>Pool / Ciclo</th><th>Origem</th><th>Antes → Agora</th><th>Acertividade</th><th>Ação</th></tr></thead>' +
+      '        <thead><tr><th>Horário</th><th>Conta</th><th>Chat / Projeto</th><th>Pool / Ciclo</th><th>Origem</th><th>Antes → Agora</th><th>Acertividade</th><th>Ação</th></tr></thead>' +
       '        <tbody id="contas-cal-tbody" class="tabular"></tbody>' +
       '      </table>' +
       '    </div>' +
@@ -300,6 +300,14 @@
       }
     }
 
+    var quickPct = root.querySelector('#contas-quick-pct');
+    if (quickPct && !quickPct.value && activeId) {
+      var curW = core.getAccountQuotaWindows(state, activeId, 'gemini');
+      if (curW.win5h && curW.win5h.estimated_remaining_pct != null) {
+        quickPct.value = String(Math.round(Number(curW.win5h.estimated_remaining_pct)));
+      }
+    }
+
     var accPctEl = root.querySelector('#contas-acc-pct');
     var accMetaEl = root.querySelector('#contas-acc-meta');
     var accSum = state.inference_accuracy_summary || {};
@@ -325,12 +333,16 @@
     var tbody = root.querySelector('#contas-cal-tbody');
     if (tbody) {
       if (!cals.length) {
-        tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="text-align:center;padding:16px">Nenhuma conferência registrada ainda.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="8" class="p-muted" style="text-align:center;padding:16px">Nenhuma conferência registrada ainda.</td></tr>';
       } else {
+        var chatMetaMap = state.chat_meta_by_id || {};
         tbody.innerHTML = cals.slice(0, 30).map(function (c) {
           var cid = c.id != null ? core.esc(String(c.id)) : '';
           var dt = core.fmtSpDateTime(c.ts || '');
           var accName = c.account_label || core.accountLabel(state, c.account_id || '');
+          var cm = (c.conversation_id && chatMetaMap[c.conversation_id]) || {};
+          var chatLbl = c.chat_label || cm.chat_label || cm.project_name || '—';
+          var repoLbl = cm.repo_name && cm.repo_name !== chatLbl ? (' · ' + cm.repo_name) : '';
           var poolLbl = c.pool === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
           var winLbl = (c.window_type === 'weekly' || c.window_type === '7d') ? 'Semanal' : '5h';
           var originPill = c.is_live_inference
@@ -339,15 +351,22 @@
           var prev = c.prev_remaining_pct != null ? Math.round(Number(c.prev_remaining_pct)) + '% → ' : '';
           var now = c.remaining_pct != null ? Math.round(Number(c.remaining_pct)) + '%' : '—';
           var delta = c.delta_pct != null ? ' (' + (Number(c.delta_pct) > 0 ? '+' : '') + Number(c.delta_pct).toFixed(1) + '%)' : '';
-          var errCell = c.is_live_inference
-            ? '<span class="p-subtle">Em andamento</span>'
-            : (c.inferred_error_pct != null
-                ? '<span class="p-pill ' + (Math.abs(Number(c.inferred_error_pct)) <= 4 ? 'p-pill-ok' : 'p-pill-warn') + '">' + (Math.abs(Number(c.inferred_error_pct)) <= 4 ? 'Precisa' : 'Ajustada') + '</span>'
-                : '<span class="p-subtle">Referência</span>');
+          var errCell = '<span class="p-subtle">Referência</span>';
+          if (c.is_live_inference) {
+            errCell = '<span class="p-subtle">Em andamento</span>';
+          } else if (c.inferred_error_pct != null) {
+            var absE = Math.abs(Number(c.inferred_error_pct));
+            var score = Math.max(0, Math.min(100, Math.round(100 - absE * 4)));
+            var grade = absE <= 1.5 ? 'Precisa' : absE <= 4 ? 'Muito boa' : 'Ajustada';
+            var pillCls = absE <= 4 ? 'p-pill-ok' : 'p-pill-warn';
+            var prevHint = c.inferred_remaining_pct != null ? ' <span class="p-subtle" style="font-size:12px">prev. ' + Number(c.inferred_remaining_pct).toFixed(1) + '%</span>' : '';
+            errCell = '<span class="p-pill ' + pillCls + '">' + grade + ' · ' + score + '/100</span>' + prevHint;
+          }
           return (
             '<tr' + (c.is_live_inference ? ' style="opacity:0.8"' : '') + '>' +
             '<td class="p-muted">' + core.esc(dt) + '</td>' +
             '<td>' + core.esc(accName) + '</td>' +
+            '<td>' + core.esc(chatLbl) + '<span class="p-subtle">' + core.esc(repoLbl) + '</span></td>' +
             '<td>' + core.esc(poolLbl + ' · ' + winLbl) + '</td>' +
             '<td>' + originPill + '</td>' +
             '<td><strong>' + core.esc(prev + now) + '</strong><span class="p-subtle">' + core.esc(delta) + '</span></td>' +

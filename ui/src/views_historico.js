@@ -27,8 +27,7 @@
       { k: '7d', label: '7d' },
       { k: '30d', label: '30d' },
       { k: '6m', label: '6m' },
-      { k: '12m', label: '12m' },
-      { k: 'all', label: 'Tudo' }
+      { k: '12m', label: '12m' }
     ];
     return (
       '<section class="p-panel p-stack-lg" id="hist-root">' +
@@ -248,13 +247,29 @@
     if (elS) elS.textContent = core.fmtUsd(totSav);
 
     var chartHours = root.querySelector('#hist-chart-hours');
-    if (chartHours) {
-      chartHours.innerHTML = _renderBarsSvg(months.map(function (m) { return { label: m.month_key || '', val: m.total_hours || 0 }; }));
-    }
     var chartSavings = root.querySelector('#hist-chart-savings');
+    var hSeries = months.map(function (m) { return { label: m.month_key || '', val: m.total_hours || 0 }; });
+    var sSeries = months.map(function (m) { return { label: m.month_key || '', val: m.total_savings_usd || 0 }; });
+    if (hSeries.length < 2 && rawRows.length) {
+      var byDay = {};
+      rawRows.forEach(function (r) {
+        var day = String(r.started_at || r.ended_at || '').slice(0, 10) || 'hoje';
+        if (!byDay[day]) byDay[day] = { h: 0, s: 0 };
+        byDay[day].h += Number(r.duration_sec || 0) / 3600;
+        byDay[day].s += Number(r.savings_usd || 0);
+      });
+      var days = Object.keys(byDay).sort().slice(-6);
+      if (days.length) {
+        hSeries = days.map(function (d) { return { label: d, val: Math.max(0.1, byDay[d].h) }; });
+        sSeries = days.map(function (d) { return { label: d, val: byDay[d].s }; });
+      }
+    }
+    if (chartHours) {
+      chartHours.innerHTML = _renderBarsSvg(hSeries);
+    }
     if (chartSavings) {
       var cum = 0;
-      chartSavings.innerHTML = _renderLineSvg(months.map(function (m) { cum += Number(m.total_savings_usd || 0); return { label: m.month_key || '', val: cum }; }));
+      chartSavings.innerHTML = _renderLineSvg(sSeries.map(function (m) { cum += Number(m.val || 0); return { label: m.label, val: cum }; }));
     }
     var chartMix = root.querySelector('#hist-chart-mix');
     var mixTotalEl = root.querySelector('#hist-mix-total');
@@ -317,7 +332,10 @@
           var usd = Number(t.total_usd ?? t.usd_equivalent ?? t.cost_usd ?? 0);
           var isErr = Boolean(t.is_error || t.status === 'error' || Number(t.tool_errors || 0) > 0);
           var resPill = isErr ? '<span class="p-pill p-pill-warn">Com ajuste</span>' : '<span class="p-pill p-pill-ok">1ª tentativa</span>';
-          var subBadge = isGroup && Number(t.task_count) > 1 ? ' <span class="p-pill p-pill-neutral">' + t.task_count + ' turnos</span>' : '';
+          var subCnt = Number(t.subagent_count || 0);
+          var subBadge = subCnt > 0
+            ? ' <span class="p-pill p-pill-brand">+' + subCnt + ' subagente' + (subCnt > 1 ? 's' : '') + '</span>'
+            : ' <span class="p-pill p-pill-neutral">Só principal</span>';
           return (
             '<tr>' +
             '<td class="p-muted">' + core.esc(dt) + '</td>' +

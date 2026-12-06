@@ -66,7 +66,7 @@
         <!-- 4 KPIs ESSENCIAIS -->
         <section id="hoje-kpi-grid" class="p-grid-4" aria-label="Resumo geral">
           <div class="p-panel p-panel-compact">
-            <div class="p-subtle" style="font-size:12px">Horas ativas</div>
+            <div class="p-subtle" style="font-size:12px">Horas ativas (30d)</div>
             <div id="kpi-active-hours" class="p-kpi-val tabular">—</div>
             <div id="kpi-active-sub" class="p-muted" style="font-size:12px;margin-top:2px">Sem contar pausas &gt; 10 min</div>
           </div>
@@ -519,6 +519,7 @@
       const pillTone = sev === 'danger' ? 'danger' : sev === 'warn' ? 'warn' : sev === 'ok' ? 'ok' : 'pred';
       const btnLabel = item.action_label || item.cta_label || 'Ver';
       const btnTarget = item.action_target || item.action || '';
+      const shortCta = item.title || btnLabel;
       return `
         <article class="p-insight-card">
           <div class="p-stack-sm">
@@ -526,11 +527,11 @@
               <span class="p-pill p-pill-${pillTone}">${core.esc(item.badge || 'Dica de uso')}</span>
               ${item.metric ? `<span class="p-subtle tabular" style="font-size:12px;font-weight:600">${core.esc(item.metric)}</span>` : ''}
             </div>
-            <p><strong style="color:var(--ink)">${core.esc(item.title || '')}</strong> — ${core.esc(item.body || item.message || '')}</p>
+            <p>${core.esc(item.body || item.message || '')}</p>
           </div>
           <div class="p-insight-foot">
-            <span class="p-insight-cta-text">${core.esc(btnLabel)}</span>
-            ${btnTarget ? `<button type="button" class="p-btn p-btn-xs" data-insight-action="${core.esc(btnTarget)}">Abrir</button>` : ''}
+            <span class="p-insight-cta-text p-truncate" title="${core.esc(shortCta)}">${core.esc(shortCta)}</span>
+            ${btnTarget ? `<button type="button" class="p-btn p-btn-xs" data-insight-action="${core.esc(btnTarget)}">${core.esc(btnLabel)}</button>` : ''}
           </div>
         </article>
       `;
@@ -571,20 +572,22 @@
     const concText = root.querySelector('#pool-concurrency-text');
     const concPill = root.querySelector('#pool-concurrency-pill');
     const conc = (globalState && (globalState.pool_concurrency || globalState.concurrency)) || {};
+    const rwGem = (globalState && globalState.predictions && globalState.predictions.runway_by_pool && globalState.predictions.runway_by_pool.gemini) || {};
     const activeChats = Number(conc.total_active_primary ?? conc.active_chats ?? 0);
     const workers = Number(conc.total_active_workers || 0);
-    const elevated = activeChats >= 2 || workers >= 2;
+    const showConc = activeChats >= 1 || workers >= 1;
     if (concCard) {
-      concCard.hidden = !elevated;
-      if (elevated) {
+      concCard.hidden = !showConc;
+      if (showConc) {
         if (concPill) {
           concPill.className = `p-pill ${activeChats >= 3 ? 'p-pill-warn' : 'p-pill-ok'}`;
           concPill.textContent = activeChats >= 3 ? 'Ritmo elevado' : 'Ritmo saudável';
         }
         if (concText) {
+          const vel = Number(rwGem.velocity_pct_per_hour_p50 || 0);
           const extra = workers > 0 ? ` (+${workers} subagente${workers > 1 ? 's' : ''})` : '';
-          const hint = conc.spillover_hint ? ` · ${conc.spillover_hint}` : '';
-          concText.innerHTML = `<strong style="color:var(--ink)">${activeChats} chats ativos nos últimos ${Number(conc.window_minutes || 15)} min</strong>${core.esc(extra)}${core.esc(hint)}`;
+          const velHtml = vel > 0 ? ` · consumo combinado de <strong class="tabular" style="color:var(--ink)">~${Math.round(vel)}% / hora</strong> no pool Gemini.` : '.';
+          concText.innerHTML = `<strong style="color:var(--ink)">${activeChats} chat${activeChats === 1 ? '' : 's'} ativo${activeChats === 1 ? '' : 's'} nos últimos ${Number(conc.window_minutes || 15)} min</strong>${core.esc(extra)}${velHtml}`;
         }
       }
     }
@@ -679,13 +682,13 @@
       if (!tasks.length) {
         taskList.innerHTML = `<div class="p-empty">Nenhuma tarefa registrada neste chat ainda.</div>`;
       } else {
-        const recent = tasks.slice(-5).reverse();
+        const recent = tasks.slice(-4).reverse();
         taskList.innerHTML = recent.map((t) => {
-          const tid = t.task_id || t.id || '';
-          const rating = Number(t.user_feedback || t.user_rating || 0);
           const title = t.checklist_step_title || t.summary || t.title || ns.copy.humanizeArchetype(t.task_archetype || t.archetype);
           const modName = core.modelLabel(t.model_id || t.model || '');
           const clock = _fmtClock(t.started_at || t.ended_at);
+          const subCount = Number(t.subagent_count || 0);
+          const agentScope = subCount > 0 ? `${subCount} subagente${subCount > 1 ? 's' : ''}` : 'Só principal';
           const isOk = !(Number(t.tool_errors || 0) > 0 || t.is_error);
           const qPct = Number(t.quota_5h_pct || t.estimated_quota_5h_pct || 0);
           const usd = Number(t.usd_equivalent ?? t.cost_usd ?? 0);
@@ -694,20 +697,13 @@
               <div style="min-width:0;flex:1">
                 <div class="p-truncate" style="font-size:12.5px;font-weight:600;color:var(--ink)">${core.esc(title)}</div>
                 <div class="p-subtle" style="font-size:12px;margin-top:2px">
-                  ${clock ? `${clock} · ` : ''}${core.esc(modName)} ·
-                  <span style="color:${isOk ? 'var(--ok)' : 'var(--warn)'}">${isOk ? '1ª tentativa' : 'Com ajuste'}</span>
+                  ${clock ? `${clock} · ` : ''}${core.esc(modName)} · ${agentScope} ·
+                  <span style="color:${isOk ? 'var(--ok)' : 'var(--warn)'}">${isOk ? '1ª tentativa' : '1 ajuste'}</span>
                 </div>
               </div>
-              <div class="p-row" style="gap:8px;flex-shrink:0">
-                <div class="tabular" style="text-align:right">
-                  <div style="font-size:12px;font-weight:600;color:${qPct >= 2.5 ? 'var(--warn)' : 'var(--ink)'}">${qPct > 0 ? `-${qPct.toFixed(1)}%` : core.fmtUsd(usd)}</div>
-                  ${qPct > 0 ? `<div class="p-subtle" style="font-size:12px">${core.fmtUsd(usd)}</div>` : ''}
-                </div>
-                ${tid ? `
-                  <div class="p-row" style="gap:2px">
-                    <button type="button" class="p-btn p-btn-ghost p-btn-xs ${rating > 0 ? 'active' : ''}" data-task-id="${core.esc(tid)}" data-task-feedback="1" title="Boa resposta">👍</button>
-                    <button type="button" class="p-btn p-btn-ghost p-btn-xs ${rating < 0 ? 'active' : ''}" data-task-id="${core.esc(tid)}" data-task-feedback="-1" title="Poderia melhorar">👎</button>
-                  </div>` : ''}
+              <div class="tabular" style="text-align:right;flex-shrink:0">
+                <div style="font-size:12px;font-weight:600;color:${qPct >= 2.5 ? 'var(--warn)' : 'var(--ink)'}">${qPct > 0 ? `-${qPct.toFixed(1)}%` : core.fmtUsd(usd)}</div>
+                ${qPct > 0 ? `<div class="p-subtle" style="font-size:12px">${core.fmtUsd(usd)}</div>` : ''}
               </div>
             </div>
           `;

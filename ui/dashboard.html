@@ -1788,7 +1788,7 @@ body {
         <!-- 4 KPIs ESSENCIAIS -->
         <section id="hoje-kpi-grid" class="p-grid-4" aria-label="Resumo geral">
           <div class="p-panel p-panel-compact">
-            <div class="p-subtle" style="font-size:12px">Horas ativas</div>
+            <div class="p-subtle" style="font-size:12px">Horas ativas (30d)</div>
             <div id="kpi-active-hours" class="p-kpi-val tabular">—</div>
             <div id="kpi-active-sub" class="p-muted" style="font-size:12px;margin-top:2px">Sem contar pausas &gt; 10 min</div>
           </div>
@@ -2241,6 +2241,7 @@ body {
       const pillTone = sev === 'danger' ? 'danger' : sev === 'warn' ? 'warn' : sev === 'ok' ? 'ok' : 'pred';
       const btnLabel = item.action_label || item.cta_label || 'Ver';
       const btnTarget = item.action_target || item.action || '';
+      const shortCta = item.title || btnLabel;
       return `
         <article class="p-insight-card">
           <div class="p-stack-sm">
@@ -2248,11 +2249,11 @@ body {
               <span class="p-pill p-pill-${pillTone}">${core.esc(item.badge || 'Dica de uso')}</span>
               ${item.metric ? `<span class="p-subtle tabular" style="font-size:12px;font-weight:600">${core.esc(item.metric)}</span>` : ''}
             </div>
-            <p><strong style="color:var(--ink)">${core.esc(item.title || '')}</strong> — ${core.esc(item.body || item.message || '')}</p>
+            <p>${core.esc(item.body || item.message || '')}</p>
           </div>
           <div class="p-insight-foot">
-            <span class="p-insight-cta-text">${core.esc(btnLabel)}</span>
-            ${btnTarget ? `<button type="button" class="p-btn p-btn-xs" data-insight-action="${core.esc(btnTarget)}">Abrir</button>` : ''}
+            <span class="p-insight-cta-text p-truncate" title="${core.esc(shortCta)}">${core.esc(shortCta)}</span>
+            ${btnTarget ? `<button type="button" class="p-btn p-btn-xs" data-insight-action="${core.esc(btnTarget)}">${core.esc(btnLabel)}</button>` : ''}
           </div>
         </article>
       `;
@@ -2293,20 +2294,22 @@ body {
     const concText = root.querySelector('#pool-concurrency-text');
     const concPill = root.querySelector('#pool-concurrency-pill');
     const conc = (globalState && (globalState.pool_concurrency || globalState.concurrency)) || {};
+    const rwGem = (globalState && globalState.predictions && globalState.predictions.runway_by_pool && globalState.predictions.runway_by_pool.gemini) || {};
     const activeChats = Number(conc.total_active_primary ?? conc.active_chats ?? 0);
     const workers = Number(conc.total_active_workers || 0);
-    const elevated = activeChats >= 2 || workers >= 2;
+    const showConc = activeChats >= 1 || workers >= 1;
     if (concCard) {
-      concCard.hidden = !elevated;
-      if (elevated) {
+      concCard.hidden = !showConc;
+      if (showConc) {
         if (concPill) {
           concPill.className = `p-pill ${activeChats >= 3 ? 'p-pill-warn' : 'p-pill-ok'}`;
           concPill.textContent = activeChats >= 3 ? 'Ritmo elevado' : 'Ritmo saudável';
         }
         if (concText) {
+          const vel = Number(rwGem.velocity_pct_per_hour_p50 || 0);
           const extra = workers > 0 ? ` (+${workers} subagente${workers > 1 ? 's' : ''})` : '';
-          const hint = conc.spillover_hint ? ` · ${conc.spillover_hint}` : '';
-          concText.innerHTML = `<strong style="color:var(--ink)">${activeChats} chats ativos nos últimos ${Number(conc.window_minutes || 15)} min</strong>${core.esc(extra)}${core.esc(hint)}`;
+          const velHtml = vel > 0 ? ` · consumo combinado de <strong class="tabular" style="color:var(--ink)">~${Math.round(vel)}% / hora</strong> no pool Gemini.` : '.';
+          concText.innerHTML = `<strong style="color:var(--ink)">${activeChats} chat${activeChats === 1 ? '' : 's'} ativo${activeChats === 1 ? '' : 's'} nos últimos ${Number(conc.window_minutes || 15)} min</strong>${core.esc(extra)}${velHtml}`;
         }
       }
     }
@@ -2401,13 +2404,13 @@ body {
       if (!tasks.length) {
         taskList.innerHTML = `<div class="p-empty">Nenhuma tarefa registrada neste chat ainda.</div>`;
       } else {
-        const recent = tasks.slice(-5).reverse();
+        const recent = tasks.slice(-4).reverse();
         taskList.innerHTML = recent.map((t) => {
-          const tid = t.task_id || t.id || '';
-          const rating = Number(t.user_feedback || t.user_rating || 0);
           const title = t.checklist_step_title || t.summary || t.title || ns.copy.humanizeArchetype(t.task_archetype || t.archetype);
           const modName = core.modelLabel(t.model_id || t.model || '');
           const clock = _fmtClock(t.started_at || t.ended_at);
+          const subCount = Number(t.subagent_count || 0);
+          const agentScope = subCount > 0 ? `${subCount} subagente${subCount > 1 ? 's' : ''}` : 'Só principal';
           const isOk = !(Number(t.tool_errors || 0) > 0 || t.is_error);
           const qPct = Number(t.quota_5h_pct || t.estimated_quota_5h_pct || 0);
           const usd = Number(t.usd_equivalent ?? t.cost_usd ?? 0);
@@ -2416,20 +2419,13 @@ body {
               <div style="min-width:0;flex:1">
                 <div class="p-truncate" style="font-size:12.5px;font-weight:600;color:var(--ink)">${core.esc(title)}</div>
                 <div class="p-subtle" style="font-size:12px;margin-top:2px">
-                  ${clock ? `${clock} · ` : ''}${core.esc(modName)} ·
-                  <span style="color:${isOk ? 'var(--ok)' : 'var(--warn)'}">${isOk ? '1ª tentativa' : 'Com ajuste'}</span>
+                  ${clock ? `${clock} · ` : ''}${core.esc(modName)} · ${agentScope} ·
+                  <span style="color:${isOk ? 'var(--ok)' : 'var(--warn)'}">${isOk ? '1ª tentativa' : '1 ajuste'}</span>
                 </div>
               </div>
-              <div class="p-row" style="gap:8px;flex-shrink:0">
-                <div class="tabular" style="text-align:right">
-                  <div style="font-size:12px;font-weight:600;color:${qPct >= 2.5 ? 'var(--warn)' : 'var(--ink)'}">${qPct > 0 ? `-${qPct.toFixed(1)}%` : core.fmtUsd(usd)}</div>
-                  ${qPct > 0 ? `<div class="p-subtle" style="font-size:12px">${core.fmtUsd(usd)}</div>` : ''}
-                </div>
-                ${tid ? `
-                  <div class="p-row" style="gap:2px">
-                    <button type="button" class="p-btn p-btn-ghost p-btn-xs ${rating > 0 ? 'active' : ''}" data-task-id="${core.esc(tid)}" data-task-feedback="1" title="Boa resposta">👍</button>
-                    <button type="button" class="p-btn p-btn-ghost p-btn-xs ${rating < 0 ? 'active' : ''}" data-task-id="${core.esc(tid)}" data-task-feedback="-1" title="Poderia melhorar">👎</button>
-                  </div>` : ''}
+              <div class="tabular" style="text-align:right;flex-shrink:0">
+                <div style="font-size:12px;font-weight:600;color:${qPct >= 2.5 ? 'var(--warn)' : 'var(--ink)'}">${qPct > 0 ? `-${qPct.toFixed(1)}%` : core.fmtUsd(usd)}</div>
+                ${qPct > 0 ? `<div class="p-subtle" style="font-size:12px">${core.fmtUsd(usd)}</div>` : ''}
               </div>
             </div>
           `;
@@ -2563,12 +2559,12 @@ body {
             <div class="p-row-between">
               <div class="p-row-actions">
                 <button type="button" id="sim-run-free-btn" class="p-btn p-btn-primary">Estimar agora (grátis)</button>
-                <button type="button" id="sim-run-ai-btn" class="p-btn p-btn-soft">Análise profunda com IA</button>
+                <button type="button" id="sim-run-ai-btn" class="p-btn" style="border-color:var(--pred-border);color:var(--pred)">Análise profunda com IA</button>
               </div>
-              <span id="sim-status-hint" class="p-subtle" style="font-size:12px">Cálculo instantâneo · 0 tokens gastos</span>
+              <span id="sim-status-hint" class="p-subtle" style="font-size:12px">Estimativa pronta · 0 tokens gastos</span>
             </div>
 
-            <div id="sim-result-box" class="p-stack" hidden></div>
+            <div id="sim-result-box" class="p-sub p-stack" hidden></div>
           </section>
         </div>
 
@@ -2700,8 +2696,9 @@ body {
     if (elConc) elConc.hidden = m !== 'concurrency';
   }
 
-  function _renderSimResult(root, data, mode) {
+  function _renderSimResult(ctx, root, data, mode) {
     const core = ns.core;
+    const copy = ns.copy;
     const box = root.querySelector('#sim-result-box');
     if (!box) return;
     box.hidden = false;
@@ -2716,7 +2713,7 @@ body {
         return `<tr><td><strong>${label}</strong></td><td>${core.esc(baseMin)}</td><td>${core.esc(projMin)}</td><td>${breach}</td></tr>`;
       }).join('');
       box.innerHTML = `
-        <div class="p-sub"><strong>Impacto de +${Number(data.hypothetical_chat_count || 0)} chat(s) em paralelo</strong></div>
+        <div class="p-row-between"><strong>Impacto de +${Number(data.hypothetical_chat_count || 0)} chat(s) em paralelo</strong><span class="p-pill p-pill-pred">Simulação</span></div>
         <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Pool</th><th>Autonomia atual</th><th>Autonomia projetada</th><th>Risco antes do reset</th></tr></thead><tbody class="tabular">${rows}</tbody></table></div>
       `;
       return;
@@ -2733,37 +2730,88 @@ body {
         </tr>
       `).join('');
       box.innerHTML = `
-        <div class="p-sub"><strong>Lote de ${data.items.length} tarefa(s)</strong> · Total estimado: <strong>${core.fmtUsd(totals.usd_p50 || 0)}</strong>${totals.quota_5h_p50 != null ? ` (~${Number(totals.quota_5h_p50).toFixed(1)}% da cota 5h)` : ''}</div>
+        <div class="p-row-between"><strong>Lote de ${data.items.length} tarefa(s) · Total: ${core.fmtUsd(totals.usd_p50 || 0)}${totals.quota_5h_p50 != null ? ` (~${Number(totals.quota_5h_p50).toFixed(1)}% cota 5h)` : ''}</strong><span class="p-pill p-pill-ok">Pronto</span></div>
         <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Tarefa</th><th>Modelo sugerido</th><th>Custo est.</th><th>Impacto 5h</th></tr></thead><tbody class="tabular">${rows}</tbody></table></div>
       `;
       return;
     }
 
+    const state = (ctx && ctx.state) || {};
+    const activeAcc = core.accountLabel(state, state.active_account_id);
+    const activeWins = core.getAccountQuotaWindows(state, state.active_account_id, 'gemini');
+    const curQuota = activeWins.win5h && activeWins.win5h.estimated_remaining_pct != null ? Number(activeWins.win5h.estimated_remaining_pct) : 100;
+
     const models = Array.isArray(data.models) ? data.models : [];
     const recId = data.recommended_model_id || '';
-    const recModelObj = models.find((m) => (m.model_id || m.model) === recId) || {};
-    const recName = data.recommended_model_name || recModelObj.display_name || core.modelLabel(recId);
-    const clsLabel = data.classification && data.classification.category_label ? ` (${data.classification.category_label})` : '';
-    const summaryText = `Melhor opção${clsLabel}: ${recName} · ${core.fmtUsd(recModelObj.usd_p50 ?? 0)} · ~${Number(recModelObj.quota_5h_p50 ?? 0).toFixed(1)}% da cota de 5h.`;
+    const recObj = models.find((m) => (m.model_id || m.model) === recId) || models[0] || {};
+    const recName = data.recommended_model_name || recObj.display_name || core.modelLabel(recId);
+    const q50 = Number(recObj.quota_5h_p50 ?? 0);
+    const q85 = Number(recObj.quota_5h_p85 ?? (q50 * 1.6));
+    const afterQuota = Math.max(0, curQuota - q50);
+    const fpRaw = recObj.first_pass_rate;
+    const fpPct = fpRaw != null ? Math.round(Number(fpRaw) <= 1 ? Number(fpRaw) * 100 : Number(fpRaw)) : 90;
+    const safeToRun = afterQuota >= 15;
 
-    const rowsHtml = models.map((m) => {
+    const rowsHtml = models.slice(0, 6).map((m) => {
       const mId = m.model_id || '';
       const isRec = Boolean(m.recommended) || (recId && mId === recId);
-      const fpRaw = m.first_pass_rate;
-      const fpPct = fpRaw != null ? (Number(fpRaw) <= 1 ? Number(fpRaw) * 100 : Number(fpRaw)) : NaN;
+      const mQ50 = Number(m.quota_5h_p50 ?? 0);
+      const mQ85 = Number(m.quota_5h_p85 ?? (mQ50 * 1.6));
+      const mFpRaw = m.first_pass_rate;
+      const mFp = mFpRaw != null ? Math.round(Number(mFpRaw) <= 1 ? Number(mFpRaw) * 100 : Number(mFpRaw)) : 85;
+      let verdictHtml = '<span class="p-pill p-pill-neutral">Alternativa</span>';
+      if (isRec) {
+        verdictHtml = '<span class="p-pill p-pill-brand">Melhor equilíbrio</span>';
+      } else if (mFp < 78) {
+        verdictHtml = '<span class="p-pill p-pill-warn">Risco de retrabalho</span>';
+      } else if (q50 > 0 && mQ50 > q50 * 1.25) {
+        verdictHtml = `<span class="p-pill p-pill-neutral">Custa ${(mQ50 / q50).toFixed(1)}x mais</span>`;
+      }
+      const fpColor = mFp >= 88 ? 'var(--ok)' : mFp < 78 ? 'var(--warn)' : 'var(--ink)';
       return `
         <tr>
-          <td><strong>${core.esc(m.display_name || core.modelLabel(mId))}</strong> ${isRec ? '<span class="p-pill p-pill-brand">Recomendado</span>' : ''}</td>
-          <td>${core.fmtUsd(m.usd_p50 ?? 0)}</td>
-          <td>${m.quota_5h_p50 != null ? `${Number(m.quota_5h_p50).toFixed(1)}%` : '—'}</td>
-          <td style="color:var(--ok);font-weight:600">${Number.isFinite(fpPct) ? `${Math.round(fpPct)}%` : '—'}</td>
+          <td>${isRec ? `<strong>${core.esc(m.display_name || core.modelLabel(mId))}</strong>` : core.esc(m.display_name || core.modelLabel(mId))}</td>
+          <td class="p-muted">${core.esc(copy.humanizeTier(m.tier || 'T2'))}</td>
+          <td>${isRec ? `<strong>${mQ50.toFixed(1)}%</strong>` : `${mQ50.toFixed(1)}%`}</td>
+          <td class="p-muted">${mQ85.toFixed(1)}%</td>
+          <td style="color:${fpColor};font-weight:600">${mFp}%</td>
+          <td>${verdictHtml}</td>
         </tr>
       `;
     }).join('');
 
     box.innerHTML = `
-      <div class="p-banner p-banner-brand"><div class="p-banner-body"><div class="p-banner-title">Resultado da simulação</div><div class="p-banner-text">${core.esc(summaryText)}</div></div></div>
-      ${rowsHtml ? `<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Modelo</th><th>Custo est.</th><th>Impacto 5h</th><th>Acerto est.</th></tr></thead><tbody class="tabular">${rowsHtml}</tbody></table></div>` : ''}
+      <div class="p-row-between">
+        <div>
+          <div class="p-subtle" style="font-size:12px">Recomendação para esta tarefa</div>
+          <div style="font-size:14px;font-weight:600;margin-top:2px">
+            Usar <span style="color:var(--brand-ink)">${core.esc(recName)}</span> na conta ${core.esc(activeAcc)} · ${safeToRun ? 'cabe com folga antes do reset' : 'considere aliviar ou trocar de conta'}
+          </div>
+        </div>
+        <span class="p-pill ${safeToRun ? 'p-pill-ok' : 'p-pill-warn'}">${safeToRun ? 'Seguro para rodar' : 'Atenção de cota'}</span>
+      </div>
+      <div class="p-grid-3" style="gap:10px">
+        <div class="p-panel p-panel-compact">
+          <div class="p-subtle" style="font-size:12px">Custo esperado na cota 5h</div>
+          <div class="tabular" style="font-size:18px;font-weight:600;margin-top:3px">${q50.toFixed(1)}% <span class="p-subtle" style="font-size:12px;font-weight:400">até ${q85.toFixed(1)}% se complicar</span></div>
+        </div>
+        <div class="p-panel p-panel-compact">
+          <div class="p-subtle" style="font-size:12px">Cota depois de rodar</div>
+          <div class="tabular" style="font-size:18px;font-weight:600;margin-top:3px">${afterQuota.toFixed(1)}% <span style="font-size:12px;font-weight:400;color:${safeToRun ? 'var(--ok)' : 'var(--warn)'}">${safeToRun ? 'folga confortável' : 'perto do limite'}</span></div>
+        </div>
+        <div class="p-panel p-panel-compact">
+          <div class="p-subtle" style="font-size:12px">Chance de acertar de 1ª</div>
+          <div class="tabular" style="font-size:18px;font-weight:600;margin-top:3px;color:${fpPct >= 85 ? 'var(--ok)' : 'var(--warn)'}">${fpPct}%</div>
+        </div>
+      </div>
+      ${rowsHtml ? `
+        <div class="p-table-wrap">
+          <table class="p-table">
+            <thead><tr><th>Modelo</th><th>Perfil</th><th>Custo típico</th><th>Se complicar</th><th>Acerto 1ª</th><th>Veredito</th></tr></thead>
+            <tbody class="tabular">${rowsHtml}</tbody>
+          </table>
+        </div>
+      ` : ''}
     `;
   }
 
@@ -2963,12 +3011,14 @@ body {
       if (!accounts.length) {
         tracksEl.innerHTML = `<div class="p-empty">Cadastre suas contas para ver a previsão de cada ciclo.</div>`;
       } else {
-        tracksEl.innerHTML = accounts.map((acc) => {
+        const trackItems = [];
+        accounts.forEach((acc) => {
           const accId = acc.id || acc.account_id || '';
           const accName = acc.label || acc.name || accId;
           const isActive = accId === activeId;
           const wins = core.getAccountQuotaWindows(globalState, accId, 'gemini');
           const win5h = wins.win5h || {};
+          const winWk = wins.winWeekly || {};
           const pct = win5h.estimated_remaining_pct != null ? Number(win5h.estimated_remaining_pct) : 0;
           const rw = isActive ? (predRunway.gemini || {}) : {};
           const rwInfo = copy.humanizeRunway(rw, win5h);
@@ -2977,19 +3027,42 @@ body {
           const fillColor = rwInfo.tone === 'danger' ? 'var(--danger)' : rwInfo.tone === 'warn' ? 'var(--warn)' : 'var(--ok)';
           const hoursLeft = Number(rw.hours_to_reset);
           const markerLeft = Number.isFinite(hoursLeft) && hoursLeft > 0 ? Math.max(12, Math.min(94, 100 - (hoursLeft / 5) * 100)) : 0;
-          return `
+          const hintHtml = (isActive && (rwInfo.tone === 'warn' || rwInfo.tone === 'danger'))
+            ? `<div class="p-subtle">Acaba antes do reset se mantiver o ritmo pesado. Alternativa: Claude/GPT ou outra conta reserva.</div>`
+            : '';
+          trackItems.push(`
             <div class="p-stack-sm" style="font-size:12px">
               <div class="p-row-between">
                 <strong>${core.esc(accName)} · Gemini 5h</strong>
-                <span class="tabular" style="color:${fillColor};font-weight:600">${core.esc(rwInfo.text)} · ${core.esc(resetInfo.text)}</span>
+                <span class="tabular" style="color:${fillColor};font-weight:600">${core.esc(rwInfo.text)} · ${isActive ? core.esc(resetInfo.text) : 'Pronta de reserva'}</span>
               </div>
               <div class="p-runway-track">
                 <div class="p-runway-bar" style="width:${Math.max(0, Math.min(100, pct))}%;background:${fillColor}"></div>
                 ${markerLeft > 0 ? `<div class="p-runway-marker" style="left:${markerLeft.toFixed(0)}%" title="Horário estimado de renovação"></div>` : ''}
               </div>
+              ${hintHtml}
             </div>
-          `;
-        }).join('');
+          `);
+          if (isActive && winWk.estimated_remaining_pct != null) {
+            const wkPct = Math.max(0, Math.min(100, Number(winWk.estimated_remaining_pct)));
+            const wkReset = copy.humanizeReset(winWk);
+            const wkDays = Number(rw.weekly_days_to_exhaust_p50 || 0);
+            const wkDur = wkDays > 0 ? `Dura ~${wkDays.toFixed(1)}d` : `${Math.round(wkPct)}% restante`;
+            trackItems.push(`
+              <div class="p-stack-sm" style="font-size:12px">
+                <div class="p-row-between">
+                  <strong>${core.esc(accName)} · Semanal</strong>
+                  <span class="tabular" style="color:${wkPct <= 20 ? 'var(--warn)' : 'var(--ok)'};font-weight:600">${core.esc(wkDur)} · ${core.esc(wkReset.text)}</span>
+                </div>
+                <div class="p-runway-track">
+                  <div class="p-runway-bar" style="width:${wkPct}%;background:var(--brand)"></div>
+                  <div class="p-runway-marker" style="left:90%" title="Renovação semanal"></div>
+                </div>
+              </div>
+            `);
+          }
+        });
+        tracksEl.innerHTML = trackItems.join('');
       }
     }
 
@@ -3115,7 +3188,7 @@ body {
           const res = await ctx.transport.simulatePrompt(payload);
           const hint = root.querySelector('#sim-status-hint');
           if (hint) hint.textContent = useAi ? 'Refinado com análise profunda' : 'Recalculado agora · 0 tokens gastos';
-          _renderSimResult(root, res || {}, mode);
+          _renderSimResult(ctx, root, res || {}, mode);
         } catch (err) {
           if (ctx.showToast) ctx.showToast({ title: 'Falha na simulação', body: String(err.message || err), tone: 'danger' });
         } finally {
@@ -3199,8 +3272,7 @@ body {
       { k: '7d', label: '7d' },
       { k: '30d', label: '30d' },
       { k: '6m', label: '6m' },
-      { k: '12m', label: '12m' },
-      { k: 'all', label: 'Tudo' }
+      { k: '12m', label: '12m' }
     ];
     return (
       '<section class="p-panel p-stack-lg" id="hist-root">' +
@@ -3420,13 +3492,29 @@ body {
     if (elS) elS.textContent = core.fmtUsd(totSav);
 
     var chartHours = root.querySelector('#hist-chart-hours');
-    if (chartHours) {
-      chartHours.innerHTML = _renderBarsSvg(months.map(function (m) { return { label: m.month_key || '', val: m.total_hours || 0 }; }));
-    }
     var chartSavings = root.querySelector('#hist-chart-savings');
+    var hSeries = months.map(function (m) { return { label: m.month_key || '', val: m.total_hours || 0 }; });
+    var sSeries = months.map(function (m) { return { label: m.month_key || '', val: m.total_savings_usd || 0 }; });
+    if (hSeries.length < 2 && rawRows.length) {
+      var byDay = {};
+      rawRows.forEach(function (r) {
+        var day = String(r.started_at || r.ended_at || '').slice(0, 10) || 'hoje';
+        if (!byDay[day]) byDay[day] = { h: 0, s: 0 };
+        byDay[day].h += Number(r.duration_sec || 0) / 3600;
+        byDay[day].s += Number(r.savings_usd || 0);
+      });
+      var days = Object.keys(byDay).sort().slice(-6);
+      if (days.length) {
+        hSeries = days.map(function (d) { return { label: d, val: Math.max(0.1, byDay[d].h) }; });
+        sSeries = days.map(function (d) { return { label: d, val: byDay[d].s }; });
+      }
+    }
+    if (chartHours) {
+      chartHours.innerHTML = _renderBarsSvg(hSeries);
+    }
     if (chartSavings) {
       var cum = 0;
-      chartSavings.innerHTML = _renderLineSvg(months.map(function (m) { cum += Number(m.total_savings_usd || 0); return { label: m.month_key || '', val: cum }; }));
+      chartSavings.innerHTML = _renderLineSvg(sSeries.map(function (m) { cum += Number(m.val || 0); return { label: m.label, val: cum }; }));
     }
     var chartMix = root.querySelector('#hist-chart-mix');
     var mixTotalEl = root.querySelector('#hist-mix-total');
@@ -3489,7 +3577,10 @@ body {
           var usd = Number(t.total_usd ?? t.usd_equivalent ?? t.cost_usd ?? 0);
           var isErr = Boolean(t.is_error || t.status === 'error' || Number(t.tool_errors || 0) > 0);
           var resPill = isErr ? '<span class="p-pill p-pill-warn">Com ajuste</span>' : '<span class="p-pill p-pill-ok">1ª tentativa</span>';
-          var subBadge = isGroup && Number(t.task_count) > 1 ? ' <span class="p-pill p-pill-neutral">' + t.task_count + ' turnos</span>' : '';
+          var subCnt = Number(t.subagent_count || 0);
+          var subBadge = subCnt > 0
+            ? ' <span class="p-pill p-pill-brand">+' + subCnt + ' subagente' + (subCnt > 1 ? 's' : '') + '</span>'
+            : ' <span class="p-pill p-pill-neutral">Só principal</span>';
           return (
             '<tr>' +
             '<td class="p-muted">' + core.esc(dt) + '</td>' +
@@ -3563,7 +3654,7 @@ body {
       '    </div>' +
       '    <div class="p-table-wrap">' +
       '      <table class="p-table">' +
-      '        <thead><tr><th>Horário</th><th>Conta</th><th>Pool / Ciclo</th><th>Origem</th><th>Antes → Agora</th><th>Acertividade</th><th>Ação</th></tr></thead>' +
+      '        <thead><tr><th>Horário</th><th>Conta</th><th>Chat / Projeto</th><th>Pool / Ciclo</th><th>Origem</th><th>Antes → Agora</th><th>Acertividade</th><th>Ação</th></tr></thead>' +
       '        <tbody id="contas-cal-tbody" class="tabular"></tbody>' +
       '      </table>' +
       '    </div>' +
@@ -3811,6 +3902,14 @@ body {
       }
     }
 
+    var quickPct = root.querySelector('#contas-quick-pct');
+    if (quickPct && !quickPct.value && activeId) {
+      var curW = core.getAccountQuotaWindows(state, activeId, 'gemini');
+      if (curW.win5h && curW.win5h.estimated_remaining_pct != null) {
+        quickPct.value = String(Math.round(Number(curW.win5h.estimated_remaining_pct)));
+      }
+    }
+
     var accPctEl = root.querySelector('#contas-acc-pct');
     var accMetaEl = root.querySelector('#contas-acc-meta');
     var accSum = state.inference_accuracy_summary || {};
@@ -3836,12 +3935,16 @@ body {
     var tbody = root.querySelector('#contas-cal-tbody');
     if (tbody) {
       if (!cals.length) {
-        tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="text-align:center;padding:16px">Nenhuma conferência registrada ainda.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="8" class="p-muted" style="text-align:center;padding:16px">Nenhuma conferência registrada ainda.</td></tr>';
       } else {
+        var chatMetaMap = state.chat_meta_by_id || {};
         tbody.innerHTML = cals.slice(0, 30).map(function (c) {
           var cid = c.id != null ? core.esc(String(c.id)) : '';
           var dt = core.fmtSpDateTime(c.ts || '');
           var accName = c.account_label || core.accountLabel(state, c.account_id || '');
+          var cm = (c.conversation_id && chatMetaMap[c.conversation_id]) || {};
+          var chatLbl = c.chat_label || cm.chat_label || cm.project_name || '—';
+          var repoLbl = cm.repo_name && cm.repo_name !== chatLbl ? (' · ' + cm.repo_name) : '';
           var poolLbl = c.pool === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
           var winLbl = (c.window_type === 'weekly' || c.window_type === '7d') ? 'Semanal' : '5h';
           var originPill = c.is_live_inference
@@ -3850,15 +3953,22 @@ body {
           var prev = c.prev_remaining_pct != null ? Math.round(Number(c.prev_remaining_pct)) + '% → ' : '';
           var now = c.remaining_pct != null ? Math.round(Number(c.remaining_pct)) + '%' : '—';
           var delta = c.delta_pct != null ? ' (' + (Number(c.delta_pct) > 0 ? '+' : '') + Number(c.delta_pct).toFixed(1) + '%)' : '';
-          var errCell = c.is_live_inference
-            ? '<span class="p-subtle">Em andamento</span>'
-            : (c.inferred_error_pct != null
-                ? '<span class="p-pill ' + (Math.abs(Number(c.inferred_error_pct)) <= 4 ? 'p-pill-ok' : 'p-pill-warn') + '">' + (Math.abs(Number(c.inferred_error_pct)) <= 4 ? 'Precisa' : 'Ajustada') + '</span>'
-                : '<span class="p-subtle">Referência</span>');
+          var errCell = '<span class="p-subtle">Referência</span>';
+          if (c.is_live_inference) {
+            errCell = '<span class="p-subtle">Em andamento</span>';
+          } else if (c.inferred_error_pct != null) {
+            var absE = Math.abs(Number(c.inferred_error_pct));
+            var score = Math.max(0, Math.min(100, Math.round(100 - absE * 4)));
+            var grade = absE <= 1.5 ? 'Precisa' : absE <= 4 ? 'Muito boa' : 'Ajustada';
+            var pillCls = absE <= 4 ? 'p-pill-ok' : 'p-pill-warn';
+            var prevHint = c.inferred_remaining_pct != null ? ' <span class="p-subtle" style="font-size:12px">prev. ' + Number(c.inferred_remaining_pct).toFixed(1) + '%</span>' : '';
+            errCell = '<span class="p-pill ' + pillCls + '">' + grade + ' · ' + score + '/100</span>' + prevHint;
+          }
           return (
             '<tr' + (c.is_live_inference ? ' style="opacity:0.8"' : '') + '>' +
             '<td class="p-muted">' + core.esc(dt) + '</td>' +
             '<td>' + core.esc(accName) + '</td>' +
+            '<td>' + core.esc(chatLbl) + '<span class="p-subtle">' + core.esc(repoLbl) + '</span></td>' +
             '<td>' + core.esc(poolLbl + ' · ' + winLbl) + '</td>' +
             '<td>' + originPill + '</td>' +
             '<td><strong>' + core.esc(prev + now) + '</strong><span class="p-subtle">' + core.esc(delta) + '</span></td>' +
@@ -3902,15 +4012,11 @@ body {
       '        </div>' +
       '        <div class="p-setting-row">' +
       '          <div><div style="font-size:12.5px;font-weight:600">Atalho global do Popup</div><div class="p-subtle" style="font-size:12px">Mostra ou oculta a janela em qualquer tela</div></div>' +
-      '          <div class="p-row" style="gap:8px"><label class="p-switch"><input type="checkbox" id="set-globalHotkeyEnabled"><span class="p-switch-track"></span></label><input class="p-input tabular" id="set-globalHotkey" style="width:118px;text-align:center" placeholder="Ctrl+Alt+P"></div>' +
+      '          <input class="p-input tabular" id="set-globalHotkey" style="width:118px;text-align:center" placeholder="Ctrl+Alt+P">' +
       '        </div>' +
       '        <div class="p-setting-row">' +
       '          <div><div style="font-size:12.5px;font-weight:600">Resumo discreto no chat</div><div class="p-subtle" style="font-size:12px">Exibe aviso compacto quando houver desalinhamento</div></div>' +
       '          <select class="p-select" id="set-inlineFooterMode"><option value="off">Desligado</option><option value="compact">Só em alertas</option><option value="always">Sempre</option></select>' +
-      '        </div>' +
-      '        <div class="p-setting-row">' +
-      '          <div><div style="font-size:12.5px;font-weight:600">Alertas proativos</div><div class="p-subtle" style="font-size:12px">Frequência de avisos de otimização</div></div>' +
-      '          <select class="p-select" id="set-proactiveNotificationMode"><option value="always">Sempre</option><option value="smart">Inteligentes</option><option value="quiet">Silencioso</option></select>' +
       '        </div>' +
       '      </div>' +
       '      <div style="display:flex;justify-content:flex-end">' +
@@ -3940,19 +4046,21 @@ body {
       '    <div class="p-grid-2">' +
       '      <div class="p-sub p-stack-sm">' +
       '        <div style="font-size:12px;font-weight:600">Alertas de agora (reativos)</div>' +
-      '        <label class="p-setting-row" style="font-size:12px"><span>Cota 5h ou semanal baixa</span><input type="checkbox" id="set-notif-quota" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Cota 5h ou semanal baixa (aviso 25% · crítico 10%)</span><input type="checkbox" id="set-notif-quota" checked></label>' +
       '        <label class="p-setting-row" style="font-size:12px"><span>Chat na zona de compactação (≥ 75%)</span><input type="checkbox" id="set-notif-ctx" checked></label>' +
       '        <label class="p-setting-row" style="font-size:12px"><span>Modelo acima do necessário para a tarefa</span><input type="checkbox" id="set-notif-overkill" checked></label>' +
       '        <label class="p-setting-row" style="font-size:12px"><span>Atividade detectada após cota 0%</span><input type="checkbox" id="set-notif-anomaly" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Lembrar de calibrar cota antiga</span><input type="checkbox" id="set-notif-stale" checked></label>' +
       '      </div>' +
       '      <div class="p-sub p-stack-sm" style="border-color:var(--pred-border)">' +
       '        <div class="p-row-between"><span style="font-size:12px;font-weight:600;color:var(--pred)">Alertas antecipados (previsões)</span><span class="p-pill p-pill-pred">Inteligente</span></div>' +
       '        <label class="p-setting-row" style="font-size:12px"><span>Cota pode acabar antes do reset</span><input type="checkbox" id="set-pred-runway" checked></label>' +
       '        <label class="p-setting-row" style="font-size:12px"><span>Cota sobrando perto de expirar</span><input type="checkbox" id="set-pred-surplus" checked></label>' +
-      '        <label class="p-setting-row" style="font-size:12px"><span>Aviso antecipado de /compact</span><input type="checkbox" id="set-pred-compact" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Aviso antecipado de /compact (turnos restantes)</span><input type="checkbox" id="set-pred-compact" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Possível loop de retrabalho detectado</span><input type="checkbox" id="set-pred-rework" checked></label>' +
       '        <div class="p-setting-row" style="font-size:12px;padding-top:4px">' +
-      '          <span class="p-muted">Som de alerta</span>' +
-      '          <div class="p-row" style="gap:6px"><select class="p-select" id="set-soundPreset"><option value="soft">Suave</option><option value="chime">Sino</option><option value="double">Duplo</option><option value="none">Silencioso</option></select><input type="range" id="set-soundVolume" class="p-range" style="width:76px" min="0" max="100" value="55"></div>' +
+      '          <span class="p-muted">Som e Não Perturbe (22:00–08:00)</span>' +
+      '          <select class="p-select" id="set-soundPreset"><option value="soft">Chime suave · 50%</option><option value="double">Duplo · 55%</option><option value="chime">Sino · 50%</option><option value="none">Silencioso</option></select>' +
       '        </div>' +
       '      </div>' +
       '    </div>' +
@@ -3987,18 +4095,19 @@ body {
   function _collectSettingsPayload(root, ctx) {
     var curNotif = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
     var curPred = (ctx.state && ctx.state.settings && ctx.state.settings.predictor) || {};
-    var volPct = Number((root.querySelector('#set-soundVolume') || {}).value || 55);
+    var hotkeyVal = String((root.querySelector('#set-globalHotkey') || {}).value || '').trim();
+    var soundPreset = (root.querySelector('#set-soundPreset') || {}).value || 'soft';
     return {
       themeMode: (root.querySelector('#set-themeMode') || {}).value || 'auto',
       lambdaProfile: (root.querySelector('#set-lambdaProfile') || {}).value || 'balanced',
-      inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'always',
-      proactiveNotificationMode: (root.querySelector('#set-proactiveNotificationMode') || {}).value || 'always',
+      inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'compact',
       autoLaunchPopup: Boolean((root.querySelector('#set-autoLaunchPopup') || {}).checked),
-      globalHotkeyEnabled: Boolean((root.querySelector('#set-globalHotkeyEnabled') || {}).checked),
-      globalHotkey: (root.querySelector('#set-globalHotkey') || {}).value || 'Ctrl+Alt+P',
+      globalHotkeyEnabled: Boolean(hotkeyVal),
+      globalHotkey: hotkeyVal || 'Ctrl+Alt+P',
       notifications: Object.assign({}, curNotif, {
-        soundPreset: (root.querySelector('#set-soundPreset') || {}).value || 'soft',
-        soundVolume: Math.max(0, Math.min(1, volPct / 100))
+        soundEnabled: soundPreset !== 'none',
+        soundPreset: soundPreset,
+        soundVolume: soundPreset === 'double' ? 0.55 : 0.5
       }),
       predictor: Object.assign({}, curPred, {
         llmRefinerEnabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked),
@@ -4672,11 +4781,7 @@ body {
     };
 
     function applyTheme(mode) {
-      var resolved = core.applyThemePreference(mode || 'auto', hostTheme);
-      rootEl.querySelectorAll('[data-hdr-theme]').forEach(function (b) {
-        b.classList.toggle('active', b.getAttribute('data-hdr-theme') === resolved);
-      });
-      return resolved;
+      return core.applyThemePreference(mode || 'auto', hostTheme);
     }
     ctx.applyTheme = applyTheme;
 
@@ -4699,10 +4804,6 @@ body {
       '        <span class="p-muted">Modo Simples</span>' +
       '        <span class="p-mode-tag">Avançado em breve</span>' +
       '      </button>' +
-      '      <div class="p-seg" role="group" aria-label="Tema">' +
-      '        <button type="button" class="p-seg-btn" data-hdr-theme="light">Claro</button>' +
-      '        <button type="button" class="p-seg-btn" data-hdr-theme="dark">Escuro</button>' +
-      '      </div>' +
       '      <button type="button" class="p-btn p-btn-sm" id="hdr-alerts-btn" aria-label="Abrir central de alertas">' +
       '        <span>Alertas</span>' +
       '        <span class="p-alert-count tabular is-zero" id="hdr-alerts-count">0</span>' +
@@ -4889,16 +4990,6 @@ body {
         if (slot && slot.scrollIntoView) slot.scrollIntoView({ behavior: 'smooth', block: 'center' });
       });
     }
-
-    rootEl.addEventListener('click', function (e) {
-      var thBtn = e.target.closest('[data-hdr-theme]');
-      if (thBtn) {
-        var next = thBtn.getAttribute('data-hdr-theme') || 'dark';
-        applyTheme(next);
-        if (ctx.state && ctx.state.settings) ctx.state.settings.themeMode = next;
-        transport.updateSettings({ themeMode: next }).catch(function () {});
-      }
-    });
 
     var alertsBtn = rootEl.querySelector('#hdr-alerts-btn');
     if (alertsBtn) alertsBtn.addEventListener('click', ctx.openAlertsDrawer);

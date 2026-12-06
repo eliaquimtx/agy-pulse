@@ -62,11 +62,7 @@
     };
 
     function applyTheme(mode) {
-      var resolved = core.applyThemePreference(mode || 'auto', hostTheme);
-      rootEl.querySelectorAll('[data-hdr-theme]').forEach(function (b) {
-        b.classList.toggle('active', b.getAttribute('data-hdr-theme') === resolved);
-      });
-      return resolved;
+      return core.applyThemePreference(mode || 'auto', hostTheme);
     }
     ctx.applyTheme = applyTheme;
 
@@ -89,10 +85,6 @@
       '        <span class="p-muted">Modo Simples</span>' +
       '        <span class="p-mode-tag">Avançado em breve</span>' +
       '      </button>' +
-      '      <div class="p-seg" role="group" aria-label="Tema">' +
-      '        <button type="button" class="p-seg-btn" data-hdr-theme="light">Claro</button>' +
-      '        <button type="button" class="p-seg-btn" data-hdr-theme="dark">Escuro</button>' +
-      '      </div>' +
       '      <button type="button" class="p-btn p-btn-sm" id="hdr-alerts-btn" aria-label="Abrir central de alertas">' +
       '        <span>Alertas</span>' +
       '        <span class="p-alert-count tabular is-zero" id="hdr-alerts-count">0</span>' +
@@ -279,16 +271,6 @@
         if (slot && slot.scrollIntoView) slot.scrollIntoView({ behavior: 'smooth', block: 'center' });
       });
     }
-
-    rootEl.addEventListener('click', function (e) {
-      var thBtn = e.target.closest('[data-hdr-theme]');
-      if (thBtn) {
-        var next = thBtn.getAttribute('data-hdr-theme') || 'dark';
-        applyTheme(next);
-        if (ctx.state && ctx.state.settings) ctx.state.settings.themeMode = next;
-        transport.updateSettings({ themeMode: next }).catch(function () {});
-      }
-    });
 
     var alertsBtn = rootEl.querySelector('#hdr-alerts-btn');
     if (alertsBtn) alertsBtn.addEventListener('click', ctx.openAlertsDrawer);

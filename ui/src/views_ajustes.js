@@ -25,15 +25,11 @@
       '        </div>' +
       '        <div class="p-setting-row">' +
       '          <div><div style="font-size:12.5px;font-weight:600">Atalho global do Popup</div><div class="p-subtle" style="font-size:12px">Mostra ou oculta a janela em qualquer tela</div></div>' +
-      '          <div class="p-row" style="gap:8px"><label class="p-switch"><input type="checkbox" id="set-globalHotkeyEnabled"><span class="p-switch-track"></span></label><input class="p-input tabular" id="set-globalHotkey" style="width:118px;text-align:center" placeholder="Ctrl+Alt+P"></div>' +
+      '          <input class="p-input tabular" id="set-globalHotkey" style="width:118px;text-align:center" placeholder="Ctrl+Alt+P">' +
       '        </div>' +
       '        <div class="p-setting-row">' +
       '          <div><div style="font-size:12.5px;font-weight:600">Resumo discreto no chat</div><div class="p-subtle" style="font-size:12px">Exibe aviso compacto quando houver desalinhamento</div></div>' +
       '          <select class="p-select" id="set-inlineFooterMode"><option value="off">Desligado</option><option value="compact">Só em alertas</option><option value="always">Sempre</option></select>' +
-      '        </div>' +
-      '        <div class="p-setting-row">' +
-      '          <div><div style="font-size:12.5px;font-weight:600">Alertas proativos</div><div class="p-subtle" style="font-size:12px">Frequência de avisos de otimização</div></div>' +
-      '          <select class="p-select" id="set-proactiveNotificationMode"><option value="always">Sempre</option><option value="smart">Inteligentes</option><option value="quiet">Silencioso</option></select>' +
       '        </div>' +
       '      </div>' +
       '      <div style="display:flex;justify-content:flex-end">' +
@@ -63,19 +59,21 @@
       '    <div class="p-grid-2">' +
       '      <div class="p-sub p-stack-sm">' +
       '        <div style="font-size:12px;font-weight:600">Alertas de agora (reativos)</div>' +
-      '        <label class="p-setting-row" style="font-size:12px"><span>Cota 5h ou semanal baixa</span><input type="checkbox" id="set-notif-quota" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Cota 5h ou semanal baixa (aviso 25% · crítico 10%)</span><input type="checkbox" id="set-notif-quota" checked></label>' +
       '        <label class="p-setting-row" style="font-size:12px"><span>Chat na zona de compactação (≥ 75%)</span><input type="checkbox" id="set-notif-ctx" checked></label>' +
       '        <label class="p-setting-row" style="font-size:12px"><span>Modelo acima do necessário para a tarefa</span><input type="checkbox" id="set-notif-overkill" checked></label>' +
       '        <label class="p-setting-row" style="font-size:12px"><span>Atividade detectada após cota 0%</span><input type="checkbox" id="set-notif-anomaly" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Lembrar de calibrar cota antiga</span><input type="checkbox" id="set-notif-stale" checked></label>' +
       '      </div>' +
       '      <div class="p-sub p-stack-sm" style="border-color:var(--pred-border)">' +
       '        <div class="p-row-between"><span style="font-size:12px;font-weight:600;color:var(--pred)">Alertas antecipados (previsões)</span><span class="p-pill p-pill-pred">Inteligente</span></div>' +
       '        <label class="p-setting-row" style="font-size:12px"><span>Cota pode acabar antes do reset</span><input type="checkbox" id="set-pred-runway" checked></label>' +
       '        <label class="p-setting-row" style="font-size:12px"><span>Cota sobrando perto de expirar</span><input type="checkbox" id="set-pred-surplus" checked></label>' +
-      '        <label class="p-setting-row" style="font-size:12px"><span>Aviso antecipado de /compact</span><input type="checkbox" id="set-pred-compact" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Aviso antecipado de /compact (turnos restantes)</span><input type="checkbox" id="set-pred-compact" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Possível loop de retrabalho detectado</span><input type="checkbox" id="set-pred-rework" checked></label>' +
       '        <div class="p-setting-row" style="font-size:12px;padding-top:4px">' +
-      '          <span class="p-muted">Som de alerta</span>' +
-      '          <div class="p-row" style="gap:6px"><select class="p-select" id="set-soundPreset"><option value="soft">Suave</option><option value="chime">Sino</option><option value="double">Duplo</option><option value="none">Silencioso</option></select><input type="range" id="set-soundVolume" class="p-range" style="width:76px" min="0" max="100" value="55"></div>' +
+      '          <span class="p-muted">Som e Não Perturbe (22:00–08:00)</span>' +
+      '          <select class="p-select" id="set-soundPreset"><option value="soft">Chime suave · 50%</option><option value="double">Duplo · 55%</option><option value="chime">Sino · 50%</option><option value="none">Silencioso</option></select>' +
       '        </div>' +
       '      </div>' +
       '    </div>' +
@@ -110,18 +108,19 @@
   function _collectSettingsPayload(root, ctx) {
     var curNotif = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
     var curPred = (ctx.state && ctx.state.settings && ctx.state.settings.predictor) || {};
-    var volPct = Number((root.querySelector('#set-soundVolume') || {}).value || 55);
+    var hotkeyVal = String((root.querySelector('#set-globalHotkey') || {}).value || '').trim();
+    var soundPreset = (root.querySelector('#set-soundPreset') || {}).value || 'soft';
     return {
       themeMode: (root.querySelector('#set-themeMode') || {}).value || 'auto',
       lambdaProfile: (root.querySelector('#set-lambdaProfile') || {}).value || 'balanced',
-      inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'always',
-      proactiveNotificationMode: (root.querySelector('#set-proactiveNotificationMode') || {}).value || 'always',
+      inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'compact',
       autoLaunchPopup: Boolean((root.querySelector('#set-autoLaunchPopup') || {}).checked),
-      globalHotkeyEnabled: Boolean((root.querySelector('#set-globalHotkeyEnabled') || {}).checked),
-      globalHotkey: (root.querySelector('#set-globalHotkey') || {}).value || 'Ctrl+Alt+P',
+      globalHotkeyEnabled: Boolean(hotkeyVal),
+      globalHotkey: hotkeyVal || 'Ctrl+Alt+P',
       notifications: Object.assign({}, curNotif, {
-        soundPreset: (root.querySelector('#set-soundPreset') || {}).value || 'soft',
-        soundVolume: Math.max(0, Math.min(1, volPct / 100))
+        soundEnabled: soundPreset !== 'none',
+        soundPreset: soundPreset,
+        soundVolume: soundPreset === 'double' ? 0.55 : 0.5
       }),
       predictor: Object.assign({}, curPred, {
         llmRefinerEnabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked),

@@ -1725,6 +1725,20 @@ def get_calibration_history(
                 interval_usd = round(float(agg["total_usd"] or 0.0), 4)
                 interval_tokens = int(agg["total_tok"] or 0)
 
+            # Fallback to steps_rollup spend when calibration happened mid-task before Stop finalized `tasks`
+            if interval_usd <= 0.001 and not is_reset:
+                step_spend = _query_interval_spend_by_model(conn, acc_id, pool, prev_ts, until_ts=ts)
+                step_usd = round(float(step_spend.get("total_usd") or 0.0), 4)
+                if step_usd > 0.001:
+                    interval_usd = step_usd
+                    tasks_in_interval = max(tasks_in_interval, int(step_spend.get("tasks") or 0))
+                    by_m = step_spend.get("by_model") or {}
+                    if isinstance(by_m, dict) and by_m:
+                        models_used = [
+                            {"model_id": str(mid), "tasks": 1, "usd": round(float(u), 4)}
+                            for mid, u in sorted(by_m.items(), key=lambda kv: float(kv[1]), reverse=True)[:4]
+                        ]
+
             m_rows = conn.execute(
                 f"""
                 SELECT t.model_id, COUNT(*) AS c, ROUND(SUM(t.usd_equivalent + COALESCE(t.subagent_usd_equivalent, 0.0)), 4) AS usd
@@ -1740,10 +1754,11 @@ def get_calibration_history(
                 """,
                 (acc_id, prev_ts, ts),
             ).fetchall()
-            models_used = [
-                {"model_id": str(mr["model_id"]), "tasks": int(mr["c"] or 0), "usd": float(mr["usd"] or 0.0)}
-                for mr in m_rows
-            ]
+            if m_rows:
+                models_used = [
+                    {"model_id": str(mr["model_id"]), "tasks": int(mr["c"] or 0), "usd": float(mr["usd"] or 0.0)}
+                    for mr in m_rows
+                ]
 
             c_rows = conn.execute(
                 f"""

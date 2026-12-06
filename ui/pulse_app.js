@@ -2176,7 +2176,19 @@
           const infPctVal = Number(ev && ev.inferred_pct != null ? ev.inferred_pct : c.inferred_remaining_pct);
           const errVal = Number(ev && ev.error_pct != null ? ev.error_pct : c.inferred_error_pct);
           const errSign = errVal > 0 ? '+' : '';
-          deltaCellHtml = `<strong>Inf. ${infPctVal.toFixed(1)}% → Real ${Number(c.remaining_pct).toFixed(0)}%</strong> <span style="opacity:0.9;">(${errSign}${errVal.toFixed(1)} pp)</span>`;
+          const realPctVal = Number(c.remaining_pct);
+          const prevPctVal = c.prev_remaining_pct != null ? Number(c.prev_remaining_pct) : null;
+          // Show delta from last inference -> manual only when inference moved in the right direction without overshooting
+          const infInRightDirection =
+            prevPctVal != null && infPctVal <= prevPctVal + 0.05 && infPctVal >= realPctVal - 0.05;
+          if (infInRightDirection) {
+            deltaCellHtml = `<strong>Inf. ${infPctVal.toFixed(1)}% → ${realPctVal.toFixed(0)}%</strong> <span style="opacity:0.9;">(${errSign}${errVal.toFixed(1)} pp)</span>`;
+          } else {
+            deltaCellHtml = `<strong>${esc(intervalStr)}</strong>`;
+          }
+          const subNote = infInRightDirection
+            ? `Intervalo: ${esc(intervalStr)}`
+            : `Inf. ${infPctVal.toFixed(1)}% (${errSign}${errVal.toFixed(1)} pp ${errVal > 0 ? 'abaixo do real' : 'acima do manual ant.'})`;
           if (ev && ev.score != null) {
             const tip = String(ev.impact_tooltip || '');
             const bStyle = ev.tone === 'danger' ? 'background:color-mix(in srgb,var(--status-danger) 18%,transparent);color:var(--status-danger);border-color:color-mix(in srgb,var(--status-danger) 45%,transparent);' : '';
@@ -2188,10 +2200,10 @@
               `<div class="task-tip-pop-head">Impacto no algoritmo</div>` +
               `<div>${esc(tip)}</div>` +
               `</span></span>` +
-              `<span class="meta-label" style="font-size:10px;">Intervalo: ${esc(intervalStr)}</span>` +
+              `<span class="meta-label" style="font-size:10px;">${subNote}</span>` +
               `</div>`;
           } else {
-            inferSubHtml = `<div class="meta-label" style="font-size:10px;margin-top:2px;">Intervalo: ${esc(intervalStr)}</div>`;
+            inferSubHtml = `<div class="meta-label" style="font-size:10px;margin-top:2px;">${subNote}</div>`;
           }
         }
         const modelsStr = (c.models_used || []).map((m) => `${m.model_id} (${m.tasks})`).join(', ') || (c.tasks_in_interval ? `${c.tasks_in_interval} tarefas` : '—');

@@ -1388,7 +1388,7 @@ def query_tasks_explorer(
                 s_tasks = tasks_by_step.get(sid, [])
                 sr_info = step_rollup_by_csid.get(sid)
                 has_sr = bool(sr_info and int(sr_info.get("calls") or 0) > 0)
-                if not s_tasks and not has_sr and (archetype or errors_only or model_id or tier or task_query):
+                if not s_tasks and (archetype or errors_only or model_id or tier or task_query):
                     continue
                 seen_sids.add(sid)
                 c_rating = checklist_ratings.get(sid)

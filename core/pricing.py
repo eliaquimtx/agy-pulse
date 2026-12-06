@@ -146,7 +146,7 @@ def resolve_model(raw_model_id: str, matrix: dict[str, object]) -> ModelSpec:
         for cand in candidates:
             entry = models.get(cand)
             if isinstance(entry, dict):
-                return _spec_from_entry(normalized, entry)
+                return _spec_from_entry(cand, entry)
 
         # Fallback: match by canonical model_family (e.g. claude-haiku-4-5-medium -> claude-haiku-4.5)
         for cand in candidates:
@@ -154,12 +154,12 @@ def resolve_model(raw_model_id: str, matrix: dict[str, object]) -> ModelSpec:
             effort = match.group(1).lower() if match else None
             fam_cand = _EFFORT_SUFFIX_RE.sub("", cand) if match else cand
             if fam_cand in models and isinstance(models[fam_cand], dict):
-                return _spec_from_entry(normalized, models[fam_cand], effort_override=effort)
-            for entry in models.values():
+                return _spec_from_entry(fam_cand, models[fam_cand], effort_override=effort)
+            for k, entry in models.items():
                 if not isinstance(entry, dict):
                     continue
                 if str(entry.get("model_family") or "").strip().lower() == fam_cand:
-                    return _spec_from_entry(normalized, entry, effort_override=effort)
+                    return _spec_from_entry(str(k), entry, effort_override=effort)
 
     match = _EFFORT_SUFFIX_RE.search(normalized)
     effort = match.group(1).lower() if match else "unknown"

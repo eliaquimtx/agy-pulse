@@ -437,7 +437,12 @@ def _conn_cache_key(conn: sqlite3.Connection, tag: str, *parts: object) -> tuple
         db_file = str(row[2]) if row is not None and len(row) > 2 else ""
     except sqlite3.OperationalError:
         db_file = ""
-    return (id(conn), db_file, conn.total_changes, tag, *parts)
+    try:
+        dv_row = conn.execute("PRAGMA data_version").fetchone()
+        data_version = int(dv_row[0]) if dv_row is not None else 0
+    except sqlite3.OperationalError:
+        data_version = 0
+    return (id(conn), db_file, conn.total_changes, data_version, tag, *parts)
 
 
 def _conn_cache_get(key: tuple[object, ...]) -> tuple[bool, object]:
@@ -887,6 +892,7 @@ def _collect_calibration_intervals(
         if pool == "claude_gpt"
         else "(LOWER(t.model_id) NOT LIKE '%claude%' AND LOWER(t.model_id) NOT LIKE '%gpt%')"
     )
+    window_delta = timedelta(days=7) if window_type == "weekly" else timedelta(hours=5)
     intervals: list[dict[str, object]] = []
     run_id = 0
     for i in range(1, len(snaps)):
@@ -894,7 +900,15 @@ def _collect_calibration_intervals(
         curr_ts = str(snaps[i]["ts"])
         prev_rem = float(snaps[i - 1]["remaining_fraction"])
         curr_rem = float(snaps[i]["remaining_fraction"])
-        if curr_rem > prev_rem:
+        prev_dt = _parse_iso(prev_ts)
+        curr_dt = _parse_iso(curr_ts)
+        prev_reset_raw = snaps[i - 1]["reset_time"] if "reset_time" in snaps[i - 1].keys() else None
+        prev_reset_dt = _parse_iso(str(prev_reset_raw)) if prev_reset_raw else None
+        window_reset = (
+            (prev_reset_dt is not None and curr_dt is not None and curr_dt >= prev_reset_dt)
+            or (prev_dt is not None and curr_dt is not None and (curr_dt - prev_dt) >= window_delta)
+        )
+        if curr_rem > prev_rem or window_reset:
             run_id += 1
             continue
         if curr_rem == prev_rem and curr_rem <= 0.0:
@@ -1319,15 +1333,14 @@ def detect_post_exhaustion_anomaly(
     )
     post_task = conn.execute(
         f"""
-        SELECT COALESCE(t.ended_at, t.started_at) AS task_ts, COUNT(*) AS c
+        SELECT MAX(COALESCE(t.ended_at, t.started_at)) AS task_ts, COUNT(*) AS c
         FROM tasks t
         LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
         WHERE COALESCE(s.is_subagent, 0) = 0
           AND t.account_id = ?
           AND COALESCE(t.ended_at, t.started_at) > ?
+          AND (COALESCE(t.output_tokens, 0) > 0 OR COALESCE(t.usd_equivalent, 0) > 0)
           AND {pool_filter}
-        ORDER BY COALESCE(t.ended_at, t.started_at) DESC
-        LIMIT 1
         """,
         (account_id, ex_ts),
     ).fetchone()
@@ -1418,13 +1431,17 @@ def compute_live_quota_status(
     """
     snaps = conn.execute(
         """
-        SELECT q.*
-        FROM quota_snapshots q
-        INNER JOIN (
-            SELECT account_id, pool, window_type, MAX(id) AS max_id
-            FROM quota_snapshots
-            GROUP BY account_id, pool, window_type
-        ) latest ON q.id = latest.max_id
+        SELECT *
+        FROM (
+            SELECT
+                q.*,
+                ROW_NUMBER() OVER (
+                    PARTITION BY q.account_id, q.pool, q.window_type
+                    ORDER BY q.ts DESC, q.id DESC
+                ) AS rn
+            FROM quota_snapshots q
+        ) ranked
+        WHERE rn = 1
         """
     ).fetchall()
 
@@ -1503,7 +1520,8 @@ def compute_live_quota_status(
                 elif auto_rolled or snap_pct >= 99.9:
                     # Window was full (100% or just rolled over): advance cycles if needed & start counting on 1st drop
                     cursor_ts = effective_since_ts
-                    for _ in range(16):
+                    win_sec = window_delta.total_seconds()
+                    for _ in range(512):
                         first_ts = _first_spend_ts_since(conn, acc_id, pool, cursor_ts)
                         if not first_ts:
                             eff_reset_dt = None
@@ -1524,6 +1542,13 @@ def compute_live_quota_status(
                         auto_rolled = True
                         effective_base_pct = 100.0
                         cursor_ts = cand_reset.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    else:
+                        # Safety jump for extreme multi-year gaps
+                        c_dt = _parse_iso(cursor_ts)
+                        if c_dt is not None and now_dt > c_dt and win_sec > 0:
+                            cycles = int((now_dt - c_dt).total_seconds() // win_sec)
+                            effective_since_ts = (c_dt + timedelta(seconds=cycles * win_sec)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                        effective_base_pct = 100.0
                 else:
                     # Mid-window calibration without explicit reset_time: check for a 100% anchor in the last window
                     floor_iso = (now_dt - window_delta).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -2028,7 +2053,7 @@ def get_calibration_history(
                 SELECT
                     COUNT(*) AS c,
                     COALESCE(SUM(t.usd_equivalent + COALESCE(t.subagent_usd_equivalent, 0.0)), 0.0) AS total_usd,
-                    COALESCE(SUM(t.input_tokens + t.output_tokens), 0) AS total_tok
+                    COALESCE(SUM(t.input_tokens + t.cache_read_tokens + t.output_tokens), 0) AS total_tok
                 FROM tasks t
                 LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
                 WHERE COALESCE(s.is_subagent, 0) = 0
@@ -2504,24 +2529,44 @@ def compute_pool_concurrency(
         try:
             step_convs = conn.execute(
                 """
+                WITH ranked AS (
+                    SELECT
+                        sr.conversation_id,
+                        sr.model_id,
+                        sr.pool,
+                        sr.ts,
+                        ROW_NUMBER() OVER (PARTITION BY sr.conversation_id ORDER BY sr.ts DESC, sr.id DESC) AS rn
+                    FROM steps_rollup sr
+                    WHERE sr.account_id = ?
+                      AND sr.ts >= ?
+                      AND sr.ts <= ?
+                ),
+                totals AS (
+                    SELECT
+                        sr.conversation_id,
+                        MAX(sr.ts) AS last_ts,
+                        SUM(COALESCE(sr.step_usd, 0.0)) AS recent_usd
+                    FROM steps_rollup sr
+                    WHERE sr.account_id = ?
+                      AND sr.ts >= ?
+                      AND sr.ts <= ?
+                    GROUP BY sr.conversation_id
+                )
                 SELECT
-                    sr.conversation_id,
+                    t.conversation_id,
                     COALESCE(s.is_subagent, 0) AS is_subagent,
                     COALESCE(NULLIF(s.chat_title, ''), NULLIF(s.repo_name, ''), NULLIF(s.project_name, ''), '') AS chat_name,
                     COALESCE(NULLIF(s.repo_name, ''), NULLIF(s.project_name, ''), '') AS project_scope,
-                    sr.model_id,
-                    sr.pool,
-                    MAX(sr.ts) AS last_ts,
-                    SUM(COALESCE(sr.step_usd, 0.0)) AS recent_usd
-                FROM steps_rollup sr
-                LEFT JOIN sessions s ON s.conversation_id = sr.conversation_id
-                WHERE sr.account_id = ?
-                  AND sr.ts >= ?
-                  AND sr.ts <= ?
-                GROUP BY sr.conversation_id
-                ORDER BY last_ts DESC
+                    r.model_id,
+                    r.pool,
+                    t.last_ts,
+                    t.recent_usd
+                FROM totals t
+                JOIN ranked r ON r.conversation_id = t.conversation_id AND r.rn = 1
+                LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+                ORDER BY t.last_ts DESC
                 """,
-                (account_id, cutoff_recent, now_str),
+                (account_id, cutoff_recent, now_str, account_id, cutoff_recent, now_str),
             ).fetchall()
         except sqlite3.OperationalError:
             step_convs = []
@@ -2583,7 +2628,7 @@ def compute_pool_concurrency(
             min(15.0, inflight_count * avg_inflight_usd * eff_rate * 0.5), 2
         )
 
-        # Current 5h quota remaining & reset_time (directly from latest snapshot + step consumption)
+        # Current 5h quota remaining & reset_time (with roll-over on expired snapshots)
         snap_row = conn.execute(
             """
             SELECT ts, remaining_fraction, reset_time
@@ -2597,8 +2642,18 @@ def compute_pool_concurrency(
         reset_time: str | None = None
         if snap_row is not None:
             snap_ts = str(snap_row["ts"] or "")
+            snap_dt = _parse_iso(snap_ts)
             snap_rem_pct = float(snap_row["remaining_fraction"]) * 100.0
             reset_time = str(snap_row["reset_time"] or "") or None
+            reset_dt = _parse_iso(reset_time)
+            win_delta = timedelta(hours=5)
+            if reset_dt is not None and now_dt >= reset_dt:
+                snap_rem_pct = 100.0
+                snap_ts = reset_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                reset_time = None
+            elif reset_dt is None and snap_dt is not None and (now_dt - snap_dt) >= win_delta:
+                snap_rem_pct = 100.0
+                snap_ts = (now_dt - win_delta).strftime("%Y-%m-%dT%H:%M:%SZ")
             cons_since_snap = _estimate_window_consumption(
                 conn, account_id, pool, "5h", snap_ts, until_ts=now_str
             )

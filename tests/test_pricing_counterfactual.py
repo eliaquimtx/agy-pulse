@@ -111,6 +111,24 @@ class TestPricingAndCounterfactual(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_resolve_model_returns_canonical_model_id(self) -> None:
+        minimal_matrix: dict[str, object] = {
+            "models": {
+                "gemini-4-hydrogen-high": {
+                    "display_name": "Gemini 4 Hydrogen (High)",
+                    "model_family": "gemini-4-hydrogen",
+                    "effort": "high",
+                    "tier": "T2",
+                    "pool": "gemini",
+                    "input_per_1m": 1.0,
+                    "cached_per_1m": 0.1,
+                    "output_per_1m": 5.0,
+                }
+            }
+        }
+        spec = pricing.resolve_model("gemini-4-hydrogen-tiered-high", minimal_matrix)
+        self.assertEqual(spec.model_id, "gemini-4-hydrogen-high")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -311,6 +311,196 @@ class TestAccountsAndQuota(unittest.TestCase):
             self.assertTrue(bool(res["account"]["color_token"]))
             self.assertTrue(bool(res["account"]["plan_tier"]))
 
+    def test_conn_cache_invalidates_on_external_wal_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "wal.db"
+            db.init_db(db_path)
+            conn1 = db.connect(db_path)
+            conn2 = db.connect(db_path)
+            try:
+                k1 = quota._conn_cache_key(conn1, "probe")
+                quota._conn_cache_set(k1, "stale")
+                conn2.execute(
+                    "INSERT INTO quota_snapshots(ts, account_id, pool, window_type, remaining_fraction, source) "
+                    "VALUES ('2026-12-06T10:00:00Z', 'acc-1', 'gemini', '5h', 0.80, 'manual')"
+                )
+                conn2.commit()
+                k2 = quota._conn_cache_key(conn1, "probe")
+                self.assertNotEqual(k1, k2)
+                hit, _ = quota._conn_cache_get(k2)
+                self.assertFalse(hit)
+            finally:
+                conn1.close()
+                conn2.close()
+
+    def test_calibration_intervals_detects_reset_when_new_window_is_lower(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                conn.execute(
+                    "INSERT INTO quota_snapshots(ts, account_id, pool, window_type, remaining_fraction, source) "
+                    "VALUES ('2026-12-06T01:00:00Z', 'acc-1', 'gemini', '5h', 0.80, 'manual')"
+                )
+                conn.execute(
+                    "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, model_id, usd_equivalent) "
+                    "VALUES ('c1', 1, 'acc-1', '2026-12-06T03:00:00Z', '2026-12-06T03:05:00Z', 'gemini-4-neon-low', 2.0)"
+                )
+                conn.execute(
+                    "INSERT INTO quota_snapshots(ts, account_id, pool, window_type, remaining_fraction, source) "
+                    "VALUES ('2026-12-06T07:00:00Z', 'acc-1', 'gemini', '5h', 0.75, 'manual')"
+                )
+                conn.commit()
+                intervals = quota._collect_calibration_intervals(conn, "acc-1", "gemini", "5h")
+                self.assertEqual(len(intervals), 0)
+            finally:
+                conn.close()
+
+    def test_live_quota_handles_more_than_16_cycles_and_uses_ts_order(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                now = datetime.now(timezone.utc)
+                old_ts = (now - timedelta(hours=95)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                older_ts = (now - timedelta(hours=100)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                # Insert newer ts first, then older ts with higher id to verify ts ordering
+                conn.execute(
+                    "INSERT INTO quota_snapshots(ts, account_id, pool, window_type, remaining_fraction, source) "
+                    "VALUES (?, 'acc-1', 'gemini', '5h', 0.90, 'manual')",
+                    (old_ts,),
+                )
+                conn.execute(
+                    "INSERT INTO quota_snapshots(ts, account_id, pool, window_type, remaining_fraction, source) "
+                    "VALUES (?, 'acc-1', 'gemini', '5h', 0.20, 'manual')",
+                    (older_ts,),
+                )
+                # Spend every 5h across 95h (> 16 cycles)
+                for h in range(94, 0, -5):
+                    t_ts = (now - timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    conn.execute(
+                        "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, model_id, usd_equivalent) "
+                        "VALUES ('c-long', ?, 'acc-1', ?, ?, 'gemini-4-neon-low', 0.50)",
+                        (100 - h, t_ts, t_ts),
+                    )
+                conn.commit()
+                st = quota.compute_live_quota_status(conn, accounts.list_accounts(conn))
+                g5 = [
+                    w
+                    for a in st
+                    if a["account_id"] == "acc-1"
+                    for w in a["windows"]
+                    if w["pool"] == "gemini" and w["window_type"] == "5h"
+                ][0]
+                self.assertEqual(g5["snapshot_ts"], old_ts)
+                # Must have rolled forward past the 95h old spend, so usd_since_snapshot is small (< 2.0)
+                self.assertLess(float(g5["usd_since_snapshot"]), 2.0)
+            finally:
+                conn.close()
+
+    def test_detect_post_exhaustion_anomaly_ignores_failed_429_tasks_and_uses_max_ts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                conn.execute(
+                    "INSERT INTO account_events(ts, account_id, event_type, pool, note) "
+                    "VALUES ('2026-12-06T10:00:00Z', 'acc-1', 'quota_exhausted_5h', 'gemini', '429')"
+                )
+                # Failed 429 task with 0 output and 0 usd must NOT trigger anomaly
+                conn.execute(
+                    "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, model_id, output_tokens, usd_equivalent) "
+                    "VALUES ('c-429', 1, 'acc-1', '2026-12-06T10:05:00Z', '2026-12-06T10:05:01Z', 'gemini-4-neon-low', 0, 0.0)"
+                )
+                conn.commit()
+                self.assertIsNone(quota.detect_post_exhaustion_anomaly(conn, "acc-1"))
+
+                # Two real tasks after exhaustion -> must report MAX(ts) deterministically
+                conn.execute(
+                    "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, model_id, output_tokens, usd_equivalent) "
+                    "VALUES ('c-ok', 1, 'acc-1', '2026-12-06T10:10:00Z', '2026-12-06T10:12:00Z', 'gemini-4-neon-low', 200, 0.05)"
+                )
+                conn.execute(
+                    "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, model_id, output_tokens, usd_equivalent) "
+                    "VALUES ('c-ok', 2, 'acc-1', '2026-12-06T10:30:00Z', '2026-12-06T10:35:00Z', 'gemini-4-neon-low', 300, 0.08)"
+                )
+                conn.commit()
+                anom = quota.detect_post_exhaustion_anomaly(conn, "acc-1")
+                self.assertIsNotNone(anom)
+                self.assertEqual(anom["latest_task_ts"], "2026-12-06T10:35:00Z")
+            finally:
+                conn.close()
+
+    def test_calibration_history_includes_cache_read_in_interval_tokens(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                conn.execute(
+                    "INSERT INTO quota_snapshots(ts, account_id, pool, window_type, remaining_fraction, source) "
+                    "VALUES ('2026-12-06T10:00:00Z', 'acc-1', 'gemini', '5h', 1.0, 'manual')"
+                )
+                conn.execute(
+                    "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, model_id, input_tokens, cache_read_tokens, output_tokens, usd_equivalent) "
+                    "VALUES ('c-tok', 1, 'acc-1', '2026-12-06T10:05:00Z', '2026-12-06T10:06:00Z', 'gemini-4-neon-low', 1000, 50000, 500, 0.10)"
+                )
+                conn.execute(
+                    "INSERT INTO quota_snapshots(ts, account_id, pool, window_type, remaining_fraction, source) "
+                    "VALUES ('2026-12-06T10:10:00Z', 'acc-1', 'gemini', '5h', 0.90, 'manual')"
+                )
+                conn.commit()
+                hist = quota.get_calibration_history(conn, account_id="acc-1")
+                closed = [h for h in hist if h.get("tasks_in_interval", 0) > 0]
+                self.assertTrue(closed)
+                self.assertEqual(int(closed[0]["interval_tokens"]), 51500)
+            finally:
+                conn.close()
+
+    def test_switch_account_syncs_settings_and_autonomy_separates_pools(self) -> None:
+        from core import settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            sp_path = Path(tmp) / "s.json"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                accounts.switch_account(conn, "acc-2", settings_path=sp_path)
+                cfg = settings.load_settings(sp_path)
+                self.assertEqual(cfg.get("activeAccountId"), "acc-2")
+
+                # Insert alternating gemini and claude_gpt exhaustions with tasks
+                conn.execute(
+                    "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, model_id) "
+                    "VALUES ('c-g1', 1, 'acc-1', '2026-12-06T08:00:00Z', '2026-12-06T09:00:00Z', 3600.0, 'gemini-4-neon-low')"
+                )
+                conn.execute(
+                    "INSERT INTO account_events(ts, account_id, event_type, pool, note) "
+                    "VALUES ('2026-12-06T09:01:00Z', 'acc-1', 'quota_exhausted_5h', 'gemini', 'ex')"
+                )
+                conn.execute(
+                    "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, model_id) "
+                    "VALUES ('c-c1', 1, 'acc-1', '2026-12-06T09:05:00Z', '2026-12-06T09:20:00Z', 900.0, 'claude-sonnet-4.6')"
+                )
+                conn.execute(
+                    "INSERT INTO account_events(ts, account_id, event_type, pool, note) "
+                    "VALUES ('2026-12-06T09:21:00Z', 'acc-1', 'quota_exhausted_5h', 'claude_gpt', 'ex')"
+                )
+                conn.commit()
+                aut = accounts.compute_quota_autonomy_stats(conn)
+                acc1_stats = aut["by_account"]["acc-1"]
+                self.assertIn("by_pool", acc1_stats)
+                self.assertAlmostEqual(float(acc1_stats["by_pool"]["gemini"]["avg_5h_hours"]), 1.0, places=2)
+                self.assertAlmostEqual(float(acc1_stats["by_pool"]["claude_gpt"]["avg_5h_hours"]), 0.25, places=2)
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -446,6 +446,26 @@ class TestPhaseCCompositeArmsAndPareto(unittest.TestCase):
         self.assertIn("não combinar em um mesmo Orquestrador", iso["isolation_note"])
         self.assertIn("mantendo cada projeto em seu próprio chat", conc["spillover_hint"])
 
+    def test_pool_concurrency_applies_rollover_on_expired_snapshot(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        now_dt = datetime.now(timezone.utc)
+        old_snap_ts = (now_dt - timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        expired_reset_ts = (now_dt - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now_str = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        self.conn.execute(
+            "INSERT INTO quota_snapshots(account_id, pool, window_type, remaining_fraction, reset_time, ts, source) "
+            "VALUES ('acc-1', 'gemini', '5h', 0.05, ?, ?, 'manual')",
+            (expired_reset_ts, old_snap_ts),
+        )
+        self.conn.commit()
+
+        conc = quota.compute_pool_concurrency(self.conn, "acc-1", now_iso=now_str)
+        gem = conc["pools"]["gemini"]
+        self.assertNotEqual(gem["status"], "critical")
+        self.assertGreaterEqual(float(gem["rem_5h_pct"] or 0.0), 99.0)
+
 
 if __name__ == "__main__":
     unittest.main()

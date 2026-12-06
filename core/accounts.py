@@ -74,6 +74,7 @@ def switch_account(
     pool: str = "gemini",
     note: str = "",
     ts: str | None = None,
+    settings_path: Path | None = None,
 ) -> dict[str, object]:
     event_ts = ts or _utc_now_iso()
     prev_account_id = get_active_account_id(conn)
@@ -102,6 +103,12 @@ def switch_account(
         (event_ts, target_account_id, pool, note),
     )
     conn.commit()
+    try:
+        from core import settings as core_settings
+
+        core_settings.save_settings({"activeAccountId": target_account_id}, settings_path)
+    except Exception:
+        pass
     return {
         "previous_account_id": prev_account_id,
         "active_account_id": target_account_id,
@@ -208,57 +215,82 @@ def compute_quota_autonomy_stats(
     for acc_row in acc_rows:
         acc_id = str(acc_row["id"])
         stats: dict[str, object] = {}
+        by_pool: dict[str, dict[str, object]] = {
+            "gemini": {},
+            "claude_gpt": {},
+        }
 
         for window in ("5h", "weekly"):
             ev_type = f"quota_exhausted_{window}"
-            events = conn.execute(
-                "SELECT ts FROM account_events WHERE account_id = ? AND event_type = ? ORDER BY ts",
-                (acc_id, ev_type),
-            ).fetchall()
+            all_cycle_hours: list[float] = []
+            all_cycle_tasks: list[int] = []
 
-            cycle_hours: list[float] = []
-            cycle_tasks: list[int] = []
-            prev_ts = ""
+            for pool in ("gemini", "claude_gpt"):
+                pool_filter = (
+                    "(LOWER(t.model_id) LIKE '%claude%' OR LOWER(t.model_id) LIKE '%gpt%')"
+                    if pool == "claude_gpt"
+                    else "(LOWER(t.model_id) NOT LIKE '%claude%' AND LOWER(t.model_id) NOT LIKE '%gpt%')"
+                )
+                events = conn.execute(
+                    "SELECT ts FROM account_events "
+                    "WHERE account_id = ? AND event_type = ? AND COALESCE(NULLIF(pool, ''), 'gemini') = ? "
+                    "ORDER BY ts",
+                    (acc_id, ev_type, pool),
+                ).fetchall()
 
-            for ev in events:
-                curr_ts = str(ev["ts"])
-                if prev_ts:
-                    t_rows = conn.execute(
-                        "SELECT t.account_id, t.started_at, t.ended_at, t.duration_sec "
-                        "FROM tasks t LEFT JOIN sessions s ON s.conversation_id = t.conversation_id "
-                        "WHERE COALESCE(s.is_subagent, 0) = 0 AND t.account_id = ? "
-                        "AND t.started_at > ? AND t.started_at <= ? "
-                        "ORDER BY t.started_at",
-                        (acc_id, prev_ts, curr_ts),
-                    ).fetchall()
-                else:
-                    t_rows = conn.execute(
-                        "SELECT t.account_id, t.started_at, t.ended_at, t.duration_sec "
-                        "FROM tasks t LEFT JOIN sessions s ON s.conversation_id = t.conversation_id "
-                        "WHERE COALESCE(s.is_subagent, 0) = 0 AND t.account_id = ? "
-                        "AND t.started_at <= ? "
-                        "ORDER BY t.started_at",
-                        (acc_id, curr_ts),
-                    ).fetchall()
-                hrs, _, _ = _compute_intervals_for_rows(t_rows, idle_cutoff_minutes)
-                cycle_hours.append(hrs)
-                cycle_tasks.append(len(t_rows))
-                prev_ts = curr_ts
+                p_hours: list[float] = []
+                p_tasks: list[int] = []
+                prev_ts = ""
+                for ev in events:
+                    curr_ts = str(ev["ts"])
+                    if prev_ts:
+                        t_rows = conn.execute(
+                            f"SELECT t.account_id, t.started_at, t.ended_at, t.duration_sec "
+                            f"FROM tasks t LEFT JOIN sessions s ON s.conversation_id = t.conversation_id "
+                            f"WHERE COALESCE(s.is_subagent, 0) = 0 AND t.account_id = ? "
+                            f"AND t.started_at > ? AND t.started_at <= ? AND {pool_filter} "
+                            f"ORDER BY t.started_at",
+                            (acc_id, prev_ts, curr_ts),
+                        ).fetchall()
+                    else:
+                        t_rows = conn.execute(
+                            f"SELECT t.account_id, t.started_at, t.ended_at, t.duration_sec "
+                            f"FROM tasks t LEFT JOIN sessions s ON s.conversation_id = t.conversation_id "
+                            f"WHERE COALESCE(s.is_subagent, 0) = 0 AND t.account_id = ? "
+                            f"AND t.started_at <= ? AND {pool_filter} "
+                            f"ORDER BY t.started_at",
+                            (acc_id, curr_ts),
+                        ).fetchall()
+                    hrs, _, _ = _compute_intervals_for_rows(t_rows, idle_cutoff_minutes)
+                    p_hours.append(hrs)
+                    p_tasks.append(len(t_rows))
+                    prev_ts = curr_ts
+
+                by_pool[pool][f"avg_{window}_hours"] = (
+                    round(sum(p_hours) / len(p_hours), 4) if p_hours else 0.0
+                )
+                by_pool[pool][f"avg_{window}_tasks"] = (
+                    round(sum(p_tasks) / len(p_tasks), 2) if p_tasks else 0.0
+                )
+                by_pool[pool][f"cycles_{window}"] = len(p_hours)
+                all_cycle_hours.extend(p_hours)
+                all_cycle_tasks.extend(p_tasks)
 
             avg_h = (
-                round(sum(cycle_hours) / len(cycle_hours), 4) if cycle_hours else 0.0
+                round(sum(all_cycle_hours) / len(all_cycle_hours), 4) if all_cycle_hours else 0.0
             )
             avg_t = (
-                round(sum(cycle_tasks) / len(cycle_tasks), 2) if cycle_tasks else 0.0
+                round(sum(all_cycle_tasks) / len(all_cycle_tasks), 2) if all_cycle_tasks else 0.0
             )
             stats[f"avg_{window}_hours"] = avg_h
             stats[f"avg_{window}_tasks"] = avg_t
-            stats[f"cycles_{window}"] = len(cycle_hours)
+            stats[f"cycles_{window}"] = len(all_cycle_hours)
             if window == "5h":
                 combined_5h += avg_h
             else:
                 combined_weekly += avg_h
 
+        stats["by_pool"] = by_pool
         by_account[acc_id] = stats
 
     return {

@@ -527,6 +527,50 @@ def app_delete_calibration(
     )
 
 
+def app_reload_plugin() -> dict[str, Any]:
+    """Hot-reload all core.* Python modules in topological order without dropping the MCP session."""
+    import importlib
+    from datetime import datetime, timezone
+
+    order = [
+        "core.paths",
+        "core.settings",
+        "core.db",
+        "core.pricing",
+        "core.counterfactual",
+        "core.taxonomy",
+        "core.accounts",
+        "core.orchestration",
+        "core.quota",
+        "core.transcript",
+        "core.bandit",
+        "core.intent",
+        "core.notifications",
+        "core.queries",
+    ]
+    reloaded: list[str] = []
+    errors: list[str] = []
+    for mod_name in order:
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            try:
+                importlib.reload(mod)
+                reloaded.append(mod_name)
+            except Exception as exc:
+                errors.append(f"{mod_name}: {exc}")
+    global paths, pricing, queries
+    paths = sys.modules.get("core.paths", paths)
+    pricing = sys.modules.get("core.pricing", pricing)
+    queries = sys.modules.get("core.queries", queries)
+    return {
+        "ok": len(errors) == 0,
+        "reloaded_count": len(reloaded),
+        "reloaded_modules": reloaded,
+        "errors": errors,
+        "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
 def app_start_model_refresh(project_id: str = "") -> dict[str, Any]:
     """Return the copyable --refresh-models prompt without auto-spawning background chats."""
     _ = project_id
@@ -623,6 +667,11 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "title": "App Run 90-Day Rollup",
         "meta": APP_ONLY_META,
         "handler": app_run_rollup,
+    },
+    "app_reload_plugin": {
+        "title": "App Reload Plugin",
+        "meta": APP_ONLY_META,
+        "handler": app_reload_plugin,
     },
     "app_explore_tasks": {
         "title": "App Explore Tasks",
@@ -909,6 +958,10 @@ def build_fastmcp_server() -> Any:
     @server.tool(name="app_run_rollup", meta=APP_ONLY_META)
     def _tool_app_run_rollup(cutoff_iso: str = "", days: int = 90) -> dict[str, Any]:
         return app_run_rollup(cutoff_iso=cutoff_iso, days=days)
+
+    @server.tool(name="app_reload_plugin", meta=APP_ONLY_META)
+    def _tool_app_reload_plugin() -> dict[str, Any]:
+        return app_reload_plugin()
 
     return server
 

@@ -226,6 +226,7 @@
             <span>🔔</span><span>Alertas</span><span id="notif-bell-badge" class="notif-bell-badge zero">0</span>
           </button>
           <button id="btn-refresh" class="btn btn-sm" type="button">Atualizar</button>
+          <button id="btn-restart-plugin" class="btn btn-sm" type="button" title="Reinicia o sidecar e recarrega a UI para aplicar atualizações sem desativar o plugin">↻ Reiniciar</button>
           ${popupBtnHtml}
         </div>
       </header>
@@ -2362,6 +2363,34 @@
 
     // Event bindings
     q('#btn-refresh').addEventListener('click', refreshAll);
+    const restartBtn = q('#btn-restart-plugin');
+    if (restartBtn) {
+      restartBtn.addEventListener('click', async () => {
+        restartBtn.disabled = true;
+        restartBtn.textContent = 'Reiniciando...';
+        try {
+          await apiPost('/api/plugin/restart', { hard: true });
+        } catch {
+          // Expected if sidecar exits immediately to restart
+        }
+        // Poll until sidecar is back up (restart_policy: always), then hard-reload UI with cache-busting
+        const deadline = Date.now() + 6000;
+        const waitBack = async () => {
+          while (Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 300));
+            try {
+              const res = await fetch('/api/accounts', { cache: 'no-store' });
+              if (res.ok) break;
+            } catch {
+              // still restarting
+            }
+          }
+          const base = window.location.pathname || '/aux';
+          window.location.replace(`${base}?v=${Date.now()}`);
+        };
+        waitBack();
+      });
+    }
     const popupBtn = q('#btn-popup');
     if (popupBtn) popupBtn.addEventListener('click', () => apiPost('/api/popup/toggle', {}));
 

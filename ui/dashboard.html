@@ -202,6 +202,7 @@
           <span>🔔</span><span>Alertas</span><span id="notif-bell-badge" class="notif-bell-badge zero">0</span>
         </button>
         <button id="btn-refresh" class="btn btn-sm" type="button">Atualizar</button>
+        <button id="btn-restart-plugin" class="btn btn-sm" type="button" title="Recarrega os módulos Python do plugin em memória e atualiza o dashboard sem precisar desativar/reativar">↻ Reiniciar</button>
         <button id="btn-popup" class="btn btn-primary btn-sm" type="button">Abrir Popup HUD</button>
       </div>
     </header>
@@ -2160,6 +2161,26 @@
       });
 
       document.getElementById('btn-refresh').addEventListener('click', () => { loadDashboard(); if (exploreLoaded) loadExplorer(); if (longTermLoaded) loadLongTerm(); });
+      const restartDashBtn = document.getElementById('btn-restart-plugin');
+      if (restartDashBtn) {
+        restartDashBtn.addEventListener('click', async () => {
+          restartDashBtn.disabled = true;
+          restartDashBtn.textContent = 'Recarregando...';
+          try {
+            const res = await callTool('app_reload_plugin', {});
+            await loadDashboard();
+            if (exploreLoaded) loadExplorer();
+            if (longTermLoaded) loadLongTerm();
+            const n = res && res.reloaded_count != null ? res.reloaded_count : '';
+            restartDashBtn.textContent = n ? `✓ OK (${n})` : '✓ OK';
+            setTimeout(() => { restartDashBtn.textContent = '↻ Reiniciar'; restartDashBtn.disabled = false; }, 1600);
+          } catch {
+            restartDashBtn.textContent = '↻ Reiniciar';
+            restartDashBtn.disabled = false;
+            try { window.location.reload(); } catch { /* ignore */ }
+          }
+        });
+      }
       document.getElementById('btn-popup').addEventListener('click', () => callTool('app_toggle_popup', {}));
       document.getElementById('btn-run-rec').addEventListener('click', () => simulateRecommendation());
       ['rec-archetype', 'rec-context', 'rec-mode', 'rec-lambda'].forEach((id) => document.getElementById(id).addEventListener('change', () => simulateRecommendation()));

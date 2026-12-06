@@ -549,6 +549,18 @@ export async function startLoopbackServer(options = {}) {
         sendJson(res, 200, await handlers.popupToggle());
         return;
       }
+      if (method === 'POST' && pathname === '/api/plugin/restart') {
+        const body = await readJsonBody(req);
+        const hard = Boolean(body?.hard);
+        broadcastSync('plugin_reload');
+        sendJson(res, 200, { ok: true, hard, ts: Date.now() });
+        if (hard) {
+          setTimeout(() => {
+            try { process.exit(0); } catch { /* ignore */ }
+          }, 220);
+        }
+        return;
+      }
       if (method === 'POST' && pathname === '/api/models/refresh') {
         sendJson(res, 200, await handlers.startModelRefresh(await readJsonBody(req)));
         return;

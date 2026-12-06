@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import random
 import sqlite3
 from datetime import datetime, timezone
@@ -369,19 +370,7 @@ def _load_arms_for_query(
     archetype: str,
     bucket: str,
 ) -> list[dict[str, object]]:
-    rows = conn.execute(
-        """
-        SELECT task_archetype, context_bucket, tier, model_id,
-               alpha, beta, ewma_cost_usd, ewma_duration_sec, sample_count
-        FROM bandit_state
-        WHERE task_archetype = ? AND context_bucket = ?
-        """,
-        (archetype, bucket),
-    ).fetchall()
-    if rows:
-        return [dict(r) for r in rows]
-
-    # Fallback: aggregate across context buckets for the same archetype
+    """Load archetype-wide arms with empirical-Bayes shrinkage toward the specific context bucket when N_bucket >= 8."""
     agg_rows = conn.execute(
         """
         SELECT
@@ -400,7 +389,36 @@ def _load_arms_for_query(
         """,
         (archetype,),
     ).fetchall()
-    return [dict(r) for r in agg_rows]
+    if not agg_rows:
+        return []
+
+    bucket_rows = conn.execute(
+        """
+        SELECT tier, model_id, alpha, beta, ewma_cost_usd, ewma_duration_sec, sample_count
+        FROM bandit_state
+        WHERE task_archetype = ? AND context_bucket = ?
+        """,
+        (archetype, bucket),
+    ).fetchall()
+    by_model_bucket = {
+        (str(r["tier"]), str(r["model_id"])): dict(r) for r in bucket_rows
+    }
+
+    blended: list[dict[str, object]] = []
+    for r in agg_rows:
+        item = dict(r)
+        key = (str(item["tier"]), str(item["model_id"]))
+        b = by_model_bucket.get(key)
+        if b is not None and int(b.get("sample_count") or 0) >= 8:
+            bn = float(b["sample_count"])
+            w = bn / (bn + 8.0)
+            item["ewma_cost_usd"] = (
+                w * float(b["ewma_cost_usd"] or 0.0)
+                + (1.0 - w) * float(item["ewma_cost_usd"] or 0.0)
+            )
+            item["context_bucket"] = bucket
+        blended.append(item)
+    return blended
 
 
 def _tier_aggregate_priors(
@@ -544,8 +562,11 @@ def recommend_model(
     )
     tier_priors = _tier_aggregate_priors(conn)
 
-    # Deterministic posterior expectation prevents recommendations from jumping randomly on every refresh.
-    scored: list[tuple[float, dict[str, object], float, float, float, str, dict[str, object]]] = []
+    # Risk-adjusted conservative score (Beta LCB) + real quota impact (not distorted by tiny-cost c/c_max).
+    has_proven_arm = any(int(a.get("sample_count") or 0) >= 3 for a in eligible_arms)
+    quota_scale_ref = max(2.0, max_cost_ref)
+
+    scored: list[tuple[int, float, dict[str, object], float, float, float, float, str, dict[str, object]]] = []
     observed_counts: dict[str, int] = {}
     for arm in eligible_arms:
         mid = str(arm["model_id"])
@@ -556,22 +577,33 @@ def recommend_model(
         sample_n = int(arm.get("sample_count") or 0)
         observed_counts[mid] = sample_n
 
-        # Hierarchical shrinkage: stronger Tier prior when < 3 samples, moderate when 3..9
+        # Hierarchical shrinkage: gentle Tier prior when < 10 samples
         if sample_n < _COLD_START_MIN_SAMPLES and arm_tier in tier_priors:
             tier_mean, _ = tier_priors[arm_tier]
-            n0 = 5.0 if sample_n < 3 else _COLD_START_PSEUDO_COUNT
+            n0 = 3.0 if sample_n < 3 else 2.0
             alpha = alpha + tier_mean * n0
             beta = beta + (1.0 - tier_mean) * n0
 
         mean_success = alpha / (alpha + beta)
-        norm_cost = (eff_cost / max_cost_ref) if max_cost_ref > 0.0 else 0.0
-        # In adhoc mixed-scope work, slightly penalize fragile T3/T4 models to avoid cache-breaking escalations
-        mixed_penalty = 0.12 if (mode_norm == "adhoc" and is_mixed_scope and arm_tier in ("T3", "T4")) else 0.0
-        pareto_score = mean_success - lam * norm_cost - mixed_penalty
-        scored.append((pareto_score, arm, mean_success, raw_cost, eff_cost, arm_pool, q_info))
+        # Posterior standard deviation -> Conservative Lower Confidence Bound (penalizes N=1 uncertainty)
+        post_std = math.sqrt((alpha * beta) / (((alpha + beta) ** 2) * (alpha + beta + 1.0)))
+        conservative_success = max(0.0, mean_success - 0.85 * post_std)
 
-    scored.sort(key=lambda item: (item[0], item[2], -item[4]), reverse=True)
-    _, best_arm, best_mean_success, best_raw_cost, best_eff_cost, best_pool, best_quota_turn = scored[0]
+        # Cost per resolved turn in real % of 5h quota, anchored to at least 2.0% so 0.11% vs 0.13% stays negligible
+        resolved_quota_cost = eff_cost / max(0.25, mean_success)
+        norm_cost = (resolved_quota_cost / quota_scale_ref) if quota_scale_ref > 0.0 else 0.0
+        # Penalize small T3/T4 models in large contexts (>150k) or adhoc mixed-scope work
+        long_ctx_penalty = 0.12 if (bucket == "large" and arm_tier in ("T3", "T4")) else 0.0
+        mixed_penalty = 0.12 if (mode_norm == "adhoc" and is_mixed_scope and arm_tier in ("T3", "T4")) else 0.0
+        pareto_score = conservative_success - lam * norm_cost - long_ctx_penalty - mixed_penalty
+        # Proven arms (N >= 3) take precedence over untested arms (N < 3) for the #1 recommendation
+        proven_flag = 1 if (not has_proven_arm or sample_n >= 3) else 0
+        scored.append(
+            (proven_flag, pareto_score, arm, mean_success, conservative_success, raw_cost, eff_cost, arm_pool, q_info)
+        )
+
+    scored.sort(key=lambda item: (item[0], item[1], item[3], -item[6]), reverse=True)
+    _, _, best_arm, best_mean_success, best_cons_success, best_raw_cost, best_eff_cost, best_pool, best_quota_turn = scored[0]
     best_model = str(best_arm["model_id"])
     best_tier = str(best_arm["tier"])
     best_n = int(best_arm.get("sample_count") or 0)
@@ -587,7 +619,7 @@ def recommend_model(
     maturity = _maturity_for_samples(best_n)
 
     rankings: list[dict[str, object]] = []
-    for p_score, arm, m_succ, r_cost, e_cost, a_pool, q_arm in scored[:5]:
+    for _, p_score, arm, m_succ, c_succ, r_cost, e_cost, a_pool, q_arm in scored[:5]:
         n_obs = int(arm.get("sample_count") or 0)
         q5_turn = float(q_arm["pct_5h"] or 0.0)
         eff_q_resolved = round(q5_turn / max(0.1, m_succ), 3)
@@ -599,6 +631,7 @@ def recommend_model(
                 "sample_count": n_obs,
                 "maturity": _maturity_for_samples(n_obs),
                 "success_rate_pct": round(m_succ * 100.0, 1),
+                "conservative_success_pct": round(c_succ * 100.0, 1),
                 "ewma_cost_per_turn_usd": round(r_cost, 4),
                 "quota_5h_per_turn_pct": q5_turn,
                 "quota_source": q_arm["source"],

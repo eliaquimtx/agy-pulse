@@ -87,11 +87,12 @@
           <option value="ops">ops</option>
           <option value="chat">chat</option>
         </select>
-        <select id="rec-context" class="select" aria-label="Contexto">
+        <select id="rec-context" class="select" aria-label="Contexto" title="Usa todas as tarefas do arquétipo; em ≥150k penaliza T3/T4 que perdem precisão em contexto longo.">
           <option value="40000">Ctx &lt;60k</option>
           <option value="100000">Ctx 60–150k</option>
           <option value="180000">Ctx ≥150k</option>
         </select>
+        <span class="info-tip" tabindex="0" data-tip="O motor usa TODAS as tarefas do arquétipo (sem fragmentar). Em ≥150k tokens, penaliza modelos menores (T3/T4) que perdem precisão em contexto longo.">?</span>
       </div>
       <div id="bandit-progress-wrap" class="progress-track">
         <div id="bandit-bar" class="progress-fill" style="width: 0%"></div>

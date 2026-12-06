@@ -316,11 +316,14 @@
             <option value="ops">Arquétipo: ops</option>
             <option value="chat">Arquétipo: chat</option>
           </select>
-          <select id="rec-context" class="select" aria-label="Tamanho de contexto">
-            <option value="40000">Contexto: pequeno (&lt;60k)</option>
-            <option value="100000">Contexto: médio (60k–150k)</option>
-            <option value="180000">Contexto: grande (≥150k)</option>
-          </select>
+          <div style="display:flex;align-items:center;gap:4px;">
+            <select id="rec-context" class="select" aria-label="Tamanho de contexto">
+              <option value="40000">Contexto: pequeno (&lt;60k)</option>
+              <option value="100000">Contexto: médio (60k–150k)</option>
+              <option value="180000">Contexto: grande (≥150k)</option>
+            </select>
+            <span class="info-tip" tabindex="0" data-tip="O motor usa TODAS as tarefas do arquétipo como base. O tamanho de contexto só ajusta o custo quando há ≥8 tarefas nessa faixa, e em contexto grande (≥150k) penaliza modelos menores (T3/T4) que perdem precisão.">?</span>
+          </div>
           <select id="rec-mode" class="select" aria-label="Regime da sessão">
             <option value="planned">Regime: Plano Estruturado</option>
             <option value="adhoc">Regime: Avulso (chat único)</option>

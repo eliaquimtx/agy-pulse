@@ -359,8 +359,8 @@
           <span class="meta-label">Histórico de Calibrações de Cota (EWMA por Intervalo)</span>
           <div class="table-wrap">
             <table class="table">
-              <thead><tr><th>Horário (SP)</th><th>Conta</th><th>Pool / Janela</th><th>Antes → Agora (Δ%)</th><th>Tarefas &amp; Modelos</th><th>$ Intervalo</th><th>EWMA</th></tr></thead>
-              <tbody id="cal-history-body"><tr><td colspan="7" class="meta-label">Nenhuma calibração registrada ainda.</td></tr></tbody>
+              <thead><tr><th>Horário (SP)</th><th>Conta</th><th>Pool / Janela</th><th>Origem</th><th>Antes → Agora (Δ%)</th><th>Tarefas &amp; Modelos</th><th>$ Intervalo</th><th>EWMA</th><th>Ação</th></tr></thead>
+              <tbody id="cal-history-body"><tr><td colspan="9" class="meta-label">Nenhuma calibração registrada ainda.</td></tr></tbody>
             </table>
           </div>
         </section>
@@ -922,19 +922,34 @@
       q('#live-quota-acc').textContent = activeAcc;
       const lqGrid = q('#live-quota-grid');
       lqGrid.innerHTML = '';
-      Object.entries(state.live_quota || {}).forEach(([poolKey, info]) => {
-        const label = poolKey === 'gemini' ? 'Pool Gemini' : 'Pool Claude/GPT';
-        const r5 = info.estimated_remaining_5h_pct;
-        const rw = info.estimated_remaining_weekly_pct;
-        const card = document.createElement('div');
-        card.className = 'quota-clickable';
-        card.style.cssText = 'padding:10px;border:1px solid var(--border);border-radius:12px;background:var(--card-muted);display:flex;flex-direction:column;gap:6px;';
-        card.innerHTML =
-          `<div class="row"><strong style="font-size:12.5px;">${label}</strong><span class="badge badge-subtle tabular-nums">${r5 != null ? `${Number(r5).toFixed(0)}% 5h` : 'Sem calibração'}</span></div>` +
-          `<div class="progress-track"><div class="progress-fill" style="width:${Math.max(0, Math.min(100, Number(r5 ?? 100)))}%;background:${Number(r5 ?? 100) <= 15 ? 'var(--status-danger)' : Number(r5 ?? 100) <= 30 ? 'var(--status-warn)' : 'var(--primary)'};"></div></div>` +
-          `<div class="row meta-label tabular-nums"><span>Semanal: ${rw != null ? `${Number(rw).toFixed(0)}%` : '—'}</span><span>${esc(info.confidence_label || 'Estimado')}</span></div>`;
-        card.addEventListener('click', () => openQuickCal(activeAcc, poolKey, '5h', r5 != null ? Math.round(Number(r5)) : 80));
-        lqGrid.appendChild(card);
+      const liveList = Array.isArray(state.live_quota) ? state.live_quota : [];
+      liveList.forEach((accQ) => {
+        const box = document.createElement('div');
+        box.style.cssText = 'padding:10px;border:1px solid var(--border);border-radius:12px;background:var(--card-muted);display:flex;flex-direction:column;gap:7px;';
+        const wins = Array.isArray(accQ.windows) ? accQ.windows : [];
+        const calWins = wins.filter((w) => w.calibrated);
+        const displayWins = calWins.length ? calWins : wins.filter((w) => w.pool === 'gemini');
+        let html = `<div class="row"><strong style="font-size:12.5px;">${esc(accQ.label || accQ.account_id)}</strong>${accQ.is_active ? '<span class="badge">Ativa</span>' : '<span class="badge badge-subtle">Standby</span>'}</div>`;
+        displayWins.forEach((w) => {
+          const pLbl = w.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
+          const wLbl = w.window_type === '5h' ? '5h' : 'Semanal';
+          if (!w.calibrated) {
+            html += `<div class="quota-clickable" data-qacc="${esc(accQ.account_id)}" data-qpool="${esc(w.pool)}" data-qwin="${esc(w.window_type)}" data-qpct="80" style="padding:4px 0;"><div class="row" style="font-size:11.5px;"><span>${pLbl} ${wLbl}</span><span class="meta-label">Sem calibração · Clique p/ calibrar</span></div><div class="progress-track"><div class="progress-fill" style="width:0%"></div></div></div>`;
+          } else {
+            const rem = Number(w.estimated_remaining_pct ?? w.snapshot_pct ?? 0);
+            const barColor = rem <= 20 ? 'var(--status-danger)' : rem <= 45 ? 'var(--status-warn)' : 'var(--status-ok)';
+            const isManual = w.origin_kind === 'manual';
+            const badge = isManual
+              ? `<span class="badge badge-ok" title="${esc(w.origin_label || 'Manual (você)')}">Manual</span>`
+              : `<span class="badge badge-warn" title="${esc(w.origin_label || 'Inferida pelo algoritmo')}">Inferida</span>`;
+            html += `<div class="quota-clickable" data-qacc="${esc(accQ.account_id)}" data-qpool="${esc(w.pool)}" data-qwin="${esc(w.window_type)}" data-qpct="${Math.round(rem)}" style="padding:4px 0;" title="Clique para calibrar"><div class="row" style="font-size:11.5px;"><span>${pLbl} ${wLbl} ${badge}</span><strong class="tabular-nums">${rem.toFixed(0)}% rest.</strong></div><div class="progress-track"><div class="progress-fill" style="width:${Math.max(0, Math.min(100, rem))}%;background:${barColor}"></div></div></div>`;
+          }
+        });
+        box.innerHTML = html;
+        box.querySelectorAll('.quota-clickable').forEach((el) => {
+          el.addEventListener('click', () => openQuickCal(el.dataset.qacc, el.dataset.qpool, el.dataset.qwin, el.dataset.qpct));
+        });
+        lqGrid.appendChild(box);
       });
 
       renderTimeline(state.timeline?.blocks || [], state.timeline?.events || []);
@@ -992,17 +1007,40 @@
 
       const calBody = q('#cal-history-body');
       const calRows = state.calibration_history || [];
-      calBody.innerHTML = calRows.length
-        ? calRows.map((c) => `<tr>
-            <td class="tabular-nums">${esc(fmtSpDateTime(c.ts))}</td>
-            <td>${esc(c.account_id)}</td>
-            <td>${esc(c.pool)} / ${esc(c.window_type)}</td>
-            <td class="tabular-nums">${c.prev_pct != null ? `${c.prev_pct}% → ` : ''}${c.remaining_pct}%${c.delta_pct != null ? ` (Δ${c.delta_pct > 0 ? '-' : '+'}${Math.abs(c.delta_pct)}%)` : ''}</td>
-            <td>${c.interval_tasks || 0} tarefas ${c.models_summary ? `(${esc(c.models_summary)})` : ''}</td>
-            <td class="tabular-nums">$${Number(c.interval_usd || 0).toFixed(2)}</td>
-            <td class="tabular-nums">${c.ewma_pct_per_usd != null ? `${Number(c.ewma_pct_per_usd).toFixed(2)}%/USD` : '—'}</td>
-          </tr>`).join('')
-        : '<tr><td colspan="7" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>';
+      calBody.innerHTML = calRows.length ? '' : '<tr><td colspan="9" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>';
+      calRows.forEach((c) => {
+        const tr = document.createElement('tr');
+        const pLbl = c.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
+        const wLbl = c.window_type === '5h' ? '5h' : 'Sem.';
+        const isManual = c.origin_kind === 'manual' || (!c.origin_kind && ['manual', 'manual_calibration', 'early_reset_confirmed'].includes(String(c.source || '').toLowerCase()));
+        const originHtml = isManual
+          ? `<span class="badge badge-ok" title="${esc(c.origin_label || 'Manual (você)')}">Manual</span>`
+          : `<span class="badge badge-warn" title="${esc(c.origin_label || 'Inferida pelo algoritmo')}">Inferida</span>`;
+        const deltaStr = c.prev_remaining_pct != null
+          ? `${Number(c.prev_remaining_pct).toFixed(0)}% → ${Number(c.remaining_pct).toFixed(0)}% (${c.is_reset ? 'Reset' : `-${Number(c.delta_pct).toFixed(1)}%`})`
+          : `${Number(c.remaining_pct).toFixed(0)}% (base)`;
+        const modelsStr = (c.models_used || []).map((m) => `${m.model_id} (${m.tasks})`).join(', ') || (c.tasks_in_interval ? `${c.tasks_in_interval} tarefas` : '—');
+        const ewmaStr = c.ewma_after_pct_per_usd != null ? `${Number(c.ewma_after_pct_per_usd).toFixed(2)}%/USD` : '—';
+        tr.innerHTML =
+          `<td class="tabular-nums">${esc(fmtSpDateTime(c.ts))}</td>` +
+          `<td>${esc(c.account_label || c.account_id)}</td>` +
+          `<td>${pLbl} · ${wLbl}</td>` +
+          `<td>${originHtml}</td>` +
+          `<td class="tabular-nums">${esc(deltaStr)}</td>` +
+          `<td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(modelsStr)}">${esc(modelsStr)}</td>` +
+          `<td class="tabular-nums">$${Number(c.interval_usd || 0).toFixed(3)}</td>` +
+          `<td class="tabular-nums">${esc(ewmaStr)}</td>` +
+          `<td><button class="btn btn-xs btn-del-cal" data-snap-id="${Number(c.id)}" type="button" title="Excluir registro">✕</button></td>`;
+        calBody.appendChild(tr);
+      });
+      calBody.querySelectorAll('.btn-del-cal').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const sid = Number(btn.dataset.snapId);
+          if (!sid) return;
+          await apiPost('/api/quota/delete-calibration', { snapshot_id: sid });
+          refreshAll();
+        });
+      });
 
       const health = state.model_matrix_health || {};
       const daysOld = Number(health.days_old ?? health.days_since_verified ?? 0);

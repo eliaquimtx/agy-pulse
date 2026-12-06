@@ -624,6 +624,21 @@ def handle_calibrate_quota(
         conn.close()
 
 
+def handle_delete_calibration(
+    payload: dict[str, object],
+    db_path: Path | None = None,
+) -> dict[str, object]:
+    db.init_db(db_path)
+    raw_id = payload.get("snapshot_id") or payload.get("id")
+    if raw_id is None:
+        raise ValueError("snapshot_id is required")
+    conn = db.connect(db_path)
+    try:
+        return quota.delete_calibration_snapshot(conn, int(raw_id))  # type: ignore[arg-type]
+    finally:
+        conn.close()
+
+
 def handle_update_settings(
     payload: dict[str, object],
     settings_path: Path | None = None,
@@ -1230,6 +1245,8 @@ def main(argv: list[str] | None = None) -> int:
             out = handle_upsert_account(payload)
         elif cmd == "calibrate-quota":
             out = handle_calibrate_quota(payload)
+        elif cmd == "delete-calibration":
+            out = handle_delete_calibration(payload)
         elif cmd == "update-settings":
             out = handle_update_settings(payload)
         elif cmd == "accounts-list":

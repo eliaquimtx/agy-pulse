@@ -179,10 +179,33 @@ def build_notifications(
 
         active_acc = str(global_state.get("active_account_id") or "acc-1")
         live_quota = global_state.get("live_quota")
-        if isinstance(live_quota, dict):
-            for pool_key, q in live_quota.items():
-                if not isinstance(q, dict):
-                    continue
+
+        # Normalize live_quota (list of account dicts with `windows`, or legacy pool dict)
+        pool_entries: list[tuple[str, dict[str, Any]]] = []
+        if isinstance(live_quota, list):
+            acc_obj = next(
+                (a for a in live_quota if isinstance(a, dict) and str(a.get("account_id")) == active_acc),
+                live_quota[0] if live_quota and isinstance(live_quota[0], dict) else None,
+            )
+            if isinstance(acc_obj, dict):
+                by_pool: dict[str, dict[str, Any]] = {}
+                for w in acc_obj.get("windows") or []:
+                    if not isinstance(w, dict) or not w.get("calibrated"):
+                        continue
+                    pk = str(w.get("pool") or "gemini")
+                    entry = by_pool.setdefault(pk, {})
+                    if w.get("window_type") == "5h":
+                        entry["estimated_remaining_5h_pct"] = w.get("estimated_remaining_pct", w.get("snapshot_pct"))
+                        entry["last_calibrated_at"] = w.get("snapshot_ts")
+                    elif w.get("window_type") == "weekly":
+                        entry["estimated_remaining_weekly_pct"] = w.get("estimated_remaining_pct", w.get("snapshot_pct"))
+                        entry.setdefault("last_calibrated_at", w.get("snapshot_ts"))
+                pool_entries = list(by_pool.items())
+        elif isinstance(live_quota, dict):
+            pool_entries = [(k, v) for k, v in live_quota.items() if isinstance(v, dict)]
+
+        if pool_entries:
+            for pool_key, q in pool_entries:
                 pool_label = "Gemini" if pool_key == "gemini" else "Claude/GPT"
                 rem_5h = q.get("estimated_remaining_5h_pct")
                 rem_wk = q.get("estimated_remaining_weekly_pct")

@@ -432,7 +432,11 @@
         const used = Number(c?.contextReport?.used_tokens || lastT.context_after_tokens || 0);
         const budget = Number(cfg.contextBudgetTokens) || 256_000;
         const pctBudget = Math.min(100, Math.round((used / Math.max(1, budget)) * 100));
-        const qGem = g.live_quota?.gemini?.estimated_remaining_5h_pct;
+        const liveList = Array.isArray(g.live_quota) ? g.live_quota : [];
+        const activeAccQ = liveList.find((a) => a.is_active) || liveList[0] || null;
+        const activeWins = activeAccQ && Array.isArray(activeAccQ.windows) ? activeAccQ.windows : [];
+        const gem5h = activeWins.find((w) => w.pool === 'gemini' && w.window_type === '5h' && w.calibrated);
+        const qGem = gem5h ? (gem5h.estimated_remaining_pct ?? gem5h.snapshot_pct) : null;
 
         document.getElementById('pill-model').textContent = lastT.model_id || g.recommendation?.recommended_model_id || 'Agy Pulse';
         document.getElementById('pill-ctx').textContent = fmtK(used);
@@ -447,14 +451,22 @@
 
         const lqBox = document.getElementById('hud-live-quota');
         lqBox.innerHTML = '';
-        Object.entries(g.live_quota || {}).forEach(([poolKey, info]) => {
-          const r5 = info.estimated_remaining_5h_pct;
-          const rw = info.estimated_remaining_weekly_pct;
+        const calWins = activeWins.filter((w) => w.calibrated);
+        const showWins = calWins.length ? calWins : activeWins.filter((w) => w.pool === 'gemini');
+        showWins.forEach((w) => {
+          const pLbl = w.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
+          const wLbl = w.window_type === '5h' ? '5h' : 'Sem.';
+          const rem = w.calibrated ? Number(w.estimated_remaining_pct ?? w.snapshot_pct ?? 0) : null;
+          const badge = !w.calibrated
+            ? '<span class="badge badge-subtle">Sem cal.</span>'
+            : w.origin_kind === 'manual'
+              ? `<span class="badge badge-ok" title="${esc(w.origin_label || 'Manual (você)')}">Manual</span>`
+              : `<span class="badge badge-warn" title="${esc(w.origin_label || 'Inferida pelo algoritmo')}">Inferida</span>`;
           const div = document.createElement('div');
           div.className = 'quota-clickable';
           div.style.cssText = 'padding:7px 9px;border-radius:9px;background:var(--card-muted);border:1px solid var(--border);font-size:11.5px;';
-          div.innerHTML = `<div class="row"><strong>${poolKey === 'gemini' ? 'Gemini' : 'Claude/GPT'}</strong><span class="tabular-nums">${r5 != null ? `${Number(r5).toFixed(0)}% 5h` : '—'} · Sem: ${rw != null ? `${Number(rw).toFixed(0)}%` : '—'}</span></div>`;
-          div.addEventListener('click', () => app.openQuickCal(g.active_account_id || 'acc-1', poolKey, '5h', r5 != null ? Math.round(Number(r5)) : 80));
+          div.innerHTML = `<div class="row"><span><strong>${pLbl} ${wLbl}</strong> ${badge}</span><span class="tabular-nums">${rem != null ? `${rem.toFixed(0)}%` : 'Clique p/ calibrar'}</span></div>`;
+          div.addEventListener('click', () => app.openQuickCal(g.active_account_id || 'acc-1', w.pool, w.window_type, rem != null ? Math.round(rem) : 80));
           lqBox.appendChild(div);
         });
 

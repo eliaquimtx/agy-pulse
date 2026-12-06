@@ -368,6 +368,9 @@ export async function startLoopbackServer(options = {}) {
     async calibrateQuota(body) {
       return runQuery('calibrate-quota', body, envOverrides);
     },
+    async deleteCalibration(body) {
+      return runQuery('delete-calibration', body, envOverrides);
+    },
     async updateSettings(body) {
       return runQuery('update-settings', body, envOverrides);
     },
@@ -482,6 +485,12 @@ export async function startLoopbackServer(options = {}) {
         const out = await handlers.calibrateQuota(await readJsonBody(req));
         sendJson(res, 200, out);
         broadcastSync('quota_calibrate');
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/quota/delete-calibration') {
+        const out = await handlers.deleteCalibration(await readJsonBody(req));
+        sendJson(res, 200, out);
+        broadcastSync('quota_delete');
         return;
       }
       if (method === 'POST' && pathname === '/api/settings') {
@@ -721,6 +730,7 @@ if (isMain) {
   app.api('/api/accounts/switch', async (data) => loopback.handlers.switchAccount(data || {}), 'POST');
   app.api('/api/accounts/upsert', async (data) => loopback.handlers.upsertAccount(data || {}), 'POST');
   app.api('/api/quota/calibrate', async (data) => loopback.handlers.calibrateQuota(data || {}), 'POST');
+  app.api('/api/quota/delete-calibration', async (data) => loopback.handlers.deleteCalibration(data || {}), 'POST');
   app.api('/api/settings', async (data) => loopback.handlers.updateSettings(data || {}), 'POST');
   app.api('/api/popup/toggle', async () => loopback.handlers.popupToggle(), 'POST');
   app.api('/api/models/refresh', async (data) => loopback.handlers.startModelRefresh(data || {}), 'POST');

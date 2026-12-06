@@ -699,6 +699,11 @@ def compute_live_quota_status(
                     not auto_rolled and est_rem <= 2.0 and tasks_since > 0
                 )
 
+                eff_source = "window_auto_reset" if auto_rolled else source
+                origin_kind, origin_label = classify_quota_origin(
+                    eff_source,
+                    has_inferred_consumption=(usd_since > 0.001),
+                )
                 windows_out.append(
                     {
                         "pool": pool,
@@ -709,7 +714,9 @@ def compute_live_quota_status(
                         "usd_since_snapshot": usd_since,
                         "pct_per_usd": round(burn_rate, 4),
                         "burn_source": burn_src,
-                        "source": "window_auto_reset" if auto_rolled else source,
+                        "source": eff_source,
+                        "origin_kind": origin_kind,
+                        "origin_label": origin_label,
                         "snapshot_ts": snap_ts,
                         "reset_time": snap.get("reset_time"),
                         "possible_early_reset": possible_early_reset,
@@ -727,6 +734,56 @@ def compute_live_quota_status(
         )
 
     return results
+
+
+def classify_quota_origin(
+    source: str | None,
+    *,
+    has_inferred_consumption: bool = False,
+) -> tuple[str, str]:
+    """Return (origin_kind, origin_label) clearly distinguishing user manual input vs algorithm inference."""
+    src = str(source or "manual").strip().lower()
+    is_manual_src = src in ("manual", "manual_calibration", "early_reset_confirmed")
+    if is_manual_src:
+        if has_inferred_consumption:
+            return ("inferred", "Inferida (algoritmo · base manual)")
+        return ("manual", "Manual (você)")
+    if src == "window_auto_reset":
+        return ("inferred", "Inferida (reset 5h)")
+    if src in ("auto_stop_hook", "auto_exhaustion", "exhaustion"):
+        return ("inferred", "Inferida (auto 429)")
+    if src == "cli_statusline":
+        return ("inferred", "Inferida (CLI)")
+    return ("inferred", f"Inferida ({src})")
+
+
+def delete_calibration_snapshot(
+    conn: sqlite3.Connection,
+    snapshot_id: int,
+) -> dict[str, object]:
+    """Delete a quota_snapshots row by id (EWMA & Ridge burn rates recompute dynamically from remaining rows)."""
+    row = conn.execute(
+        "SELECT id, account_id, pool, window_type FROM quota_snapshots WHERE id = ?",
+        (int(snapshot_id),),
+    ).fetchone()
+    if row is None:
+        return {"ok": False, "deleted": False, "error": "snapshot_not_found", "id": int(snapshot_id)}
+
+    acc_id = str(row["account_id"])
+    pool = str(row["pool"])
+    win = str(row["window_type"])
+
+    with conn:
+        conn.execute("DELETE FROM quota_snapshots WHERE id = ?", (int(snapshot_id),))
+
+    return {
+        "ok": True,
+        "deleted": True,
+        "id": int(snapshot_id),
+        "account_id": acc_id,
+        "pool": pool,
+        "window_type": win,
+    }
 
 
 def get_calibration_history(
@@ -839,6 +896,8 @@ def get_calibration_history(
                 )
                 ewma_by_key[key] = ewma
 
+        src_str = str(r["source"] or "manual")
+        origin_kind, origin_label = classify_quota_origin(src_str, has_inferred_consumption=False)
         prev_by_key[key] = {"ts": ts, "remaining_pct": rem_pct}
         entries.append(
             {
@@ -852,7 +911,9 @@ def get_calibration_history(
                 "prev_remaining_pct": prev_rem_pct,
                 "delta_pct": delta_pct,
                 "is_reset": is_reset,
-                "source": str(r["source"] or "manual"),
+                "source": src_str,
+                "origin_kind": origin_kind,
+                "origin_label": origin_label,
                 "tasks_in_interval": tasks_in_interval,
                 "interval_usd": interval_usd,
                 "interval_tokens": interval_tokens,

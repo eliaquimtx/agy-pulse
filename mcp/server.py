@@ -495,6 +495,16 @@ def app_notification_action(
     )
 
 
+def app_delete_calibration(
+    snapshot_id: int,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.handle_delete_calibration(
+        {"snapshot_id": snapshot_id},
+        db_path=db_path,
+    )
+
+
 def app_start_model_refresh(project_id: str = "") -> dict[str, Any]:
     """Return the copyable --refresh-models prompt without auto-spawning background chats."""
     _ = project_id
@@ -621,6 +631,11 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "title": "App Notification Action",
         "meta": APP_ONLY_META,
         "handler": app_notification_action,
+    },
+    "app_delete_calibration": {
+        "title": "App Delete Calibration Snapshot",
+        "meta": APP_ONLY_META,
+        "handler": app_delete_calibration,
     },
 }
 
@@ -814,6 +829,10 @@ def build_fastmcp_server() -> Any:
         ids: list[str] | None = None,
     ) -> dict[str, Any]:
         return app_notification_action(action=action, id=id, ids=ids)
+
+    @server.tool(name="app_delete_calibration", meta=APP_ONLY_META)
+    def _tool_app_delete_calibration(snapshot_id: int) -> dict[str, Any]:
+        return app_delete_calibration(snapshot_id=snapshot_id)
 
     @server.tool(name="app_resolve_quota_anomaly", meta=APP_ONLY_META)
     def _tool_app_resolve_quota_anomaly(

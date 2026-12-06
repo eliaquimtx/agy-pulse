@@ -537,10 +537,10 @@
         <div class="table-wrap">
           <table class="table">
             <thead>
-              <tr><th>Horário</th><th>Conta</th><th>Pool / Janela</th><th>Antes → Agora (Δ%)</th><th>Tarefas &amp; Modelos no Intervalo</th><th>$ Intervalo</th><th>Taxa (EWMA)</th></tr>
+              <tr><th>Horário (SP)</th><th>Conta</th><th>Pool / Janela</th><th>Origem</th><th>Antes → Agora (Δ%)</th><th>Tarefas &amp; Modelos no Intervalo</th><th>$ Intervalo</th><th>Taxa (EWMA)</th><th>Ação</th></tr>
             </thead>
             <tbody id="cal-history-body">
-              <tr><td colspan="7" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>
+              <tr><td colspan="9" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>
             </tbody>
           </table>
         </div>
@@ -1059,11 +1059,14 @@
             } else {
               const rem = Number(w.estimated_remaining_pct ?? w.snapshot_pct ?? 0);
               const barColor = rem <= 20 ? 'var(--status-danger)' : rem <= 45 ? 'var(--status-warn)' : 'var(--status-ok)';
-              const srcTag = w.source === 'cli_statusline' ? 'CLI' : w.source === 'auto_stop_hook' ? 'Auto' : w.source === 'window_auto_reset' ? 'Reset 5h' : 'Manual';
+              const isManual = w.origin_kind === 'manual';
+              const originBadge = isManual
+                ? `<span class="badge badge-ok" title="${esc(w.origin_label || 'Manual (você)')}">Manual</span>`
+                : `<span class="badge badge-warn" title="${esc(w.origin_label || 'Inferida pelo algoritmo')}">Inferida</span>`;
               const resetBtn = w.possible_early_reset
                 ? ` <button class="btn btn-xs btn-early-reset" data-acc="${esc(accQ.account_id)}" data-pool="${esc(w.pool)}" data-win="${esc(w.window_type)}" type="button">Resetou 100%?</button>`
                 : '';
-              html += `<div class="quota-win quota-clickable" data-qacc="${esc(accQ.account_id)}" data-qpool="${esc(w.pool)}" data-qwin="${esc(w.window_type)}" data-qpct="${Math.round(rem)}" title="Clique para calibrar esta cota"><div class="row"><span>${pLbl} ${wLbl} <span class="meta-label">(${srcTag})</span>${resetBtn}</span><strong class="tabular-nums">${rem.toFixed(0)}% rest.</strong></div><div class="progress-track"><div class="progress-fill" style="width:${Math.max(0, Math.min(100, rem))}%;background:${barColor}"></div></div></div>`;
+              html += `<div class="quota-win quota-clickable" data-qacc="${esc(accQ.account_id)}" data-qpool="${esc(w.pool)}" data-qwin="${esc(w.window_type)}" data-qpct="${Math.round(rem)}" title="Clique para calibrar esta cota"><div class="row"><span>${pLbl} ${wLbl} ${originBadge}${resetBtn}</span><strong class="tabular-nums">${rem.toFixed(0)}% rest.</strong></div><div class="progress-track"><div class="progress-fill" style="width:${Math.max(0, Math.min(100, rem))}%;background:${barColor}"></div></div></div>`;
             }
           });
           box.innerHTML = html;
@@ -1089,12 +1092,16 @@
         const calBody = document.getElementById('cal-history-body');
         const calHist = state.calibration_history || [];
         if (calBody) {
-          calBody.innerHTML = calHist.length ? '' : '<tr><td colspan="7" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>';
+          calBody.innerHTML = calHist.length ? '' : '<tr><td colspan="9" class="meta-label">Nenhuma calibração registrada ainda.</td></tr>';
           calHist.forEach((h) => {
             const tr = document.createElement('tr');
             const dt = fmtSpDateTime(h.ts);
             const pLbl = h.pool === 'claude_gpt' ? 'Claude' : 'Gemini';
             const wLbl = h.window_type === '5h' ? '5h' : 'Sem.';
+            const isManual = h.origin_kind === 'manual' || (!h.origin_kind && ['manual', 'manual_calibration', 'early_reset_confirmed'].includes(String(h.source || '').toLowerCase()));
+            const originHtml = isManual
+              ? `<span class="badge badge-ok" title="${esc(h.origin_label || 'Manual (você)')}">Manual</span>`
+              : `<span class="badge badge-warn" title="${esc(h.origin_label || 'Inferida pelo algoritmo')}">Inferida</span>`;
             const deltaStr = h.prev_remaining_pct != null
               ? `${Number(h.prev_remaining_pct).toFixed(0)}% → ${Number(h.remaining_pct).toFixed(0)}% (${h.is_reset ? 'Reset' : `-${Number(h.delta_pct).toFixed(1)}%`})`
               : `${Number(h.remaining_pct).toFixed(0)}% (base)`;
@@ -1104,11 +1111,21 @@
               `<td class="tabular-nums">${esc(dt)}</td>` +
               `<td>${esc(h.account_label || h.account_id)}</td>` +
               `<td>${pLbl} · ${wLbl}</td>` +
+              `<td>${originHtml}</td>` +
               `<td class="tabular-nums">${esc(deltaStr)}</td>` +
-              `<td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(modelsStr)}">${esc(modelsStr)}</td>` +
+              `<td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(modelsStr)}">${esc(modelsStr)}</td>` +
               `<td class="tabular-nums">$${Number(h.interval_usd || 0).toFixed(3)}</td>` +
-              `<td class="tabular-nums">${esc(ewmaStr)}</td>`;
+              `<td class="tabular-nums">${esc(ewmaStr)}</td>` +
+              `<td><button class="btn btn-xs btn-del-cal" data-snap-id="${Number(h.id)}" type="button" title="Excluir registro e recalcular calibração">✕</button></td>`;
             calBody.appendChild(tr);
+          });
+          calBody.querySelectorAll('.btn-del-cal').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const sid = Number(btn.dataset.snapId);
+              if (!sid) return;
+              await callTool('app_delete_calibration', { snapshot_id: sid });
+              loadDashboard();
+            });
           });
         }
 

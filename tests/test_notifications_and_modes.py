@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core import notifications, settings
+from core import db, notifications, quota, settings
 from sidecars.hud import hud_popup
 
 
@@ -86,6 +86,38 @@ class TestNotificationsAndPopupModes(unittest.TestCase):
         self.assertTrue(notifications.is_quiet_hours_active(cfg, now=datetime(2026, 12, 6, 2, 0, tzinfo=timezone.utc)))
         # 14:00 UTC = 11:00 SP -> quiet inactive
         self.assertFalse(notifications.is_quiet_hours_active(cfg, now=datetime(2026, 12, 6, 14, 0, tzinfo=timezone.utc)))
+
+    def test_delete_calibration_snapshot_and_origin_classification(self) -> None:
+        self.assertEqual(quota.classify_quota_origin("manual", has_inferred_consumption=False)[0], "manual")
+        self.assertEqual(quota.classify_quota_origin("manual", has_inferred_consumption=True)[0], "inferred")
+        self.assertEqual(quota.classify_quota_origin("window_auto_reset")[0], "inferred")
+        self.assertEqual(quota.classify_quota_origin("auto_stop_hook")[0], "inferred")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                quota.record_snapshot(conn, "acc-1", "gemini", "5h", 1.0, "manual", ts="2026-12-06T08:00:00Z")
+                conn.execute(
+                    "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, model_id, tier, task_archetype, usd_equivalent) "
+                    "VALUES ('c-del', 1, 'acc-1', '2026-12-06T08:10:00Z', '2026-12-06T08:15:00Z', 'gemini-4-neon-low', 'T2', 'code_edit', 5.0)"
+                )
+                conn.commit()
+                s2 = quota.record_snapshot(conn, "acc-1", "gemini", "5h", 0.8, "auto_stop_hook", ts="2026-12-06T08:20:00Z")
+
+                hist = quota.get_calibration_history(conn)
+                self.assertEqual(len(hist), 2)
+                self.assertEqual(hist[0]["origin_kind"], "inferred")
+                self.assertEqual(hist[1]["origin_kind"], "manual")
+
+                res = quota.delete_calibration_snapshot(conn, int(hist[0]["id"]))
+                self.assertTrue(res["deleted"])
+                hist_after = quota.get_calibration_history(conn)
+                self.assertEqual(len(hist_after), 1)
+                self.assertEqual(hist_after[0]["origin_kind"], "manual")
+            finally:
+                conn.close()
 
 
 if __name__ == "__main__":

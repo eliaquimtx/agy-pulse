@@ -58,11 +58,19 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
             raw_prompt = str(payload.get("lastUserInput") or "")
             curr_model = str(payload.get("modelName") or "")
             if raw_prompt and curr_model:
-                sess_ctx_row = conn.execute(
-                    "SELECT peak_context_tokens FROM sessions WHERE conversation_id = ?",
+                latest_ctx_row = conn.execute(
+                    "SELECT context_after_tokens FROM tasks WHERE conversation_id = ? "
+                    "AND context_after_tokens > 0 ORDER BY task_seq DESC LIMIT 1",
                     (conv_id,),
                 ).fetchone()
-                ctx_now = int(sess_ctx_row["peak_context_tokens"]) if sess_ctx_row else 0
+                if latest_ctx_row and int(latest_ctx_row["context_after_tokens"] or 0) > 0:
+                    ctx_now = int(latest_ctx_row["context_after_tokens"])
+                else:
+                    sess_ctx_row = conn.execute(
+                        "SELECT peak_context_tokens FROM sessions WHERE conversation_id = ?",
+                        (conv_id,),
+                    ).fetchone()
+                    ctx_now = int(sess_ctx_row["peak_context_tokens"]) if sess_ctx_row else 0
                 matrix = pricing.load_matrix()
                 advisory = intent.evaluate_live_advisory(
                     conn=conn,

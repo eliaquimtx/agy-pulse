@@ -412,6 +412,10 @@ def get_global_state(
                 rec_archetype = dom_arch
 
         ctx_for_rec = int(latest_chat["totals"]["peak_context_tokens"] or 0)  # type: ignore[index]
+        if isinstance(lt_list, list) and lt_list:
+            last_ctx_after = int(lt_list[-1].get("context_after_tokens") or 0)
+            if last_ctx_after > 0:
+                ctx_for_rec = last_ctx_after
         recommendation = bandit.recommend_model(
             conn,
             task_archetype=rec_archetype,

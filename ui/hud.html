@@ -241,7 +241,7 @@
         }
       } catch (_) {}
 
-      function renderState(state) {
+      function renderState(state, chatState) {
         if (!state) return;
         lastState = state;
         if (core.applyThemePreference) core.applyThemePreference((state.settings && state.settings.themeMode) || 'auto');
@@ -297,7 +297,7 @@
         var insEl = document.getElementById('ess-insight-text');
         if (insEl) insEl.textContent = ins ? (ins.title || ins.body) : 'Uso equilibrado nas contas.';
 
-        var lc = state.latest_chat || {};
+        var lc = (chatState && chatState.conversation_id ? chatState : null) || state.latest_chat || {};
         var lcTasks = Array.isArray(lc.tasks) ? lc.tasks : [];
         var lastT = lcTasks.length ? lcTasks[lcTasks.length - 1] : {};
         var ctxTok = Number(lastT.context_after_tokens || (lc.totals && lc.totals.peak_context_tokens) || 0);
@@ -340,7 +340,11 @@
 
       function loadState() {
         if (!App.apiGet) return;
-        App.apiGet('/api/global').then(renderState).catch(function () {});
+        var pG = App.apiGet('/api/global');
+        var pC = App.apiPost ? App.apiPost('/api/chat', { conversationId: '', workspace: '' }).catch(function () { return null; }) : Promise.resolve(null);
+        Promise.all([pG, pC]).then(function (res) {
+          renderState(res[0], res[1]);
+        }).catch(function () {});
       }
 
       var params = new URLSearchParams(window.location.search || '');

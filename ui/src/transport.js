@@ -166,6 +166,7 @@
         callTool('app_get_dashboard', conversationId ? { conversation_id: conversationId } : {}),
       getChat: (conversationId) =>
         callTool('app_get_dashboard', conversationId ? { conversation_id: conversationId } : {}),
+      setActiveChat: () => Promise.resolve({ ok: true }),
       switchAccount: (payload) => callTool('app_switch_account', _normalizeSwitchPayload(payload)),
       upsertAccount: (payload) => callTool('app_upsert_account', _normalizeUpsertPayload(payload)),
       calibrateQuota: (payload) => callTool('app_calibrate_quota', _normalizeCalibratePayload(payload)),
@@ -260,8 +261,16 @@
       post: (path, body) => req(path, { method: 'POST', body: JSON.stringify(body || {}) }),
       getGlobal: (conversationId) =>
         req(`/api/global${qs(conversationId ? { conversation_id: conversationId } : null)}`),
-      getChat: (conversationId) =>
-        req(`/api/chat${qs(conversationId ? { conversationId } : null)}`),
+      getChat: (conversationId, workspace) =>
+        req('/api/chat', {
+          method: 'POST',
+          body: JSON.stringify({
+            conversationId: conversationId || '',
+            workspace: workspace || '',
+          }),
+        }),
+      setActiveChat: (payload) =>
+        req('/api/active-chat', { method: 'POST', body: JSON.stringify(payload || {}) }),
       switchAccount: (payload) =>
         req('/api/accounts/switch', { method: 'POST', body: JSON.stringify(_normalizeSwitchPayload(payload)) }),
       upsertAccount: (payload) =>

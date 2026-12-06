@@ -1402,6 +1402,7 @@ body {
         callTool('app_get_dashboard', conversationId ? { conversation_id: conversationId } : {}),
       getChat: (conversationId) =>
         callTool('app_get_dashboard', conversationId ? { conversation_id: conversationId } : {}),
+      setActiveChat: () => Promise.resolve({ ok: true }),
       switchAccount: (payload) => callTool('app_switch_account', _normalizeSwitchPayload(payload)),
       upsertAccount: (payload) => callTool('app_upsert_account', _normalizeUpsertPayload(payload)),
       calibrateQuota: (payload) => callTool('app_calibrate_quota', _normalizeCalibratePayload(payload)),
@@ -1496,8 +1497,16 @@ body {
       post: (path, body) => req(path, { method: 'POST', body: JSON.stringify(body || {}) }),
       getGlobal: (conversationId) =>
         req(`/api/global${qs(conversationId ? { conversation_id: conversationId } : null)}`),
-      getChat: (conversationId) =>
-        req(`/api/chat${qs(conversationId ? { conversationId } : null)}`),
+      getChat: (conversationId, workspace) =>
+        req('/api/chat', {
+          method: 'POST',
+          body: JSON.stringify({
+            conversationId: conversationId || '',
+            workspace: workspace || '',
+          }),
+        }),
+      setActiveChat: (payload) =>
+        req('/api/active-chat', { method: 'POST', body: JSON.stringify(payload || {}) }),
       switchAccount: (payload) =>
         req('/api/accounts/switch', { method: 'POST', body: JSON.stringify(_normalizeSwitchPayload(payload)) }),
       upsertAccount: (payload) =>
@@ -4808,6 +4817,48 @@ body {
     var activeTab = initialSpec.tab;
     var hostTheme = null;
     var prefsMigrated = false;
+    var activeConvId = '';
+    var activeWorkspace = '';
+    var lastReportedHostCid = '';
+    var lastReportedHostWs = '';
+
+    function readRawHostCid() {
+      try {
+        var sc = window.sidecar;
+        var scCid = sc && (sc.conversationId || (sc.context && sc.context.conversationId))
+          ? String(sc.conversationId || sc.context.conversationId).trim()
+          : '';
+        if (scCid) return scCid;
+      } catch (_) {}
+      try {
+        var params = new URLSearchParams(window.location.search || '');
+        var pCid = String(params.get('conversationId') || params.get('conversation_id') || '').trim();
+        if (pCid) return pCid;
+      } catch (_) {}
+      return '';
+    }
+
+    function readHostContext() {
+      var params = new URLSearchParams(window.location.search || '');
+      var rawCid = readRawHostCid();
+      var cid = String(rawCid || activeConvId || '').trim();
+      var ws = String(activeWorkspace || params.get('workspace') || '').trim();
+      return { conversationId: cid, workspace: ws };
+    }
+
+    function reportHostActiveChat(cid, ws, force) {
+      if (surface !== 'aux' || transport.mode !== 'http' || !transport.setActiveChat) return;
+      if (!force && document.visibilityState && document.visibilityState !== 'visible') return;
+      var cleanCid = String(cid || '').trim();
+      var cleanWs = String(ws || '').trim();
+      if (!cleanCid) return;
+      if (!force && cleanCid === lastReportedHostCid && cleanWs === lastReportedHostWs) return;
+      lastReportedHostCid = cleanCid;
+      lastReportedHostWs = cleanWs;
+      transport.setActiveChat({ conversationId: cleanCid, workspace: cleanWs }).catch(function () {
+        lastReportedHostCid = '';
+      });
+    }
 
     var ctx = {
       surface: surface,
@@ -4932,7 +4983,7 @@ body {
         alertCnt.classList.toggle('is-zero', notifs.unreadCount === 0);
       }
       TABS.forEach(function (t) {
-        if (t.view && t.view.render) t.view.render(ctx, state, state.latest_chat);
+        if (t.view && t.view.render) t.view.render(ctx, state, state.chatState || state.latest_chat);
       });
       if (overlays && overlays.renderNotifications) overlays.renderNotifications(ctx, state);
       if (opts.onStateUpdate) opts.onStateUpdate(state);
@@ -4940,17 +4991,33 @@ body {
     }
 
     function refresh() {
-      var convId = ctx.state && ctx.state.selectedChatId ? ctx.state.selectedChatId : '';
-      return transport.getGlobal(convId).then(function (st) {
-        var prev = ctx.state || {};
-        ctx.state = Object.assign({}, st || {}, {
+      var prev = ctx.state || {};
+      var hostCtx = readHostContext();
+      if (surface === 'aux' && hostCtx.conversationId) {
+        reportHostActiveChat(hostCtx.conversationId, hostCtx.workspace, false);
+      }
+      var pinnedCid = prev.chatPinned ? (prev.selectedChatId || '') : '';
+      var targetCid = pinnedCid || (surface === 'aux' ? hostCtx.conversationId : '');
+      var targetWs = pinnedCid ? '' : (surface === 'aux' ? hostCtx.workspace : '');
+
+      var globalP = transport.getGlobal(targetCid);
+      var chatP = (transport.mode === 'http' && transport.getChat)
+        ? transport.getChat(targetCid, targetWs).catch(function () { return null; })
+        : Promise.resolve(null);
+
+      return Promise.all([globalP, chatP]).then(function (results) {
+        var st = results[0] || {};
+        var chatRes = results[1];
+        var effectiveChat = (chatRes && chatRes.conversation_id) ? chatRes : (st.latest_chat || null);
+        ctx.state = Object.assign({}, st, {
+          chatState: effectiveChat,
           selectedPool: prev.selectedPool || 'gemini',
           planejarSub: prev.planejarSub || 'sim',
           simMode: prev.simMode || 'single',
           pendingSimMode: prev.pendingSimMode || null,
           selectedArchetype: prev.selectedArchetype || '',
           modelsDetail: prev.modelsDetail || 'task',
-          selectedChatId: prev.chatPinned ? prev.selectedChatId : '',
+          selectedChatId: pinnedCid || (effectiveChat && effectiveChat.conversation_id) || '',
           chatPinned: Boolean(prev.chatPinned),
           notifTab: prev.notifTab || 'active',
           notifKind: prev.notifKind || 'all',
@@ -5036,6 +5103,13 @@ body {
     function hardReloadSurface() {
       var base = window.location.pathname || '/aux';
       var nextParams = new URLSearchParams(window.location.search || '');
+      var preserveCid = readRawHostCid() || activeConvId;
+      if (surface === 'aux' && preserveCid && !nextParams.get('conversationId')) {
+        nextParams.set('conversationId', preserveCid);
+      }
+      if (surface === 'aux' && activeWorkspace && !nextParams.get('workspace')) {
+        nextParams.set('workspace', activeWorkspace);
+      }
       nextParams.set('v', String(Date.now()));
       window.location.replace(base + '?' + nextParams.toString());
     }
@@ -5127,10 +5201,88 @@ body {
       }
       refresh();
     };
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'visible') refresh();
+    window.addEventListener('focus', function () {
+      if (surface === 'aux') {
+        var hc = readHostContext();
+        if (hc.conversationId) reportHostActiveChat(hc.conversationId, hc.workspace, true);
+      }
+      refresh();
     });
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') {
+        if (surface === 'aux') {
+          var hc = readHostContext();
+          if (hc.conversationId) reportHostActiveChat(hc.conversationId, hc.workspace, true);
+        }
+        refresh();
+      }
+    });
+
+    // Sidecar active-chat & workspace tracking (propagates instantly across Side Panel & HUD via SSE)
+    (function initSidecarContext() {
+      if (transport.mode !== 'http') return;
+      var initial = readHostContext();
+      activeConvId = initial.conversationId;
+      activeWorkspace = initial.workspace;
+      if (surface === 'aux' && activeConvId) {
+        reportHostActiveChat(activeConvId, activeWorkspace, true);
+      }
+      var sc = window.sidecar;
+      if (sc) {
+        if (typeof sc.getWorkspaceUris === 'function') {
+          try {
+            Promise.resolve(sc.getWorkspaceUris()).then(function (uris) {
+              if (Array.isArray(uris) && uris[0] && String(uris[0]) !== activeWorkspace) {
+                activeWorkspace = String(uris[0]);
+                if (surface === 'aux' && activeConvId) reportHostActiveChat(activeConvId, activeWorkspace, true);
+                if (!ctx.state.chatPinned) refresh();
+              }
+            }).catch(function () {});
+          } catch (_) {}
+        }
+        if (typeof sc.onWorkspaceChange === 'function') {
+          try {
+            sc.onWorkspaceChange(function (next) {
+              var nextWs = (Array.isArray(next) && next[0]) ? String(next[0]) : '';
+              if (nextWs !== activeWorkspace) {
+                activeWorkspace = nextWs;
+                if (surface === 'aux' && activeConvId) reportHostActiveChat(activeConvId, activeWorkspace, true);
+                if (!ctx.state.chatPinned) refresh();
+              }
+            });
+          } catch (_) {}
+        }
+        if (typeof sc.onConversationChange === 'function') {
+          try {
+            sc.onConversationChange(function (nextId) {
+              var nextCid = String(nextId || '').trim();
+              if (nextCid && nextCid !== activeConvId) {
+                activeConvId = nextCid;
+                ctx.state.chatPinned = false;
+                reportHostActiveChat(activeConvId, activeWorkspace, true);
+                refresh();
+              }
+            });
+          } catch (_) {}
+        }
+      }
+      if (surface === 'aux') {
+        setInterval(function () {
+          var curCid = readRawHostCid();
+          if (curCid && curCid !== activeConvId) {
+            activeConvId = curCid;
+            ctx.state.chatPinned = false;
+            reportHostActiveChat(activeConvId, activeWorkspace, true);
+            refresh();
+          }
+        }, 350);
+      }
+      setInterval(function () {
+        if (!document.visibilityState || document.visibilityState === 'visible') {
+          refresh();
+        }
+      }, 15000);
+    })();
 
     applyTheme('auto');
     if (typeof window.requestAnimationFrame === 'function') {

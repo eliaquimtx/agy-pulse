@@ -7,6 +7,7 @@ jargon-free Portuguese recommendations with direct UI actions.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 Severity = Literal["danger", "warn", "pred", "ok"]
@@ -99,6 +100,25 @@ def _account_name_map(state: dict[str, Any]) -> dict[str, str]:
     return out
 
 
+def _is_advisory_fresh(advisory: dict[str, Any], max_age_minutes: int = 20) -> bool:
+    if str(advisory.get("status") or "").strip().lower() == "committed":
+        return False
+    raw_ts = advisory.get("ts")
+    if not raw_ts:
+        return True
+    text = str(raw_ts).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        age_sec = (datetime.now(timezone.utc) - dt).total_seconds()
+        return age_sec <= max_age_minutes * 60.0
+    except ValueError:
+        return True
+
+
 def build_actionable_insights(
     state: dict[str, Any],
     max_items: int = 4,
@@ -107,13 +127,16 @@ def build_actionable_insights(
     if not isinstance(state, dict):
         state = {}
 
+    settings_obj = state.get("settings") if isinstance(state.get("settings"), dict) else {}
+    pool_pref = str(settings_obj.get("poolPreference") or "balanced").strip().lower() if "poolPreference" in settings_obj else "balanced"
+
     candidates: list[dict[str, Any]] = []
     active_windows, other_accounts = _find_active_windows(state)
     acc_names = _account_name_map(state)
 
-    # 1. Overkill model detection (live_advisory)
+    # 1. Overkill / Underpowered model detection (live_advisory with 20m TTL)
     advisory = state.get("live_advisory")
-    if isinstance(advisory, dict) and advisory.get("should_notify"):
+    if isinstance(advisory, dict) and advisory.get("should_notify") and _is_advisory_fresh(advisory):
         sev_raw = str(advisory.get("severity") or "").lower()
         rec_model = _pretty_model_name(str(advisory.get("recommended_model_id") or ""))
         if sev_raw in ("overkill", "warn", "warning", "danger"):
@@ -128,6 +151,23 @@ def build_actionable_insights(
                     "body": (
                         f"A tarefa atual não exige o modelo mais caro. Usar {rec_model} "
                         "entrega o mesmo resultado consumindo bem menos da sua cota."
+                    ),
+                    "action_label": "Ver guia de modelos",
+                    "action_target": "tab:planejar:models",
+                }
+            )
+        elif sev_raw == "underpowered":
+            candidates.append(
+                {
+                    "id": "insight-underpowered-model",
+                    "severity": "warn",
+                    "category": "underpowered_model",
+                    "badge": "Modelo abaixo do ideal",
+                    "metric": rec_model,
+                    "title": f"Considere subir para {rec_model} para evitar retrabalho",
+                    "body": (
+                        f"A tarefa atual indica complexidade acima do modelo em uso. "
+                        f"Subir para {rec_model} reduz retries e acelera a conclusão."
                     ),
                     "action_label": "Ver guia de modelos",
                     "action_target": "tab:planejar:models",
@@ -230,7 +270,7 @@ def build_actionable_insights(
 
     idle_pool_emitted = False
     if gem_pct is not None and cg_pct is not None:
-        if gem_pct <= 45.0 and cg_pct >= 85.0:
+        if gem_pct <= 45.0 and cg_pct >= 85.0 and pool_pref != "gemini_first":
             idle_pool_emitted = True
             candidates.append(
                 {
@@ -350,6 +390,40 @@ def build_actionable_insights(
                 ),
                 "action_label": "Ver contas e ritmo",
                 "action_target": "tab:contas",
+            }
+        )
+
+    # 6. Account rotation / context action recommendations if present in state
+    acc_rot = state.get("account_rotation")
+    if isinstance(acc_rot, dict) and acc_rot.get("should_rotate"):
+        target_label = str(acc_rot.get("target_account_label") or acc_rot.get("target_account_id") or "outra conta")
+        candidates.append(
+            {
+                "id": "insight-account-rotation",
+                "severity": "warn",
+                "category": "account_rotation",
+                "badge": "Rotação de conta",
+                "metric": target_label,
+                "title": f"Alterne para a conta {target_label} para manter o ritmo",
+                "body": str(acc_rot.get("reason") or f"A conta {target_label} tem mais folga disponível agora."),
+                "action_label": "Trocar conta",
+                "action_target": "tab:contas",
+            }
+        )
+
+    ctx_act = state.get("context_action")
+    if isinstance(ctx_act, dict) and ctx_act.get("action") in ("compact", "new_chat"):
+        candidates.append(
+            {
+                "id": "insight-context-action",
+                "severity": "warn",
+                "category": "context_action",
+                "badge": "Ação de contexto",
+                "metric": str(ctx_act.get("action")),
+                "title": str(ctx_act.get("title") or "Ajuste o contexto do chat"),
+                "body": str(ctx_act.get("reason") or "Compactar ou iniciar um novo chat reduz o custo por turno."),
+                "action_label": "Ver contexto",
+                "action_target": "scroll:hoje-chat",
             }
         )
 

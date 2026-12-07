@@ -8,7 +8,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core import bandit, paths, pricing, quota, taxonomy
+from core import bandit, decision_engine, paths, pricing, quota, taxonomy
 
 # Structural regexes used strictly in-memory; raw prompt text is NEVER persisted.
 _PLAN_RE = re.compile(
@@ -243,6 +243,19 @@ def evaluate_live_advisory(
     is_mixed = bool(features["is_mixed_scope"])
     lam_profile = str(settings_cfg.get("lambdaProfile") or "balanced")
     notif_mode = str(settings_cfg.get("proactiveNotificationMode") or "strong_mismatch")
+    de_res = decision_engine.recommend_decision(
+        conn,
+        matrix,
+        prompt_text=prompt_text,
+        conversation_id=conversation_id,
+        current_model_id=current_model_id,
+        context_tokens=context_tokens,
+        settings_cfg=settings_cfg,
+        surface="live_advisory",
+    )
+    is_continuation = bool(de_res.get("is_continuation"))
+    snoozed = bool(de_res.get("snoozed"))
+    viterbi_plan = de_res.get("viterbi_plan")
 
     rec = bandit.recommend_model(
         conn,
@@ -310,6 +323,13 @@ def evaluate_live_advisory(
                     )
                     should_notify = True
 
+    if is_continuation:
+        severity = "aligned"
+        should_notify = False
+        action_reason = "Continuação curta: mantendo modelo atual e intenção original."
+    elif snoozed:
+        should_notify = False
+
     active_acc = str(settings_cfg.get("activeAccountId") or "acc-1")
     quota_est = quota.estimate_task_quota_deltas(
         conn, active_acc, rec_spec.pool, 0.25
@@ -334,6 +354,9 @@ def evaluate_live_advisory(
         "confidence": rec.get("confidence", 0.0),
         "estimated_savings_pct": rec.get("estimated_savings_pct", 0.0),
         "quota_5h_per_025usd_pct": quota_est["pct_5h"],
+        "viterbi_plan": viterbi_plan,
+        "is_continuation": is_continuation,
+        "snoozed": snoozed,
     }
     return advisory
 
@@ -475,6 +498,27 @@ def evaluate_step_advisory(
     rem_steps = int(active_step["remaining_steps"])
     lam_profile = str(settings_cfg.get("lambdaProfile") or "balanced")
     notif_mode = str(settings_cfg.get("proactiveNotificationMode") or "strong_mismatch")
+    pool_pref = str(settings_cfg.get("poolPreference") or "gemini_first").strip().lower()
+    snoozed = decision_engine._is_conversation_snoozed(conversation_id, settings_cfg)
+
+    rem_rows = conn.execute(
+        """
+        SELECT step_order, title, status, step_category
+        FROM checklist_steps
+        WHERE conversation_id = ? AND status IN ('in_progress', 'pending')
+        ORDER BY step_order ASC
+        """,
+        (conversation_id,),
+    ).fetchall()
+    viterbi_plan = decision_engine.optimize_checklist_models(
+        conn,
+        matrix,
+        [dict(r) for r in rem_rows],
+        current_model_id,
+        context_tokens,
+        pool_preference=pool_pref,
+        lambda_profile=lam_profile,
+    )
 
     rec = bandit.recommend_hierarchical(
         conn,
@@ -484,6 +528,7 @@ def evaluate_step_advisory(
         context_tokens=context_tokens,
         lambda_profile=lam_profile,
         min_tasks=10,
+        pool_preference=pool_pref,
     )
 
     curr_spec = pricing.resolve_model(current_model_id, matrix)
@@ -536,14 +581,14 @@ def evaluate_step_advisory(
             )
             should_notify = notif_mode != "off"
         elif curr_rank > rec_rank:
-            if bool(kv["worth_switching"]):
+            if bool(kv["worth_switching"]) and bool(viterbi_plan.get("should_switch_now")):
                 severity = "overkill"
                 action_reason = (
                     f"Passo \"{step_title}\" ({step_label}): trocar para {rec_spec.model_id} ({rec_spec.tier}) "
                     f"economiza ~${float(kv['estimated_savings_usd']):.2f} nos {rem_steps} passo(s) restantes "
                     f"(acima do cache miss ~${float(kv['cache_miss_usd']):.2f})."
                 )
-                should_notify = notif_mode != "off"
+                should_notify = notif_mode != "off" and not snoozed
             else:
                 severity = "keep_cache"
                 action_reason = (
@@ -553,6 +598,9 @@ def evaluate_step_advisory(
                     f"(próximo chat limpo: {rec_spec.model_id})."
                 )
                 should_notify = False
+
+    if snoozed:
+        should_notify = False
 
     prev_step_id = (
         int(previous_advisory.get("active_step_id") or 0)
@@ -633,4 +681,7 @@ def evaluate_step_advisory(
         "orchestrator_hint": orchestrator_hint,
         "swarm_advisory": {"status": swarm_status, "note": swarm_note},
         "spillover_hint": spillover_hint,
+        "viterbi_plan": viterbi_plan,
+        "is_continuation": False,
+        "snoozed": snoozed,
     }

@@ -124,7 +124,7 @@ class TestTranscriptIngest(unittest.TestCase):
             "research",
         )
         self.assertEqual(
-            transcript.classify_archetype({"edit_file": 3, "run_command": 2}, 2),
+            transcript.classify_archetype({"edit_file": 3, "run_command": 2}, 2, prompt_preview="Fix crash in parser"),
             "debug",
         )
         self.assertEqual(
@@ -522,6 +522,262 @@ class TestTranscriptIngest(unittest.TestCase):
                 self.assertAlmostEqual(float(steps[1]["latency_ms"]), 5000.0, delta=10.0)
             finally:
                 conn.close()
+
+
+def test_classify_archetype_no_posthoc_debug_leakage():
+    assert (
+        transcript.classify_archetype(
+            {"edit_file": 2, "run_command": 1},
+            tool_error_count=3,
+            prompt_preview="Add export button",
+        )
+        == "code_edit"
+    )
+    assert (
+        transcript.classify_archetype(
+            {"edit_file": 1, "run_command": 2},
+            tool_error_count=0,
+            prompt_preview="Corrigir erro 500 no login",
+        )
+        == "debug"
+    )
+
+
+def test_tdd_red_then_green_sets_tdd_pass_and_final_fail_preserved(tmp_path):
+    db_path = tmp_path / "tdd.db"
+    db.init_db(db_path)
+    conn = db.connect(db_path)
+    try:
+        # Case A: RED (pytest FAILED) -> edit_file -> GREEN (pytest passed) => tdd_pass, non_tdd_tool_errors == 0
+        tr_a = tmp_path / "tr_a.jsonl"
+        events_a = [
+            {"step_index": 0, "type": "USER_INPUT", "content": "Implement feature X", "created_at": "2026-12-07T10:00:00Z"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "model": "gemini-4-neon-low",
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "tool_calls": [{"name": "run_command", "arguments": {"CommandLine": "pytest tests/test_x.py"}}],
+                "created_at": "2026-12-07T10:00:02Z",
+            },
+            {"step_index": 2, "type": "TOOL_RESULT", "is_error": True, "content": "1 failed, FAILED tests/test_x.py", "created_at": "2026-12-07T10:00:05Z"},
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "model": "gemini-4-neon-low",
+                "input_tokens": 1200,
+                "output_tokens": 120,
+                "tool_calls": [{"name": "edit_file", "arguments": {"Path": "C:\\repo\\agy-pulse\\core\\x.py"}}],
+                "created_at": "2026-12-07T10:00:08Z",
+            },
+            {
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "model": "gemini-4-neon-low",
+                "input_tokens": 1300,
+                "output_tokens": 100,
+                "tool_calls": [{"name": "run_command", "arguments": {"CommandLine": "pytest tests/test_x.py"}}],
+                "created_at": "2026-12-07T10:00:10Z",
+            },
+            {"step_index": 5, "type": "TOOL_RESULT", "is_error": False, "content": "1 passed in 0.2s", "created_at": "2026-12-07T10:00:12Z"},
+        ]
+        tr_a.write_text("\n".join(json.dumps(e) for e in events_a) + "\n", encoding="utf-8")
+        transcript.ingest_delta(
+            conn=conn,
+            conversation_id="conv-tdd-a",
+            transcript_path=tr_a,
+            matrix=pricing.load_matrix(),
+            baseline_model_id="gemini-4-neon-high",
+            account_id="acc-1",
+            project_name="agy-pulse",
+            finalize_task=True,
+        )
+        row_a = conn.execute("SELECT extra_json FROM tasks WHERE conversation_id='conv-tdd-a'").fetchone()
+        extra_a = json.loads(str(row_a["extra_json"]))
+        assert extra_a["exec_outcome"] == "tdd_pass"
+        assert extra_a["non_tdd_tool_errors"] == 0
+
+        # Case B: pytest FAILED at end even if earlier git commit existed => exec_outcome == "fail"
+        tr_b = tmp_path / "tr_b.jsonl"
+        events_b = [
+            {"step_index": 0, "type": "USER_INPUT", "content": "Commit and run tests", "created_at": "2026-12-07T10:05:00Z"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "model": "gemini-4-neon-low",
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "tool_calls": [{"name": "run_command", "arguments": {"CommandLine": "git commit -m 'wip'"}}],
+                "created_at": "2026-12-07T10:05:02Z",
+            },
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "model": "gemini-4-neon-low",
+                "input_tokens": 1100,
+                "output_tokens": 100,
+                "tool_calls": [{"name": "run_command", "arguments": {"CommandLine": "pytest tests/test_x.py"}}],
+                "created_at": "2026-12-07T10:05:05Z",
+            },
+            {"step_index": 3, "type": "TOOL_RESULT", "is_error": True, "content": "FAILED tests/test_x.py", "created_at": "2026-12-07T10:05:08Z"},
+        ]
+        tr_b.write_text("\n".join(json.dumps(e) for e in events_b) + "\n", encoding="utf-8")
+        transcript.ingest_delta(
+            conn=conn,
+            conversation_id="conv-tdd-b",
+            transcript_path=tr_b,
+            matrix=pricing.load_matrix(),
+            baseline_model_id="gemini-4-neon-high",
+            account_id="acc-1",
+            project_name="agy-pulse",
+            finalize_task=True,
+        )
+        row_b = conn.execute("SELECT extra_json FROM tasks WHERE conversation_id='conv-tdd-b'").fetchone()
+        extra_b = json.loads(str(row_b["extra_json"]))
+        assert extra_b["exec_outcome"] == "fail"
+    finally:
+        conn.close()
+
+
+def test_clean_tier_escalation_does_not_flag_user_correction_but_semantic_correction_flags_t1(tmp_path):
+    assert transcript.detect_semantic_correction("não funcionou, ainda dá erro") is True
+    assert transcript.detect_semantic_correction("sim, pode prosseguir") is False
+    assert transcript.detect_semantic_correction("") is False
+
+    db_path = tmp_path / "sem.db"
+    db.init_db(db_path)
+    conn = db.connect(db_path)
+    try:
+        # Task 1 on T3 with 0 errors -> Task 2 on T2 => Task 1 user_correction_flag == 0
+        tr = tmp_path / "tr_esc.jsonl"
+        events = [
+            {"step_index": 0, "type": "USER_INPUT", "content": "Read config", "created_at": "2026-12-07T10:00:00Z"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "model": "gemini-4-hydrogen-medium",
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "tool_calls": [{"name": "read_file", "arguments": {"Path": "core/settings.py"}}],
+                "created_at": "2026-12-07T10:00:05Z",
+            },
+            {"step_index": 2, "type": "USER_INPUT", "content": "Now implement feature", "created_at": "2026-12-07T10:01:00Z"},
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "model": "gemini-4-neon-low",
+                "input_tokens": 1500,
+                "output_tokens": 200,
+                "tool_calls": [{"name": "edit_file", "arguments": {"Path": "core/settings.py"}}],
+                "created_at": "2026-12-07T10:01:10Z",
+            },
+        ]
+        tr.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+        transcript.ingest_delta(
+            conn=conn,
+            conversation_id="conv-esc",
+            transcript_path=tr,
+            matrix=pricing.load_matrix(),
+            baseline_model_id="gemini-4-neon-high",
+            account_id="acc-1",
+            project_name="agy-pulse",
+            finalize_task=True,
+        )
+        t1 = conn.execute("SELECT user_correction_flag FROM tasks WHERE conversation_id='conv-esc' AND task_seq=1").fetchone()
+        assert int(t1["user_correction_flag"]) == 0
+
+        # Task 1 on T1 with 0 errors -> Task 2 prompt "não funcionou, ainda dá erro" => Task 1 semantic_correction_flag == 1
+        tr2 = tmp_path / "tr_t1.jsonl"
+        events2 = [
+            {"step_index": 0, "type": "USER_INPUT", "content": "Refactor auth", "created_at": "2026-12-07T10:10:00Z"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "model": "claude-opus-4-6-thinking",
+                "input_tokens": 2000,
+                "output_tokens": 300,
+                "tool_calls": [{"name": "edit_file", "arguments": {"Path": "core/auth.py"}}],
+                "created_at": "2026-12-07T10:10:10Z",
+            },
+            {"step_index": 2, "type": "USER_INPUT", "content": "não funcionou, ainda dá erro", "created_at": "2026-12-07T10:11:00Z"},
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "model": "claude-opus-4-6-thinking",
+                "input_tokens": 2500,
+                "output_tokens": 300,
+                "tool_calls": [{"name": "edit_file", "arguments": {"Path": "core/auth.py"}}],
+                "created_at": "2026-12-07T10:11:10Z",
+            },
+        ]
+        tr2.write_text("\n".join(json.dumps(e) for e in events2) + "\n", encoding="utf-8")
+        transcript.ingest_delta(
+            conn=conn,
+            conversation_id="conv-t1",
+            transcript_path=tr2,
+            matrix=pricing.load_matrix(),
+            baseline_model_id="gemini-4-neon-high",
+            account_id="acc-1",
+            project_name="agy-pulse",
+            finalize_task=True,
+        )
+        t1_sem = conn.execute("SELECT semantic_correction_flag FROM tasks WHERE conversation_id='conv-t1' AND task_seq=1").fetchone()
+        assert int(t1_sem["semantic_correction_flag"]) == 1
+    finally:
+        conn.close()
+
+
+def test_edited_files_json_stores_relative_paths_and_detects_backtrack(tmp_path):
+    assert transcript.to_repo_relative_path(r"C:\repo\Hemo\core\quota.py", project_name="Hemo") == "core/quota.py"
+
+    db_path = tmp_path / "bt.db"
+    db.init_db(db_path)
+    conn = db.connect(db_path)
+    try:
+        tr = tmp_path / "tr_bt.jsonl"
+        events = [
+            {"step_index": 0, "type": "USER_INPUT", "content": "Update quota calc", "created_at": "2026-12-07T10:00:00Z"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "model": "gemini-4-neon-low",
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "tool_calls": [{"name": "edit_file", "arguments": {"Path": r"C:\repo\Hemo\core\quota.py"}}],
+                "created_at": "2026-12-07T10:00:10Z",
+            },
+            {"step_index": 2, "type": "USER_INPUT", "content": "Adjust quota calc", "created_at": "2026-12-07T10:02:00Z"},
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "model": "gemini-4-neon-low",
+                "input_tokens": 1200,
+                "output_tokens": 120,
+                "tool_calls": [{"name": "edit_file", "arguments": {"Path": r"C:\repo\Hemo\core\quota.py"}}],
+                "created_at": "2026-12-07T10:02:10Z",
+            },
+            {"step_index": 4, "type": "TOOL_RESULT", "is_error": True, "content": "error", "created_at": "2026-12-07T10:02:12Z"},
+        ]
+        tr.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+        transcript.ingest_delta(
+            conn=conn,
+            conversation_id="conv-bt",
+            transcript_path=tr,
+            matrix=pricing.load_matrix(),
+            baseline_model_id="gemini-4-neon-high",
+            account_id="acc-1",
+            project_name="Hemo",
+            finalize_task=True,
+        )
+        t1 = conn.execute("SELECT edited_files_json FROM tasks WHERE conversation_id='conv-bt' AND task_seq=1").fetchone()
+        t2 = conn.execute("SELECT edited_files_json, extra_json FROM tasks WHERE conversation_id='conv-bt' AND task_seq=2").fetchone()
+        assert "core/quota.py" in json.loads(str(t1["edited_files_json"]))
+        assert "core/quota.py" in json.loads(str(t2["edited_files_json"]))
+        extra_t2 = json.loads(str(t2["extra_json"]))
+        assert extra_t2["file_backtrack"] is True
+    finally:
+        conn.close()
 
 
 if __name__ == "__main__":

@@ -248,7 +248,74 @@ def _lookup_active_checklist_step(
     return None, ""
 
 
-def classify_archetype(tool_counts: dict[str, int], tool_error_count: int) -> str:
+_DEBUG_INTENT_RE = re.compile(
+    r"\b(debug|bug|erro|error|fix|corrig|falha|fail|crash|exception|traceback|stack\s*trace|quebr|broken|regress)\b",
+    re.IGNORECASE,
+)
+
+_SEMANTIC_CORRECTION_RE = re.compile(
+    r"\b("
+    r"n[aã]o\s+funcionou|ainda\s+d[aá]\s+erro|ainda\s+est[aá]\s+quebr|ainda\s+falha|"
+    r"deu\s+erro\s+de\s+novo|n[aã]o\s+era\s+isso|est[aá]\s+errado|fez\s+errado|"
+    r"reverte|desfaz|voltou\s+a\s+falhar|continua\s+quebr|continua\s+dando\s+erro|"
+    r"didn'?t\s+work|still\s+fails?|still\s+broken|still\s+getting\s+(?:an?\s+)?error|"
+    r"wrong\s+(?:file|approach|fix)|that'?s\s+wrong|you\s+broke|revert\s+that|undo\s+that"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_NEW_SPEC_HEADER_RE = re.compile(
+    r"^\s*(?:#{1,3}\s+|Execute\s+o\s+Block\b|Task\s+\d+:|Block\s+[A-Z]\b)",
+    re.IGNORECASE,
+)
+
+
+def detect_semantic_correction(prompt_text: str) -> bool:
+    """In-memory PT-BR/EN semantic correction detector (never persists raw prompt text)."""
+    text = str(prompt_text or "").strip()
+    if not text:
+        return False
+    if len(text) > 600 and _NEW_SPEC_HEADER_RE.search(text):
+        return False
+    return bool(_SEMANTIC_CORRECTION_RE.search(text))
+
+
+def to_repo_relative_path(raw_path: str, project_name: str = "") -> str:
+    """Normalize Windows/POSIX paths to a short repo-relative path (max 120 chars)."""
+    p = str(raw_path or "").strip().replace("\\", "/")
+    if not p:
+        return ""
+    # Strip Windows drive prefix (e.g. C:/)
+    if len(p) >= 2 and p[1] == ":":
+        p = p[2:]
+    p = p.lstrip("/")
+    parts = [seg for seg in p.split("/") if seg and seg != "."]
+    if not parts:
+        return ""
+    proj = str(project_name or "").strip().lower()
+    if proj:
+        for idx, seg in enumerate(parts):
+            if seg.lower() == proj and idx + 1 < len(parts):
+                parts = parts[idx + 1 :]
+                break
+    elif len(parts) > 4:
+        parts = parts[-4:]
+    rel = "/".join(parts)
+    if len(rel) > 120:
+        rel = rel[-120:]
+    return rel
+
+
+def classify_archetype(
+    tool_counts: dict[str, int],
+    tool_error_count: int = 0,
+    *,
+    prompt_preview: str = "",
+    checklist_step_title: str = "",
+) -> str:
+    intent_text = f"{prompt_preview or ''} {checklist_step_title or ''}".strip()
+    if intent_text and _DEBUG_INTENT_RE.search(intent_text):
+        return "debug"
     if not tool_counts:
         return "chat"
 
@@ -257,8 +324,6 @@ def classify_archetype(tool_counts: dict[str, int], tool_error_count: int) -> st
     ops_n = sum(v for k, v in tool_counts.items() if k in _OPS_TOOLS)
     plan_n = sum(v for k, v in tool_counts.items() if k in _PLAN_TOOLS)
 
-    if tool_error_count >= 2 or (tool_error_count >= 1 and ops_n > 0 and edit_n > 0):
-        return "debug"
     if edit_n >= 4 and ops_n == 0:
         return "refactor"
     if edit_n >= 1:
@@ -790,6 +855,9 @@ def ingest_delta(
         exec_outcome = "unknown"
         committed = False
         saw_test_cmd = False
+        had_edit_since_test = False
+        test_outcomes: list[tuple[str, bool]] = []
+        tdd_red_errors = 0
         seg_prompt_preview = ""
         seg_checklist_updates: list[tuple[list[dict[str, str]], str]] = []
         seg_step_records: list[dict[str, object]] = []
@@ -867,9 +935,13 @@ def ingest_delta(
                 content_str = str(ev.get("content") or "")
                 if saw_test_cmd or _TEST_CMD_RE.search(content_str):
                     if ev.get("is_error") or _FAIL_TEXT_RE.search(content_str):
-                        exec_outcome = "fail"
+                        test_outcomes.append(("fail", had_edit_since_test))
+                        if ev.get("is_error") or ev.get("error"):
+                            tdd_red_errors += 1
                     elif _PASS_TEXT_RE.search(content_str):
-                        exec_outcome = "pass"
+                        test_outcomes.append(("pass", had_edit_since_test))
+                    had_edit_since_test = False
+                    saw_test_cmd = False
 
             if ev_type == "PLANNER_RESPONSE":
                 inference_calls += 1
@@ -941,9 +1013,12 @@ def ingest_delta(
                             tc_json = json.dumps(tc)
                             tool_bytes[tname] = tool_bytes.get(tname, 0) + len(tc_json)
                             if tname in _EDIT_TOOLS:
+                                had_edit_since_test = True
                                 fpath = _extract_tool_target_path(tc)
                                 if fpath:
-                                    file_edit_counts[fpath] = file_edit_counts.get(fpath, 0) + 1
+                                    rel_path = to_repo_relative_path(fpath, project_name=project_name or "")
+                                    if rel_path:
+                                        file_edit_counts[rel_path] = file_edit_counts.get(rel_path, 0) + 1
                             if tname in _OPS_TOOLS:
                                 if _TEST_CMD_RE.search(tc_json):
                                     saw_test_cmd = True
@@ -1112,9 +1187,46 @@ def ingest_delta(
         q_deltas = quota.estimate_task_quota_deltas(
             conn, account_id, spec.pool, cum_usd + cum_subagent_usd, model_id=dominant_model_id
         )
+        # Derive TDD-aware exec_outcome & non_tdd_tool_errors
+        non_tdd_tool_errors = tool_error_count
+        if test_outcomes:
+            last_outcome = test_outcomes[-1][0]
+            if last_outcome == "fail":
+                exec_outcome = "fail"
+            else:
+                saw_fail_then_edit = False
+                had_fail = False
+                for out_val, edited_before in test_outcomes:
+                    if out_val == "fail":
+                        had_fail = True
+                    elif out_val == "pass" and had_fail and edited_before:
+                        saw_fail_then_edit = True
+                if saw_fail_then_edit:
+                    exec_outcome = "tdd_pass"
+                    non_tdd_tool_errors = max(0, tool_error_count - tdd_red_errors)
+                else:
+                    exec_outcome = "pass"
+
+        # Merge edited_files_json (capped at 20 files)
+        merged_edited_files: dict[str, int] = {}
+        if existing_task is not None and "edited_files_json" in existing_task.keys():
+            try:
+                prev_ef = json.loads(str(existing_task["edited_files_json"] or "{}"))
+                if isinstance(prev_ef, dict):
+                    for k, v in prev_ef.items():
+                        merged_edited_files[str(k)] = int(v or 0)
+            except (json.JSONDecodeError, TypeError, ValueError):
+                pass
+        for k, v in file_edit_counts.items():
+            merged_edited_files[k] = merged_edited_files.get(k, 0) + v
+        if len(merged_edited_files) > 20:
+            merged_edited_files = dict(
+                sorted(merged_edited_files.items(), key=lambda kv: kv[1], reverse=True)[:20]
+            )
+
         file_thrash = max(
             int(existing_extra.get("file_thrash") or 0),
-            max(file_edit_counts.values(), default=0),
+            max(merged_edited_files.values(), default=0),
         )
         final_exec_outcome = (
             exec_outcome
@@ -1124,6 +1236,7 @@ def ingest_delta(
         final_committed = bool(existing_extra.get("committed")) or committed
         if final_committed and final_exec_outcome == "unknown":
             final_exec_outcome = "pass"
+        cum_non_tdd_errors = non_tdd_tool_errors + int(existing_extra.get("non_tdd_tool_errors") or 0)
 
         merged_tools = _merge_step_tools(
             conn, conversation_id, task_seq, tool_counts, before_step_id=pre_delta_max_step_id
@@ -1192,16 +1305,24 @@ def ingest_delta(
         cum_tool_errors = tool_error_count + (
             int(existing_task["tool_error_count"]) if existing_task is not None else 0
         )
-        archetype = classify_archetype(merged_tools, cum_tool_errors)
+        effective_prompt_for_cat = seg_prompt_preview or (
+            str(existing_task["prompt_preview"] or "") if existing_task is not None else ""
+        )
+        effective_checklist_title = seg_checklist_step_title or (
+            str(existing_task["checklist_step_title"] or "") if existing_task is not None else ""
+        )
+        archetype = classify_archetype(
+            merged_tools,
+            cum_tool_errors,
+            prompt_preview=effective_prompt_for_cat,
+            checklist_step_title=effective_checklist_title,
+        )
         if (
             archetype == "chat"
             and existing_task is not None
             and str(existing_task["task_archetype"] or "chat") != "chat"
         ):
             archetype = str(existing_task["task_archetype"])
-        effective_prompt_for_cat = seg_prompt_preview or (
-            str(existing_task["prompt_preview"] or "") if existing_task is not None else ""
-        )
         task_category = taxonomy.classify_task_category(
             root_prompt=effective_prompt_for_cat,
             archetypes=[archetype],
@@ -1236,29 +1357,74 @@ def ingest_delta(
         started_at = timestamps[0] if timestamps else now
         ended_at = (timestamps[-1] if timestamps else now) if seg_finalize else None
 
-        # 2) Quick follow-up (< 45s after errors) or upward tier escalation flags previous task
+        # 2) Cross-turn backtrack, real-failure tier escalation, and unbiased semantic correction
+        file_backtrack = bool(existing_extra.get("file_backtrack", False))
         if existing_task is None and task_seq > 1:
             prev_task_row = conn.execute(
-                "SELECT id, ended_at, tier, tool_error_count FROM tasks "
+                "SELECT id, ended_at, tier, tool_error_count, extra_json, edited_files_json FROM tasks "
                 "WHERE conversation_id = ? AND task_seq = ?",
                 (conversation_id, task_seq - 1),
             ).fetchone()
-            if prev_task_row is not None and prev_task_row["ended_at"]:
-                t_prev_end = _parse_iso_ts(str(prev_task_row["ended_at"]))
+            if prev_task_row is not None:
+                prev_extra: dict[str, object] = {}
+                try:
+                    parsed_pe = json.loads(str(prev_task_row["extra_json"] or "{}"))
+                    if isinstance(parsed_pe, dict):
+                        prev_extra = parsed_pe
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    pass
+
+                t_prev_end = _parse_iso_ts(str(prev_task_row["ended_at"])) if prev_task_row["ended_at"] else None
                 t_curr_start = _parse_iso_ts(started_at)
+                elapsed_since_prev = (
+                    (t_curr_start - t_prev_end)
+                    if (t_prev_end is not None and t_curr_start is not None)
+                    else None
+                )
+
+                # File backtrack: previous task uncommitted, <= 5min, overlapping edited file + error/fail
+                if (
+                    not bool(prev_extra.get("committed", False))
+                    and elapsed_since_prev is not None
+                    and 0.0 <= elapsed_since_prev <= 300.0
+                    and merged_edited_files
+                    and (cum_non_tdd_errors > 0 or final_exec_outcome == "fail")
+                ):
+                    try:
+                        prev_files = json.loads(str(prev_task_row["edited_files_json"] or "{}"))
+                        if isinstance(prev_files, dict) and (set(prev_files.keys()) & set(merged_edited_files.keys())):
+                            file_backtrack = True
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        pass
+
+                prev_non_tdd_err = int(
+                    prev_extra.get("non_tdd_tool_errors", prev_task_row["tool_error_count"] or 0) or 0
+                )
+                prev_had_real_failure = (
+                    str(prev_extra.get("exec_outcome") or "") == "fail"
+                    or prev_non_tdd_err > 0
+                    or int(prev_extra.get("file_thrash") or 0) >= 3
+                    or bool(prev_extra.get("file_backtrack", False))
+                )
                 prev_rank = _TIER_RANK.get(str(prev_task_row["tier"] or ""), 0)
                 curr_rank = _TIER_RANK.get(spec.tier, 0)
                 escalated = prev_rank > 0 and curr_rank > prev_rank
                 quick_followup = (
-                    t_prev_end is not None
-                    and t_curr_start is not None
-                    and 0.0 <= (t_curr_start - t_prev_end) <= _QUICK_CORRECTION_SEC
+                    elapsed_since_prev is not None and 0.0 <= elapsed_since_prev <= _QUICK_CORRECTION_SEC
                 )
-                if escalated or (quick_followup and int(prev_task_row["tool_error_count"] or 0) > 0):
+                if (escalated and prev_had_real_failure) or (quick_followup and prev_non_tdd_err > 0):
                     conn.execute(
                         "UPDATE tasks SET user_correction_flag = 1 WHERE id = ?",
                         (int(prev_task_row["id"]),),
                     )
+                if detect_semantic_correction(seg_prompt_preview):
+                    conn.execute(
+                        "UPDATE tasks SET semantic_correction_flag = 1 WHERE id = ?",
+                        (int(prev_task_row["id"]),),
+                    )
+
+        merged_extra["non_tdd_tool_errors"] = cum_non_tdd_errors
+        merged_extra["file_backtrack"] = file_backtrack
 
         duration_sec = _compute_active_duration_sec(
             timestamps,
@@ -1281,12 +1447,13 @@ def ingest_delta(
                 compaction_epoch,
                 context_growth_per_turn, subagent_count, subagent_usd_equivalent,
                 user_correction_flag,
+                edited_files_json,
                 top_heavy_tools_json, baseline_model_id, savings_usd_vs_baseline,
                 project_name, prompt_preview, root_task_seq,
                 checklist_step_id, checklist_step_title, task_category,
                 execution_mode, orchestrator_profile,
                 model_matrix_version, extra_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(conversation_id, task_seq) DO UPDATE SET
                 ended_at = COALESCE(excluded.ended_at, tasks.ended_at),
                 duration_sec = ROUND(tasks.duration_sec + excluded.duration_sec, 2),
@@ -1348,6 +1515,10 @@ def ingest_delta(
                 subagent_count = tasks.subagent_count + excluded.subagent_count,
                 subagent_usd_equivalent = ROUND(tasks.subagent_usd_equivalent + excluded.subagent_usd_equivalent, 6),
                 user_correction_flag = MAX(tasks.user_correction_flag, excluded.user_correction_flag),
+                edited_files_json = CASE
+                    WHEN excluded.edited_files_json != '{}' THEN excluded.edited_files_json
+                    ELSE tasks.edited_files_json
+                END,
                 top_heavy_tools_json = CASE
                     WHEN excluded.top_heavy_tools_json != '[]' THEN excluded.top_heavy_tools_json
                     ELSE tasks.top_heavy_tools_json
@@ -1408,6 +1579,7 @@ def ingest_delta(
                 subagent_count,
                 subagent_usd,
                 user_correction_flag,
+                json.dumps(merged_edited_files),
                 json.dumps(top_heavy),
                 baseline_model_id,
                 savings_usd,

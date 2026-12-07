@@ -200,5 +200,25 @@ test('sidecar loopback API serves global state and persists mutations', async (t
     'GET /api/global?conversation_id= should forward conversation_id to get_global_state'
   );
 
+  // 12. Verify /api/diagnostics, /api/scheduler, and /api/chat/snooze
+  const diagRes = await fetch(`${srv.url}/api/diagnostics?days=30`);
+  assert.equal(diagRes.status, 200, 'GET /api/diagnostics should return 200');
+  const diagData = await diagRes.json();
+  assert.ok(diagData.waste_anatomy && diagData.drift && diagData.schedule, 'diagnostics should include waste_anatomy, drift, schedule');
+
+  const schRes = await fetch(`${srv.url}/api/scheduler`);
+  assert.equal(schRes.status, 200, 'GET /api/scheduler should return 200');
+  const schData = await schRes.json();
+  assert.ok(schData.recommended_account_id, 'scheduler should return recommended_account_id');
+
+  const snoozeRes = await fetch(`${srv.url}/api/chat/snooze`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ conversation_id: 'conv-snooze-1', snooze: true, hours: 2 }),
+  });
+  assert.equal(snoozeRes.status, 200, 'POST /api/chat/snooze should return 200');
+  const snoozeData = await snoozeRes.json();
+  assert.equal(snoozeData.ok, true);
+
   sseAc.abort();
 });

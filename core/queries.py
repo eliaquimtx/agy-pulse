@@ -2067,6 +2067,78 @@ def handle_refine_history(
         conn.close()
 
 
+def get_diagnostics_overview(
+    payload: dict[str, object] | None = None,
+    *,
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, object]:
+    from core import diagnostics
+
+    req = payload if isinstance(payload, dict) else {}
+    cfg = settings.load_settings(settings_path)
+    days = max(1, int(req.get("days") or 30))
+    conv_id = str(req.get("conversation_id") or "").strip()
+    ctx_report = req.get("context_report") if isinstance(req.get("context_report"), dict) else None
+
+    db.init_db(db_path)
+    conn = db.connect(db_path)
+    try:
+        acc_id = str(req.get("account_id") or "").strip() or accounts.get_active_account_id(conn)
+        return diagnostics.build_diagnostics_overview(
+            conn,
+            account_id=acc_id,
+            conversation_id=conv_id,
+            context_report=ctx_report,
+            days=days,
+            settings_cfg=cfg,
+        )
+    finally:
+        conn.close()
+
+
+def get_account_schedule(
+    payload: dict[str, object] | None = None,
+    *,
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, object]:
+    from core import scheduler
+
+    req = payload if isinstance(payload, dict) else {}
+    cfg = settings.load_settings(settings_path)
+    horizon = max(1, int(req.get("horizon_hours") or 12))
+    db.init_db(db_path)
+    conn = db.connect(db_path)
+    try:
+        return scheduler.compute_account_rotation_schedule(conn, cfg, horizon_hours=horizon)
+    finally:
+        conn.close()
+
+
+def handle_snooze_chat(
+    payload: dict[str, object] | None = None,
+    *,
+    settings_path: Path | None = None,
+) -> dict[str, object]:
+    req = payload if isinstance(payload, dict) else {}
+    cid = str(req.get("conversation_id") or "").strip()
+    if not cid:
+        return {"ok": False, "error": "conversation_id is required"}
+    snooze = bool(req.get("snooze", True))
+    hours = max(1, int(req.get("hours") or 4))
+    cfg = settings.load_settings(settings_path)
+    snoozed_map = dict(cfg.get("snoozedChats") or {})
+    if snooze:
+        until_iso = (datetime.now(timezone.utc) + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        snoozed_map[cid] = until_iso
+    else:
+        snoozed_map.pop(cid, None)
+        until_iso = None
+    settings.save_settings({"snoozedChats": snoozed_map}, settings_path)
+    return {"ok": True, "conversation_id": cid, "snoozed": snooze, "until_iso": until_iso}
+
+
 def _parse_cli_payload(argv: list[str]) -> dict[str, object]:
     if len(argv) < 3:
         return {}
@@ -2136,6 +2208,12 @@ def main(argv: list[str] | None = None) -> int:
             out = handle_test_llm_refiner(payload)
         elif cmd == "predict-refine-history":
             out = handle_refine_history(payload)
+        elif cmd == "diagnostics":
+            out = get_diagnostics_overview(payload)
+        elif cmd == "scheduler":
+            out = get_account_schedule(payload)
+        elif cmd == "snooze-chat":
+            out = handle_snooze_chat(payload)
         else:
             raise ValueError(f"Unknown command: {cmd}")
     except Exception as exc:

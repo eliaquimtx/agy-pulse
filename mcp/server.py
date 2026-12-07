@@ -619,12 +619,103 @@ def get_quota_forecast(
         db_path=db_path,
         settings_path=settings_path,
     )
+    acc_rot: dict[str, Any] = {}
+    drift_sum: dict[str, Any] = {}
+    try:
+        acc_rot = queries.get_account_schedule(db_path=db_path, settings_path=settings_path)
+    except Exception:
+        pass
+    try:
+        from core import db as _db, drift as _drift
+
+        _db.init_db(db_path)
+        _conn = _db.connect(db_path)
+        try:
+            acc_id = account_id or str(overview.get("account_id") or "acc-1")
+            drift_sum = _drift.compute_drift_summary(_conn, account_id=acc_id)
+        finally:
+            _conn.close()
+    except Exception:
+        pass
     return {
         "account_id": overview.get("account_id"),
         "forecast": overview.get("forecast"),
         "pacing": overview.get("pacing"),
         "accuracy": overview.get("accuracy"),
+        "account_rotation": acc_rot,
+        "drift_summary": drift_sum,
     }
+
+
+def get_diagnostics(
+    topic: str = "summary",
+    days: int = 30,
+    conversation_id: str = "",
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    """Compact telemetry diagnostics report (topics: summary, waste, context, rot, friction, circadian, ope, drift, schedule)."""
+    full = queries.get_diagnostics_overview(
+        {"days": days, "conversation_id": conversation_id},
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+    t = str(topic or "summary").strip().lower()
+    topic_map = {
+        "waste": "waste_anatomy",
+        "context": "context_tax",
+        "context_action": "context_action",
+        "rot": "context_rot",
+        "autopsies": "session_autopsies",
+        "friction": "repo_friction",
+        "circadian": "delivery_and_circadian",
+        "workflows": "repetitive_workflows",
+        "tools": "tool_hygiene",
+        "ope": "counterfactual_scoreboard",
+        "drift": "drift",
+        "schedule": "schedule",
+    }
+    if t in topic_map and topic_map[t] in full:
+        val = full[topic_map[t]]
+        return val if isinstance(val, dict) else {"topic": t, "items": val}
+    return full
+
+
+def app_get_diagnostics(
+    days: int = 30,
+    conversation_id: str = "",
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.get_diagnostics_overview(
+        {"days": days, "conversation_id": conversation_id},
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+
+
+def app_get_account_schedule(
+    horizon_hours: int = 12,
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.get_account_schedule(
+        {"horizon_hours": horizon_hours},
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+
+
+def app_snooze_chat(
+    conversation_id: str,
+    snooze: bool = True,
+    hours: int = 4,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    return queries.handle_snooze_chat(
+        {"conversation_id": conversation_id, "snooze": snooze, "hours": hours},
+        settings_path=settings_path,
+    )
 
 
 def app_get_prediction_overview(
@@ -1254,6 +1345,22 @@ def build_fastmcp_server() -> Any:
     @server.tool(name="app_refine_history", meta=APP_ONLY_META)
     def _tool_app_refine_history(limit: int = 20) -> dict[str, Any]:
         return app_refine_history(limit=limit)
+
+    @server.tool(name="get_diagnostics")
+    def _tool_get_diagnostics(topic: str = "summary", days: int = 30, conversation_id: str = "") -> dict[str, Any]:
+        return get_diagnostics(topic=topic, days=days, conversation_id=conversation_id)
+
+    @server.tool(name="app_get_diagnostics", meta=APP_ONLY_META)
+    def _tool_app_get_diagnostics(days: int = 30, conversation_id: str = "") -> dict[str, Any]:
+        return app_get_diagnostics(days=days, conversation_id=conversation_id)
+
+    @server.tool(name="app_get_account_schedule", meta=APP_ONLY_META)
+    def _tool_app_get_account_schedule(horizon_hours: int = 12) -> dict[str, Any]:
+        return app_get_account_schedule(horizon_hours=horizon_hours)
+
+    @server.tool(name="app_snooze_chat", meta=APP_ONLY_META)
+    def _tool_app_snooze_chat(conversation_id: str, snooze: bool = True, hours: int = 4) -> dict[str, Any]:
+        return app_snooze_chat(conversation_id=conversation_id, snooze=snooze, hours=hours)
 
     return server
 

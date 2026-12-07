@@ -456,6 +456,15 @@ export async function startLoopbackServer(options = {}) {
     async predictRefineHistory(body) {
       return runQuery('predict-refine-history', body || {}, envOverrides);
     },
+    async diagnostics(body) {
+      return runQuery('diagnostics', body || {}, envOverrides);
+    },
+    async scheduler(body) {
+      return runQuery('scheduler', body || {}, envOverrides);
+    },
+    async snoozeChat(body) {
+      return runQuery('snooze-chat', body || {}, envOverrides);
+    },
   };
 
   const server = http.createServer(async (req, res) => {
@@ -694,6 +703,25 @@ export async function startLoopbackServer(options = {}) {
         broadcastSync('predict_refine');
         return;
       }
+      if (method === 'GET' && pathname === '/api/diagnostics') {
+        const days = Number(parsed.searchParams.get('days') || '30') || 30;
+        const cid = parsed.searchParams.get('conversation_id') || '';
+        const out = await handlers.diagnostics({ days, conversation_id: cid });
+        sendJson(res, 200, out);
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/scheduler') {
+        const horizon = Number(parsed.searchParams.get('horizon_hours') || '12') || 12;
+        const out = await handlers.scheduler({ horizon_hours: horizon });
+        sendJson(res, 200, out);
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/chat/snooze') {
+        const out = await handlers.snoozeChat(await readJsonBody(req));
+        sendJson(res, 200, out);
+        broadcastSync('chat_snooze');
+        return;
+      }
 
       sendJson(res, 404, { error: 'not_found', path: pathname });
     } catch (err) {
@@ -880,6 +908,9 @@ if (isMain) {
   app.api('/api/predict/simulate', async (data) => loopback.handlers.predictSimulate(data || {}), 'POST');
   app.api('/api/predict/test-refiner', async (data) => loopback.handlers.predictTestRefiner(data || {}), 'POST');
   app.api('/api/predict/refine-history', mutateAndBroadcast(loopback.handlers.predictRefineHistory, 'predict_refine'), 'POST');
+  app.api('/api/diagnostics', async (data) => loopback.handlers.diagnostics(data || {}), 'GET');
+  app.api('/api/scheduler', async (data) => loopback.handlers.scheduler(data || {}), 'GET');
+  app.api('/api/chat/snooze', mutateAndBroadcast(loopback.handlers.snoozeChat, 'chat_snooze'), 'POST');
 
   app.run();
   refreshCatalog();

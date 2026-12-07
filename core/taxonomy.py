@@ -25,7 +25,7 @@ CATEGORY_META: dict[str, dict[str, str]] = {
         "label": "Planejamento & Arquitetura",
         "short_label": "Planejamento",
         "description": "Specs, design, pesquisa técnica, mapeamento e planos de implementação.",
-        "default_archetype": "planning",
+        "default_archetype": "plan",
     },
     "ui_frontend": {
         "label": "UI & Frontend",
@@ -144,11 +144,14 @@ _CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str], float], ...] = (
 )
 
 _ARCHETYPE_TO_CATEGORY: dict[str, str] = {
+    "plan": "plan_design",
     "planning": "plan_design",
     "research": "plan_design",
+    "review": "plan_design",
     "debug": "debug_fix",
     "ops": "deploy_infra",
     "code_edit": "backend_logic",
+    "refactor": "backend_logic",
     "chat": "plan_design",
 }
 

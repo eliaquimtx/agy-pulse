@@ -203,6 +203,64 @@ class TestBanditRecommendation(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_context_bucket_shrinkage_applies_to_alpha_beta_not_only_cost(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                matrix = pricing.load_matrix()
+                # 12 successes in small context (20k)
+                for i in range(12):
+                    conn.execute(
+                        "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, "
+                        "model_id, tier, task_archetype, context_after_tokens, inference_calls, tool_error_count, user_correction_flag, usd_equivalent) "
+                        "VALUES ('c-ctx', ?, 'acc-1', '2026-12-03T10:00:00Z', '2026-12-03T10:01:00Z', 60, 'gemini-4-neon-low', 'T2', 'code_edit', 20000, 3, 0, 0, 0.20)",
+                        (i,),
+                    )
+                # 12 failures in large context (180k)
+                for i in range(12, 24):
+                    conn.execute(
+                        "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, "
+                        "model_id, tier, task_archetype, context_after_tokens, inference_calls, tool_error_count, user_correction_flag, usd_equivalent) "
+                        "VALUES ('c-ctx', ?, 'acc-1', '2026-12-03T10:00:00Z', '2026-12-03T10:01:00Z', 60, 'gemini-4-neon-low', 'T2', 'code_edit', 180000, 3, 5, 1, 0.40)",
+                        (i,),
+                    )
+                conn.commit()
+                bandit.update_bandit_state(conn, matrix)
+                small_arms = bandit._load_arms_for_query(conn, "code_edit", bandit.context_bucket_for_tokens(20_000))
+                large_arms = bandit._load_arms_for_query(conn, "code_edit", bandit.context_bucket_for_tokens(180_000))
+                s_arm = next(a for a in small_arms if a["model_id"] == "gemini-4-neon-low")
+                l_arm = next(a for a in large_arms if a["model_id"] == "gemini-4-neon-low")
+                s_mean = float(s_arm["alpha"]) / (float(s_arm["alpha"]) + float(s_arm["beta"]))
+                l_mean = float(l_arm["alpha"]) / (float(l_arm["alpha"]) + float(l_arm["beta"]))
+                self.assertGreater(s_mean - l_mean, 0.20)
+            finally:
+                conn.close()
+
+    def test_update_bandit_state_selects_prompt_preview_for_l1_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                matrix = pricing.load_matrix()
+                conn.execute(
+                    "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, "
+                    "model_id, tier, task_archetype, task_category, prompt_preview, context_after_tokens, inference_calls, tool_error_count, user_correction_flag, usd_equivalent) "
+                    "VALUES ('c-pp', 1, 'acc-1', '2026-12-03T10:00:00Z', '2026-12-03T10:01:00Z', 60, 'gemini-4-neon-low', 'T2', 'code_edit', '', "
+                    "'Criar migration SQL com tabela de pedidos e RLS no banco', 30000, 2, 0, 0, 0.15)"
+                )
+                conn.commit()
+                bandit.update_bandit_state(conn, matrix)
+                row = conn.execute(
+                    "SELECT scope_key FROM bandit_hierarchy_state WHERE scope_level = 'task_category' AND model_id = 'gemini-4-neon-low'"
+                ).fetchone()
+                self.assertIsNotNone(row)
+                self.assertEqual(row["scope_key"], "db_schema")
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

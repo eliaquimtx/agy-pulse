@@ -39,6 +39,18 @@ _LEGACY_COLD_START_PREFIXES: tuple[str, ...] = (
 )
 
 
+ARCHETYPE_ALIASES: dict[str, str] = {
+    "planning": "plan",
+}
+
+
+def normalize_archetype(arch: object, default: str = "chat") -> str:
+    raw = str(arch or "").strip().lower()
+    if not raw:
+        return default
+    return ARCHETYPE_ALIASES.get(raw, raw)
+
+
 def context_bucket_for_tokens(context_tokens: int) -> str:
     tokens = max(0, int(context_tokens))
     if tokens < 60_000:
@@ -413,7 +425,8 @@ def update_bandit_state(
             t.ended_at,
             t.execution_mode,
             t.orchestrator_profile,
-            t.extra_json
+            t.extra_json,
+            t.prompt_preview
         FROM tasks t
         LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
         WHERE COALESCE(s.is_subagent, 0) = 0
@@ -443,7 +456,7 @@ def update_bandit_state(
         model_id = str(item.get("model_id") or "").strip().lower()
         if not model_id:
             continue
-        archetype = str(item.get("task_archetype") or "chat").strip().lower() or "chat"
+        archetype = normalize_archetype(item.get("task_archetype"), default="chat")
         bucket = context_bucket_for_tokens(int(item.get("context_after_tokens") or 0))
         spec = pricing.resolve_model(model_id, matrix)
         tier = str(item.get("tier") or "").strip().upper()
@@ -638,7 +651,7 @@ def _update_hierarchy_state(
         model_id = str(item.get("model_id") or "").strip().lower()
         if not model_id:
             continue
-        archetype = str(item.get("task_archetype") or "chat").strip().lower() or "chat"
+        archetype = normalize_archetype(item.get("task_archetype"), default="chat")
         bucket = context_bucket_for_tokens(int(item.get("context_after_tokens") or 0))
         spec = pricing.resolve_model(model_id, matrix)
         tier = str(item.get("tier") or "").strip().upper()
@@ -1047,10 +1060,21 @@ def _load_arms_for_query(
         b = by_model_bucket.get(key)
         if b is not None and int(b.get("sample_count") or 0) >= 8:
             bn = float(b["sample_count"])
-            w = bn / (bn + 8.0)
+            w_b = bn / (bn + 6.0)
+            w_c = bn / (bn + 8.0)
+            agg_a = max(1.0, float(item["alpha"] or 1.0))
+            agg_b = max(1.0, float(item["beta"] or 1.0))
+            agg_mean = agg_a / max(0.01, agg_a + agg_b)
+            b_a = max(1.0, float(b["alpha"] or 1.0))
+            b_b = max(1.0, float(b["beta"] or 1.0))
+            b_mean = b_a / max(0.01, b_a + b_b)
+            shrunk_mean = max(0.01, min(0.99, w_b * b_mean + (1.0 - w_b) * agg_mean))
+            n_eff = max(2.0, (b_a + b_b - 2.0) + (1.0 - w_b) * min(12.0, max(0.0, agg_a + agg_b - 2.0)))
+            item["alpha"] = 1.0 + shrunk_mean * n_eff
+            item["beta"] = 1.0 + (1.0 - shrunk_mean) * n_eff
             item["ewma_cost_usd"] = (
-                w * float(b["ewma_cost_usd"] or 0.0)
-                + (1.0 - w) * float(item["ewma_cost_usd"] or 0.0)
+                w_c * float(b["ewma_cost_usd"] or 0.0)
+                + (1.0 - w_c) * float(item["ewma_cost_usd"] or 0.0)
             )
             item["context_bucket"] = bucket
         blended.append(item)
@@ -1106,7 +1130,7 @@ def recommend_model(
     is_mixed_scope: bool = False,
 ) -> dict[str, object]:
     """Recommend an active non-dominated model using Discounted Thompson Sampling."""
-    archetype = (task_archetype or "code_edit").strip().lower() or "code_edit"
+    archetype = normalize_archetype(task_archetype, default="code_edit")
     bucket = context_bucket_for_tokens(context_tokens)
     profile = lambda_profile if lambda_profile in LAMBDA_PROFILES else "balanced"
     lam = LAMBDA_PROFILES[profile]
@@ -1681,8 +1705,8 @@ def recommend_hierarchical(
     key = str(scope_key or "").strip().lower()
     if level in ("task_category", "step_category") and key not in taxonomy.CATEGORY_META:
         key = "backend_logic"
-    if level == "archetype" and not key:
-        key = "code_edit"
+    if level == "archetype":
+        key = normalize_archetype(key, default="code_edit")
 
     bucket = context_bucket_for_tokens(context_tokens) if level == "archetype" else "all"
     profile = lambda_profile if lambda_profile in LAMBDA_PROFILES else "balanced"
@@ -1742,7 +1766,7 @@ def recommend_hierarchical(
     if key in _MULTISTEP_CATS:
         for warm_orch in (
             "orch:gemini-4-neon-high+gemini-4-hydrogen-low",
-            "orch:claude-opus-5.5+gemini-4-hydrogen-low",
+            "orch:claude-opus-5.5-high+gemini-4-hydrogen-low",
         ):
             if _is_model_eligible(warm_orch, matrix):
                 candidate_set.add(warm_orch)
@@ -1927,12 +1951,12 @@ def recommend_hierarchical(
                 mu_parent = max(0.55, min(0.96, 0.96 * (pla / max(0.01, pla + plb))))
                 used_parent_src = f"Warm-start Planner ({pl_id})"
             else:
-                tp_a, tp_b = tier_priors.get("T1", (4.0, 1.0))
-                mu_parent = 0.96 * (tp_a / max(0.01, tp_a + tp_b))
+                tp_mean, _tp_cost = tier_priors.get("T1", (0.85, 1.0))
+                mu_parent = max(0.35, min(0.96, 0.96 * float(tp_mean)))
                 used_parent_src = "Prior Orchestrator (Empirical Bayes)"
         else:
-            tp_a, tp_b = tier_priors.get(arm_tier, (2.0, 1.0))
-            mu_parent = tp_a / max(0.01, tp_a + tp_b)
+            tp_mean, _tp_cost = tier_priors.get(arm_tier, (0.82, 0.5))
+            mu_parent = max(0.35, min(0.96, float(tp_mean)))
             used_parent_src = f"Prior Tier {arm_tier}"
 
         w_parent = _HIER_SHRINKAGE_KAPPA / (d_n + _HIER_SHRINKAGE_KAPPA)
@@ -2266,7 +2290,7 @@ def build_hierarchical_guide(
         )
         for cat in taxonomy.CANONICAL_CATEGORIES
     ]
-    archetypes = ("code_edit", "debug", "ops", "research", "planning", "chat")
+    archetypes = ("plan", "review", "code_edit", "debug", "refactor", "ops", "research", "chat")
     arch_guide = [
         recommend_hierarchical(
             conn, matrix, scope_level="archetype", scope_key=arch,

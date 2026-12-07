@@ -130,7 +130,7 @@ def test_hierts_3_level_shrinkage_and_explainability(tmp_path: Path) -> None:
         hg = g["hierarchical_guide"]
         assert len(hg["task_categories"]) == len(taxonomy.CANONICAL_CATEGORIES)
         assert len(hg["step_categories"]) == len(taxonomy.CANONICAL_CATEGORIES)
-        assert len(hg["archetypes"]) == 6
+        assert len(hg["archetypes"]) == 8
     finally:
         conn.close()
 
@@ -264,5 +264,113 @@ def test_kv_cache_breakeven_and_step_advisory(tmp_path: Path):
         )
         assert chat_state["step_advisory"] is not None
         assert chat_state["step_advisory"]["active_step_category"] == "test_verify"
+    finally:
+        conn.close()
+
+
+def test_tier_prior_uses_mean_success_directly_not_beta_ratio(tmp_path: Path) -> None:
+    db_path = tmp_path / "pulse.db"
+    db.init_db(db_path)
+    conn = db.connect(db_path)
+    try:
+        matrix = pricing.load_matrix()
+        # Seed minimal hierarchy state so candidate_ids has a model with 0 direct/parent samples
+        # and falls back to tier_priors.
+        conn.execute(
+            """
+            INSERT INTO bandit_hierarchy_state(
+                scope_level, scope_key, context_bucket, tier, model_id,
+                alpha, beta, ewma_cost_usd, n_samples, updated_at
+            ) VALUES (
+                'task_category', 'backend_logic', 'all', 'T2', 'gemini-4-neon-low',
+                1.0, 1.0, 0.25, 0, '2026-12-06T12:00:00Z'
+            )
+            """
+        )
+        conn.commit()
+        rec = bandit.recommend_hierarchical(
+            conn=conn,
+            matrix=matrix,
+            scope_level="task_category",
+            scope_key="backend_logic",
+            context_tokens=40_000,
+            min_tasks=0,
+            tier_priors_override={"T1": (0.90, 2.50), "T2": (0.85, 0.90)},
+            skip_refresh=True,
+        )
+        ranking = [r for r in rec["rankings"] if r["model_id"] == "gemini-4-neon-low"]
+        assert ranking, "expected gemini-4-neon-low in rankings"
+        # With tp_mean=0.85 (not 0.85/(0.85+0.90)=0.48), post_mean should be near 78–85%
+        assert float(ranking[0]["success_rate_pct"]) >= 75.0, (
+            f"success_rate_pct={ranking[0]['success_rate_pct']} indicates broken beta ratio with avg_cost_usd"
+        )
+    finally:
+        conn.close()
+
+
+def test_plan_and_planning_share_same_bucket_and_guide_includes_refactor_review(tmp_path: Path) -> None:
+    db_path = tmp_path / "pulse.db"
+    db.init_db(db_path)
+    conn = db.connect(db_path)
+    try:
+        matrix = pricing.load_matrix()
+        for i in range(10):
+            conn.execute(
+                """
+                INSERT INTO tasks(
+                    conversation_id, task_seq, account_id, model_id, tier, task_archetype,
+                    context_after_tokens, usd_equivalent, started_at, ended_at, inference_calls
+                ) VALUES (
+                    'conv-plan', ?, 'acc-1', 'gemini-4-neon-high', 'T1', 'plan',
+                    50000, 0.60, '2026-12-06T12:00:00Z', '2026-12-06T12:01:00Z', 3
+                )
+                """,
+                (i + 1,),
+            )
+        conn.commit()
+        bandit.update_bandit_state(conn, matrix)
+        guide = bandit.build_hierarchical_guide(conn, matrix, context_tokens=50_000)
+        arch_keys = [a["scope_key"] for a in guide["archetypes"]]
+        assert "plan" in arch_keys
+        assert "refactor" in arch_keys
+        assert "review" in arch_keys
+        plan_entry = next(a for a in guide["archetypes"] if a["scope_key"] == "plan")
+        assert int(plan_entry.get("arm_samples") or 0) > 0
+        # Calling with alias "planning" should normalize to "plan"
+        rec_alias = bandit.recommend_hierarchical(
+            conn, matrix, scope_level="archetype", scope_key="planning", context_tokens=50_000, skip_refresh=True
+        )
+        assert rec_alias["scope_key"] == "plan"
+        assert int(rec_alias.get("arm_samples") or 0) > 0
+    finally:
+        conn.close()
+
+
+def test_warmstart_claude_orchestrator_has_explicit_high_effort(tmp_path: Path) -> None:
+    db_path = tmp_path / "pulse.db"
+    db.init_db(db_path)
+    conn = db.connect(db_path)
+    try:
+        matrix = pricing.load_matrix()
+        for i in range(5):
+            conn.execute(
+                """
+                INSERT INTO tasks(
+                    conversation_id, task_seq, account_id, model_id, tier, task_archetype,
+                    task_category, context_after_tokens, usd_equivalent, started_at, ended_at, inference_calls
+                ) VALUES (
+                    'conv-orch', ?, 'acc-1', 'gemini-4-neon-low', 'T2', 'code_edit',
+                    'backend_logic', 50000, 0.30, '2026-12-06T12:00:00Z', '2026-12-06T12:01:00Z', 3
+                )
+                """,
+                (i + 1,),
+            )
+        conn.commit()
+        rec = bandit.recommend_hierarchical(
+            conn, matrix, scope_level="task_category", scope_key="backend_logic", context_tokens=50_000, min_tasks=1
+        )
+        model_ids = [r["model_id"] for r in rec["rankings"]]
+        assert "orch:claude-opus-5.5+gemini-4-hydrogen-low" not in model_ids
+        assert "orch:claude-opus-5.5-high+gemini-4-hydrogen-low" in model_ids
     finally:
         conn.close()

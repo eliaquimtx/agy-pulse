@@ -23,7 +23,7 @@ from typing import Any
 from core import db, taxonomy
 
 VALID_ARCHETYPES: tuple[str, ...] = (
-    "planning",
+    "plan",
     "research",
     "code_edit",
     "debug",
@@ -163,8 +163,8 @@ def _validate_classification(
         return None, f"Categoria inválida retornada pelo refinador: '{category}'."
 
     archetype = str(raw.get("archetype") or "").strip().lower()
-    if archetype == "plan":
-        archetype = "planning"
+    if archetype == "planning":
+        archetype = "plan"
     if archetype not in VALID_ARCHETYPES:
         archetype = taxonomy.category_meta(category).get("default_archetype", "code_edit")
 

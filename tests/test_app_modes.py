@@ -358,10 +358,12 @@ const sandbox = {
     },
   },
   document: {
+    documentElement: makeEl("html"),
+    body: makeEl("body"),
     createElement: (tag) => makeEl(tag),
   },
-  setTimeout,
-  clearTimeout,
+  setTimeout: () => 0,
+  clearTimeout: () => {},
 };
 sandbox.window.window = sandbox.window;
 
@@ -432,6 +434,212 @@ console.log("OK");
     )
     assert proc.returncode == 0, f"Node test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
     assert "OK" in proc.stdout
+
+
+def test_full_bundle_mode_switching_and_no_duplicate_ids() -> None:
+    node_exe = shutil.which("node")
+    if not node_exe:
+        pytest.skip("node executable not available")
+
+    bundle_path = Path(__file__).resolve().parent.parent / "ui" / "pulse_app.js"
+    assert bundle_path.exists(), "ui/pulse_app.js must exist"
+
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const allElements = [];
+function makeEl(tag) {
+  const el = {
+    tagName: String(tag || "div").toUpperCase(),
+    children: [],
+    parentNode: null,
+    dataset: {},
+    attributes: {},
+    style: {},
+    hidden: false,
+    className: "",
+    _innerHTML: "",
+    textContent: "",
+    value: "",
+    checked: false,
+    _listeners: {},
+    classList: {
+      _set: new Set(),
+      add(...cls) { cls.forEach((c) => this._set.add(c)); },
+      remove(...cls) { cls.forEach((c) => this._set.delete(c)); },
+      toggle(c, force) {
+        if (force === undefined) {
+          if (this._set.has(c)) this._set.delete(c);
+          else this._set.add(c);
+        } else if (force) this._set.add(c);
+        else this._set.delete(c);
+      },
+      contains(c) { return this._set.has(c); }
+    },
+    setAttribute(k, v) { this.attributes[k] = String(v); },
+    getAttribute(k) { return this.attributes[k] ?? null; },
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k); },
+    addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); },
+    removeEventListener() {},
+    appendChild(child) {
+      if (child.parentNode && child.parentNode.children) {
+        const idx = child.parentNode.children.indexOf(child);
+        if (idx >= 0) child.parentNode.children.splice(idx, 1);
+      }
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    },
+    insertBefore(child, ref) {
+      if (child.parentNode && child.parentNode.children) {
+        const idx = child.parentNode.children.indexOf(child);
+        if (idx >= 0) child.parentNode.children.splice(idx, 1);
+      }
+      child.parentNode = this;
+      const rIdx = ref ? this.children.indexOf(ref) : -1;
+      if (rIdx >= 0) this.children.splice(rIdx, 0, child);
+      else this.children.push(child);
+      return child;
+    },
+    replaceChild(newChild, oldChild) {
+      const idx = this.children.indexOf(oldChild);
+      if (idx >= 0) {
+        newChild.parentNode = this;
+        this.children[idx] = newChild;
+        oldChild.parentNode = null;
+      }
+      return oldChild;
+    },
+    remove() {
+      if (this.parentNode && this.parentNode.children) {
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      }
+    },
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const c of node.children || []) {
+          if (sel.startsWith("#") && c.attributes && c.attributes.id === sel.slice(1)) out.push(c);
+          else if (sel.startsWith("[") && sel.endsWith("]")) {
+            const inner = sel.slice(1, -1);
+            const eq = inner.indexOf("=");
+            if (eq > 0) {
+              const k = inner.slice(0, eq);
+              const v = inner.slice(eq + 1).replace(/^"|"$/g, "");
+              if (c.attributes && c.attributes[k] === v) out.push(c);
+            } else if (c.attributes && Object.prototype.hasOwnProperty.call(c.attributes, inner)) {
+              out.push(c);
+            }
+          }
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    },
+    closest() { return null; },
+  };
+  Object.defineProperty(el, "id", {
+    get() { return this.attributes.id || ""; },
+    set(v) { this.attributes.id = String(v); }
+  });
+  Object.defineProperty(el, "innerHTML", {
+    get() { return this._innerHTML; },
+    set(v) {
+      this._innerHTML = String(v);
+      this.children = [];
+    }
+  });
+  allElements.push(el);
+  return el;
+}
+
+const rootEl = makeEl("div");
+const storage = {};
+const sandbox = {
+  window: {
+    localStorage: {
+      getItem: (k) => (k in storage ? storage[k] : null),
+      setItem: (k, v) => { storage[k] = String(v); },
+    },
+    matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+    addEventListener: () => {},
+    location: { search: "" },
+  },
+  URLSearchParams,
+  document: {
+    documentElement: makeEl("html"),
+    body: makeEl("body"),
+    createElement: (tag) => makeEl(tag),
+    createComment: (text) => ({ nodeType: 8, data: text, parentNode: null }),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+  },
+  localStorage: {
+    getItem: (k) => (k in storage ? storage[k] : null),
+    setItem: (k, v) => { storage[k] = String(v); },
+  },
+  fetch: async () => ({ ok: true, json: async () => ({}) }),
+  EventSource: function () { return { close() {}, addEventListener() {} }; },
+  setTimeout: () => 0,
+  clearTimeout: () => {},
+  setInterval: () => 0,
+  clearInterval: () => {},
+  console,
+};
+sandbox.window.window = sandbox.window;
+sandbox.window.document = sandbox.document;
+
+vm.runInNewContext(fs.readFileSync(process.env.BUNDLE_PATH, "utf8"), sandbox);
+const internal = sandbox.window.__AgyPulseInternal;
+assert.ok(internal && internal.app && typeof internal.app.mount === "function", "app.mount must exist");
+const handle = internal.app.mount({
+  rootEl: rootEl,
+  initialState: {
+    settings: {
+      popupMode: "compact",
+      uiPrefs: { appMode: "simples", simples: { blocks: internal.modeCatalog.getDefaultBlocks() } },
+    },
+  },
+});
+handle.state.settings = {
+  popupMode: "compact",
+  uiPrefs: { appMode: "simples", simples: { blocks: internal.modeCatalog.getDefaultBlocks() } },
+};
+assert.ok(handle && typeof handle.setAppMode === "function", "mount handle must expose setAppMode");
+
+["simples", "completo", "avancado", "simples"].forEach((mode) => {
+  handle.setAppMode(mode);
+  const ids = {};
+  const walk = (node) => {
+    if (node.attributes && node.attributes.id) {
+      assert.ok(!ids[node.attributes.id], `Duplicate id ${node.attributes.id} in mode ${mode}`);
+      ids[node.attributes.id] = true;
+    }
+    for (const c of node.children || []) walk(c);
+  };
+  walk(rootEl);
+});
+assert.strictEqual(handle.getState().settings.popupMode, "compact");
+console.log("OK");
+"""
+    proc = subprocess.run(
+        [node_exe, "-e", script],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "BUNDLE_PATH": str(bundle_path)},
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node VM bundle test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "OK" in proc.stdout
+
 
 
 

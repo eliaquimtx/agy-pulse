@@ -125,10 +125,11 @@
       '      </div>' +
       '    </div>' +
       '    <div class="p-header-actions">' +
-      '      <button type="button" class="p-btn p-btn-sm sp-hide-narrow" id="hdr-mode-slot" title="Espaço reservado para o futuro Modo Avançado">' +
-      '        <span class="p-muted">Modo Simples</span>' +
-      '        <span class="p-mode-tag">Avançado em breve</span>' +
-      '      </button>' +
+      '      <div class="p-seg p-seg-sm sp-hide-narrow" id="hdr-mode-switcher" role="group" aria-label="Modo de exibição">' +
+      '        <button type="button" class="p-seg-btn" data-app-mode="simples">Simples</button>' +
+      '        <button type="button" class="p-seg-btn" data-app-mode="completo">Completo</button>' +
+      '        <button type="button" class="p-seg-btn" data-app-mode="avancado">Avançado</button>' +
+      '      </div>' +
       '      <button type="button" class="p-btn p-btn-sm" id="hdr-alerts-btn" aria-label="Abrir central de alertas">' +
       '        <span>Alertas</span>' +
       '        <span class="p-alert-count tabular is-zero" id="hdr-alerts-count">0</span>' +
@@ -152,6 +153,7 @@
       TABS.map(function (t) {
         return '<section class="p-pane' + (t.id === activeTab ? ' active' : '') + '" id="pane-' + t.id + '" role="tabpanel">' + (t.view ? t.view.template() : '') + '</section>';
       }).join('') +
+      (ns.viewsSimples ? ns.viewsSimples.template() : '') +
       '  </main>' +
       '</div>' +
       (overlays ? overlays.template() : '');
@@ -167,6 +169,32 @@
     }
 
     function switchTab(tabId, subTab) {
+      if (tabId === 'simples_home' || tabId === 'simples_config' || tabId === 'avancado_preview') {
+        activeTab = tabId;
+        var paneMap = {
+          simples_home: 'pane-simples',
+          simples_config: 'pane-simples-config',
+          avancado_preview: 'pane-avancado-preview',
+        };
+        var targetPaneId = paneMap[tabId];
+        rootEl.querySelectorAll('.p-nav-btn').forEach(function (b) {
+          var isAct = b.getAttribute('data-tab') === activeTab;
+          b.classList.toggle('active', isAct);
+          b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+        });
+        rootEl.querySelectorAll('.p-pane').forEach(function (p) {
+          var isAct = p.id === targetPaneId;
+          p.classList.toggle('active', isAct);
+          p.hidden = !isAct;
+        });
+        if (typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(updateNavIndicator);
+        } else {
+          updateNavIndicator();
+        }
+        rerender();
+        return;
+      }
       var spec = resolveTabSpec(tabId);
       activeTab = spec.tab;
       var effectiveSub = subTab || spec.sub;
@@ -221,6 +249,15 @@
       TABS.forEach(function (t) {
         if (t.view && t.view.render) t.view.render(ctx, state, state.chatState || state.latest_chat);
       });
+      if (ns.viewsSimples) {
+        if (activeTab === 'simples_home' && ns.viewsSimples.render) {
+          ns.viewsSimples.render(ctx, state);
+        } else if (activeTab === 'simples_config' && ns.viewsSimples.renderConfigure) {
+          ns.viewsSimples.renderConfigure(ctx, state);
+        } else if (activeTab === 'avancado_preview' && ns.viewsSimples.renderAvancadoPreview) {
+          ns.viewsSimples.renderAvancadoPreview(ctx);
+        }
+      }
       if (overlays && overlays.renderNotifications) overlays.renderNotifications(ctx, state);
       if (opts.onStateUpdate) opts.onStateUpdate(state);
       updateNavIndicator();
@@ -369,14 +406,92 @@
       });
     }
 
-    var modeSlot = rootEl.querySelector('#hdr-mode-slot');
-    if (modeSlot) {
-      modeSlot.addEventListener('click', function () {
-        switchTab('ajustes');
-        var slot = rootEl.querySelector('#ajustes-advanced-slot');
-        if (slot && slot.scrollIntoView) slot.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    var appMode = 'simples';
+    var prevAppMode = 'simples';
+    try {
+      var savedMode = window.localStorage ? window.localStorage.getItem('agypulse_app_mode') : '';
+      if (savedMode === 'simples' || savedMode === 'completo' || savedMode === 'avancado') {
+        appMode = savedMode;
+        prevAppMode = savedMode;
+      }
+    } catch (_) {}
+    if (opts.initialState && opts.initialState.settings && opts.initialState.settings.uiPrefs && opts.initialState.settings.uiPrefs.appMode) {
+      var initM = opts.initialState.settings.uiPrefs.appMode;
+      if (initM === 'simples' || initM === 'completo' || initM === 'avancado') {
+        appMode = initM;
+        prevAppMode = initM;
+      }
+    }
+
+    function renderModeNav() {
+      var navEl = rootEl.querySelector('#app-nav');
+      if (!navEl) return;
+      var items = appMode === 'simples'
+        ? [{ id: 'simples_home', label: 'Meu Painel' }, { id: 'simples_config', label: 'Configurar' }]
+        : (appMode === 'avancado'
+          ? [{ id: 'avancado_preview', label: 'Preview Avançado' }]
+          : TABS.map(function (t) { return { id: t.id, label: t.label }; }));
+      navEl.innerHTML = '<div class="p-nav-indicator" id="app-nav-indicator"></div>' +
+        items.map(function (t) {
+          var isAct = t.id === activeTab;
+          return '<button type="button" class="p-nav-btn' + (isAct ? ' active' : '') + '" data-tab="' + t.id + '" role="tab" aria-selected="' + (isAct ? 'true' : 'false') + '">' + t.label + '</button>';
+        }).join('');
+      rootEl.querySelectorAll('#hdr-mode-switcher [data-app-mode]').forEach(function (b) {
+        b.classList.toggle('is-active', b.getAttribute('data-app-mode') === appMode);
       });
     }
+
+    ctx.portal = ns.modePortal ? ns.modePortal.createPortalManager(rootEl) : null;
+    ctx.getState = function () { return ctx.state; };
+    ctx.getPreviousMode = function () { return prevAppMode; };
+    ctx.render = function () { rerender(); };
+    ctx.openTab = function (tabId, subTab) { switchTab(tabId, subTab); };
+    ctx.setAppMode = function (mode, modeOpts) {
+      if (mode !== 'simples' && mode !== 'completo' && mode !== 'avancado') return;
+      if (mode !== appMode) {
+        prevAppMode = appMode;
+        if (appMode === 'simples' && ctx.portal && ctx.portal.restoreAll) {
+          ctx.portal.restoreAll();
+        }
+        appMode = mode;
+      }
+      try { if (window.localStorage) window.localStorage.setItem('agypulse_app_mode', appMode); } catch (_) {}
+      if (ctx.state && ctx.state.settings) {
+        ctx.state.settings.uiPrefs = Object.assign({}, ctx.state.settings.uiPrefs || {}, { appMode: appMode });
+      }
+      if (transport && transport.updateSettings) {
+        transport.updateSettings({ uiPrefs: { appMode: appMode } }).catch(function () {});
+      }
+      renderModeNav();
+      var targetTab = (modeOpts && modeOpts.tab) || (appMode === 'simples' ? 'simples_home' : (appMode === 'avancado' ? 'avancado_preview' : 'hoje'));
+      switchTab(targetTab, modeOpts && modeOpts.subTab);
+      rerender();
+    };
+    ctx.saveSimplesBlocks = function (blocks) {
+      var normalized = ns.modeCatalog ? ns.modeCatalog.normalizeBlocks(blocks) : blocks;
+      if (ctx.state && ctx.state.settings) {
+        var prevPrefs = ctx.state.settings.uiPrefs || {};
+        ctx.state.settings.uiPrefs = Object.assign({}, prevPrefs, {
+          simples: Object.assign({}, prevPrefs.simples || {}, { blocks: normalized })
+        });
+      }
+      if (transport && transport.updateSettings) {
+        transport.updateSettings({ uiPrefs: { simples: { blocks: normalized } } }).catch(function () {});
+      }
+      rerender();
+    };
+
+    var switcher = rootEl.querySelector('#hdr-mode-switcher');
+    if (switcher) {
+      switcher.addEventListener('click', function (e) {
+        var btn = e.target && e.target.closest ? e.target.closest('[data-app-mode]') : null;
+        if (btn) ctx.setAppMode(btn.getAttribute('data-app-mode'));
+      });
+    }
+    if (ns.viewsSimples && ns.viewsSimples.bind) ns.viewsSimples.bind(ctx);
+    renderModeNav();
+    if (appMode === 'simples') activeTab = 'simples_home';
+    else if (appMode === 'avancado') activeTab = 'avancado_preview';
 
     function hardReloadSurface() {
       var base = window.location.pathname || '/aux';
@@ -592,6 +707,8 @@
 
     return ctx;
   }
+
+  ns.app = { mount: mount };
 
   window.AgyPulseApp = {
     mount: mount,

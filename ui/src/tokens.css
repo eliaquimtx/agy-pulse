@@ -1554,3 +1554,170 @@ body {
   color: var(--danger);
   background: var(--surface-2);
 }
+
+/* --- 3-Mode Architecture (Simples / Completo / Avancado) --- */
+#hdr-mode-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.p-simples-head,
+.p-simples-config-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.p-simples-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 14px;
+}
+
+.p-simples-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.p-simples-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  padding-bottom: 8px;
+}
+
+.p-simples-block-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.p-simples-block-group {
+  font-size: 11px;
+  opacity: 0.7;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
+}
+
+.p-simples-block-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.p-compact-row {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.p-compact-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.p-compact-label {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.p-compact-sim {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.p-compact-sim-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.p-compact-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.p-compact-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.p-config-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.p-config-presets,
+.p-config-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.p-config-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.p-config-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.p-config-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.p-config-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.p-config-guide {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-subtle, rgba(255, 255, 255, 0.12));
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.p-avancado-card {
+  max-width: 640px;
+  margin: 24px auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}

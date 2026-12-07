@@ -424,24 +424,36 @@
     const pillCls = tone === 'pred' ? 'p-pill-pred' : tone === 'warn' ? 'p-pill-warn' : tone === 'danger' || tone === 'err' ? 'p-pill-danger' : 'p-pill-ok';
     const pillTxt = tone === 'pred' ? 'Antecipado' : tone === 'warn' ? 'Atenção' : tone === 'danger' || tone === 'err' ? 'Erro' : 'Atualizado';
 
+    const hasAction = Boolean(item.actionLabel && typeof item.onAction === 'function');
     const toast = document.createElement('div');
     toast.className = `p-toast ${cls}`;
     toast.innerHTML = `
       <div class="p-row-between">
         <span class="p-pill ${pillCls}">${pillTxt}</span>
-        <button type="button" class="p-link-btn" aria-label="Fechar">${(ns.icons && ns.icons.svg('x', { size: 14 })) || 'X'}</button>
+        <button type="button" class="p-link-btn" data-toast-close="1" aria-label="Fechar">${(ns.icons && ns.icons.svg('x', { size: 14 })) || 'X'}</button>
       </div>
       <div style="font-size:12.5px;font-weight:600;color:var(--ink)">${core.esc(item.title || 'Aviso')}</div>
       ${item.body ? `<div class="p-muted" style="font-size:12px">${core.esc(item.body)}</div>` : ''}
+      ${hasAction ? `<div class="p-row" style="margin-top:4px"><button type="button" class="p-btn p-btn-xs p-btn-soft" data-toast-action="1">${core.esc(item.actionLabel)}</button></div>` : ''}
     `;
-    toast.querySelector('button').addEventListener('click', () => toast.remove());
+    const closeBtn = toast.querySelector('[data-toast-close]');
+    if (closeBtn) closeBtn.addEventListener('click', () => toast.remove());
+    if (hasAction) {
+      const actBtn = toast.querySelector('[data-toast-action]');
+      if (actBtn) {
+        actBtn.addEventListener('click', () => {
+          try { item.onAction(); } finally { toast.remove(); }
+        });
+      }
+    }
     stack.appendChild(toast);
 
     const soundCfg = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
     if (item.playSound && !(ctx.state && ctx.state.notifications && ctx.state.notifications.quiet_active)) {
       core.playNotificationSound(soundCfg.soundPreset || 'soft', soundCfg.soundVolume);
     }
-    setTimeout(() => { if (toast.parentNode) toast.remove(); }, Number(item.durationMs || 4200));
+    const defaultDuration = hasAction ? 6500 : 4200;
+    setTimeout(() => { if (toast.parentNode) toast.remove(); }, Number(item.durationMs || defaultDuration));
   }
 
   function _humanizeNotifText(text, core) {

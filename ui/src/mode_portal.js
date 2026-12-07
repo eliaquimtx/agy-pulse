@@ -95,6 +95,38 @@
       return Object.keys(mounted);
     }
 
+    function preserveDuring(sourceTab, rebuildFn) {
+      const tab = String(sourceTab || '').trim();
+      const saved = [];
+      if (tab) {
+        const ids = Object.keys(mounted);
+        for (let i = 0; i < ids.length; i += 1) {
+          const id = ids[i];
+          const entry = mounted[id];
+          if (entry && entry.sourceTab === tab) {
+            const slot = entry.node ? entry.node.parentNode : null;
+            saved.push({ id: id, slot: slot });
+            delete mounted[id];
+            if (entry.node && entry.node.parentNode) {
+              entry.node.parentNode.removeChild(entry.node);
+            }
+            if (entry.marker && entry.marker.parentNode) {
+              entry.marker.parentNode.removeChild(entry.marker);
+            }
+          }
+        }
+      }
+      try {
+        if (typeof rebuildFn === 'function') rebuildFn();
+      } finally {
+        for (let j = 0; j < saved.length; j += 1) {
+          if (saved[j].slot) {
+            mountInto(saved[j].id, saved[j].slot);
+          }
+        }
+      }
+    }
+
     return {
       mountInto: mountInto,
       restore: restore,
@@ -102,6 +134,7 @@
       isMounted: isMounted,
       getActiveSourceTabs: getActiveSourceTabs,
       getMountedIds: getMountedIds,
+      preserveDuring: preserveDuring,
     };
   }
 

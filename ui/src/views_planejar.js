@@ -2594,5 +2594,14 @@
     _syncSimRefinerBar(null, root, { settings: { predictor: { llmRefiner: { provider: (root.querySelector('#set-refiner-provider') || {}).value, model: (root.querySelector('#set-refiner-model') || {}).value, reasoningEffort: (root.querySelector('#set-refiner-effort') || {}).value, enabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked) } } } });
   }
 
-  ns.viewsPlanejar = { template, bind, render, setSubTab, syncRefinerControls };
+  function ensureAiHistoryLoaded(ctx, opts) {
+    if (!ctx || !ctx.root) return;
+    if (ctx.state && ctx.state._aiHistoryLoaded && ctx.state.aiHistory && !(opts && opts.force) && !ctx.state._aiHistoryDirty) {
+      _renderAiHistory(ctx, ctx.root);
+      return;
+    }
+    _loadAiHistory(ctx, ctx.root, opts || {});
+  }
+
+  ns.viewsPlanejar = { template, bind, render, setSubTab, syncRefinerControls, ensureAiHistoryLoaded };
 })();

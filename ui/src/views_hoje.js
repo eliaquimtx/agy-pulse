@@ -735,7 +735,7 @@
     }).join('');
   }
 
-  function _renderKpisAndConcurrency(root, globalState) {
+  function _renderKpisAndConcurrency(ctx, root, globalState) {
     const core = ns.core;
     const kpis = (globalState && globalState.kpis) || {};
     const setText = (id, val) => {
@@ -777,8 +777,9 @@
     const activeChats = Number(conc.total_active_primary ?? conc.active_chats ?? 0);
     const workers = Number(conc.total_active_workers || 0);
     const showConc = activeChats >= 1 || workers >= 1;
+    const concPortaled = Boolean(ctx && ctx.portal && typeof ctx.portal.isMounted === 'function' && ctx.portal.isMounted('hoje_concurrency'));
     if (concCard) {
-      concCard.hidden = !showConc;
+      concCard.hidden = !(showConc || concPortaled);
       if (showConc) {
         if (concPill) {
           concPill.className = `p-pill ${activeChats >= 3 ? 'p-pill-warn' : 'p-pill-ok'}`;
@@ -789,6 +790,14 @@
           const extra = workers > 0 ? ` (+${workers} subagente${workers > 1 ? 's' : ''})` : '';
           const velHtml = vel > 0 ? ` · consumo combinado de <strong class="tabular" style="color:var(--ink)">~${Math.round(vel)}% / hora</strong> no pool Gemini.` : '.';
           concText.innerHTML = `<strong style="color:var(--ink)">${activeChats} chat${activeChats === 1 ? '' : 's'} ativo${activeChats === 1 ? '' : 's'} nos últimos ${Number(conc.window_minutes || 15)} min</strong>${core.esc(extra)}${velHtml}`;
+        }
+      } else if (concPortaled) {
+        if (concPill) {
+          concPill.className = 'p-pill p-pill-neutral';
+          concPill.textContent = 'Sem chats ativos';
+        }
+        if (concText) {
+          concText.textContent = `Nenhum chat ativo nos últimos ${Number(conc.window_minutes || 15)} min.`;
         }
       }
     }
@@ -1003,7 +1012,7 @@
     _renderBanners(ctx, root, globalState || {});
     _renderHeroQuotas(ctx, root, globalState || {});
     _renderInsights(root, globalState || {});
-    _renderKpisAndConcurrency(root, globalState || {});
+    _renderKpisAndConcurrency(ctx, root, globalState || {});
     _renderChat(ctx, root, globalState || {}, chatState || {});
     _renderV2ChatControls(ctx, root, chatState || {});
   }

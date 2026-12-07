@@ -46,7 +46,27 @@
       savedTab = window.localStorage ? window.localStorage.getItem('agypulse_tab') : null;
     } catch (_) {}
     var initialSpec = resolveTabSpec(opts.initialTab || savedTab);
-    var activeTab = initialSpec.tab;
+    var appMode = 'simples';
+    var prevAppMode = 'simples';
+    var lastLocalModeChangeTs = 0;
+    try {
+      var savedMode = window.localStorage ? window.localStorage.getItem('agypulse_app_mode') : '';
+      if (savedMode === 'simples' || savedMode === 'completo' || savedMode === 'avancado') {
+        appMode = savedMode;
+        prevAppMode = savedMode;
+      }
+    } catch (_) {}
+    if (opts.initialState && opts.initialState.settings && opts.initialState.settings.uiPrefs && opts.initialState.settings.uiPrefs.appMode) {
+      var initM = opts.initialState.settings.uiPrefs.appMode;
+      if (initM === 'simples' || initM === 'completo' || initM === 'avancado') {
+        appMode = initM;
+        prevAppMode = initM;
+      }
+    }
+    var lastCompletoTab = initialSpec.tab;
+    var activeTab = appMode === 'simples'
+      ? 'simples_home'
+      : (appMode === 'avancado' ? 'avancado_preview' : initialSpec.tab);
     var hostTheme = null;
     var prefsMigrated = false;
     var activeConvId = '';
@@ -96,13 +116,13 @@
       surface: surface,
       root: rootEl,
       transport: transport,
-      state: {
+      state: Object.assign({
         selectedPool: 'gemini',
         planejarSub: initialSpec.sub || 'sim',
         simMode: 'single',
         notifTab: 'active',
         notifKind: 'all'
-      }
+      }, opts.initialState && typeof opts.initialState === 'object' ? opts.initialState : {})
     };
 
     function applyTheme(mode) {
@@ -125,7 +145,7 @@
       '      </div>' +
       '    </div>' +
       '    <div class="p-header-actions">' +
-      '      <div class="p-seg p-seg-sm sp-hide-narrow" id="hdr-mode-switcher" role="group" aria-label="Modo de exibição">' +
+      '      <div class="p-seg p-seg-sm" id="hdr-mode-switcher" role="group" aria-label="Modo de exibição">' +
       '        <button type="button" class="p-seg-btn" data-app-mode="simples">Simples</button>' +
       '        <button type="button" class="p-seg-btn" data-app-mode="completo">Completo</button>' +
       '        <button type="button" class="p-seg-btn" data-app-mode="avancado">Avançado</button>' +
@@ -151,7 +171,8 @@
       '  </div>' +
       '  <main class="p-main">' +
       TABS.map(function (t) {
-        return '<section class="p-pane' + (t.id === activeTab ? ' active' : '') + '" id="pane-' + t.id + '" role="tabpanel">' + (t.view ? t.view.template() : '') + '</section>';
+        var isPaneAct = appMode === 'completo' && t.id === activeTab;
+        return '<section class="p-pane' + (isPaneAct ? ' active' : '') + '" id="pane-' + t.id + '"' + (isPaneAct ? '' : ' hidden') + ' role="tabpanel">' + (t.view ? t.view.template() : '') + '</section>';
       }).join('') +
       (ns.viewsSimples ? ns.viewsSimples.template() : '') +
       '  </main>' +
@@ -168,25 +189,31 @@
       }
     }
 
+    function getTargetPaneId(tabId) {
+      if (tabId === 'simples_home') return 'pane-simples';
+      if (tabId === 'simples_config') return 'pane-simples-config';
+      if (tabId === 'avancado_preview') return 'pane-avancado-preview';
+      return 'pane-' + tabId;
+    }
+
+    function syncPaneVisibility() {
+      var targetPaneId = getTargetPaneId(activeTab);
+      rootEl.querySelectorAll('.p-nav-btn').forEach(function (b) {
+        var isAct = b.getAttribute('data-tab') === activeTab;
+        b.classList.toggle('active', isAct);
+        b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+      });
+      rootEl.querySelectorAll('.p-pane').forEach(function (p) {
+        var isAct = p.id === targetPaneId;
+        p.classList.toggle('active', isAct);
+        p.hidden = !isAct;
+      });
+    }
+
     function switchTab(tabId, subTab) {
       if (tabId === 'simples_home' || tabId === 'simples_config' || tabId === 'avancado_preview') {
         activeTab = tabId;
-        var paneMap = {
-          simples_home: 'pane-simples',
-          simples_config: 'pane-simples-config',
-          avancado_preview: 'pane-avancado-preview',
-        };
-        var targetPaneId = paneMap[tabId];
-        rootEl.querySelectorAll('.p-nav-btn').forEach(function (b) {
-          var isAct = b.getAttribute('data-tab') === activeTab;
-          b.classList.toggle('active', isAct);
-          b.setAttribute('aria-selected', isAct ? 'true' : 'false');
-        });
-        rootEl.querySelectorAll('.p-pane').forEach(function (p) {
-          var isAct = p.id === targetPaneId;
-          p.classList.toggle('active', isAct);
-          p.hidden = !isAct;
-        });
+        syncPaneVisibility();
         if (typeof window.requestAnimationFrame === 'function') {
           window.requestAnimationFrame(updateNavIndicator);
         } else {
@@ -195,21 +222,19 @@
         rerender();
         return;
       }
+      if (appMode !== 'completo' && ctx.setAppMode) {
+        ctx.setAppMode('completo', { tab: tabId, subTab: subTab });
+        return;
+      }
       var spec = resolveTabSpec(tabId);
       activeTab = spec.tab;
+      lastCompletoTab = activeTab;
       var effectiveSub = subTab || spec.sub;
       if (activeTab === 'planejar' && effectiveSub) {
         ctx.state.planejarSub = effectiveSub;
       }
       try { if (window.localStorage) window.localStorage.setItem('agypulse_tab', activeTab); } catch (_) {}
-      rootEl.querySelectorAll('.p-nav-btn').forEach(function (b) {
-        var isAct = b.getAttribute('data-tab') === activeTab;
-        b.classList.toggle('active', isAct);
-        b.setAttribute('aria-selected', isAct ? 'true' : 'false');
-      });
-      rootEl.querySelectorAll('.p-pane').forEach(function (p) {
-        p.classList.toggle('active', p.id === 'pane-' + activeTab);
-      });
+      syncPaneVisibility();
       if (typeof window.requestAnimationFrame === 'function') {
         window.requestAnimationFrame(updateNavIndicator);
       } else {
@@ -225,6 +250,7 @@
       if (tabObj && tabObj.view && tabObj.view.loadData) {
         tabObj.view.loadData(ctx);
       }
+      rerender();
     }
 
     function updateHeaderBadges() {
@@ -246,17 +272,42 @@
       var settings = state.settings || {};
       applyTheme(settings.themeMode || settings.theme_mode || 'auto');
       updateHeaderBadges();
-      TABS.forEach(function (t) {
-        if (t.view && t.view.render) t.view.render(ctx, state, state.chatState || state.latest_chat);
-      });
-      if (ns.viewsSimples) {
-        if (activeTab === 'simples_home' && ns.viewsSimples.render) {
-          ns.viewsSimples.render(ctx, state);
-        } else if (activeTab === 'simples_config' && ns.viewsSimples.renderConfigure) {
-          ns.viewsSimples.renderConfigure(ctx, state);
-        } else if (activeTab === 'avancado_preview' && ns.viewsSimples.renderAvancadoPreview) {
+      if (appMode === 'simples') {
+        if (ns.viewsSimples) {
+          if (activeTab === 'simples_home' && ns.viewsSimples.render) {
+            ns.viewsSimples.render(ctx, state);
+          } else if (activeTab === 'simples_config' && ns.viewsSimples.renderConfigure) {
+            ns.viewsSimples.renderConfigure(ctx, state);
+          }
+        }
+        var activeSourceTabs = (ctx.portal && typeof ctx.portal.getActiveSourceTabs === 'function')
+          ? ctx.portal.getActiveSourceTabs()
+          : [];
+        if (activeSourceTabs.length) {
+          TABS.forEach(function (t) {
+            if (activeSourceTabs.indexOf(t.id) >= 0 && t.view && t.view.render) {
+              t.view.render(ctx, state, state.chatState || state.latest_chat);
+            }
+          });
+          if (activeSourceTabs.indexOf('historico') >= 0 && !state._histPortalLoaded && viewsHistorico && viewsHistorico.loadData) {
+            state._histPortalLoaded = true;
+            viewsHistorico.loadData(ctx);
+          }
+          if (activeSourceTabs.indexOf('diagnostico') >= 0 && !state._diagFetched && !state._diagLoading && viewsDiagnostico && viewsDiagnostico.loadData) {
+            viewsDiagnostico.loadData(ctx);
+          }
+          if (ctx.portal && ctx.portal.isMounted && ctx.portal.isMounted('planejar_ai_history') && viewsPlanejar && viewsPlanejar.ensureAiHistoryLoaded) {
+            viewsPlanejar.ensureAiHistoryLoaded(ctx);
+          }
+        }
+      } else if (appMode === 'avancado') {
+        if (ns.viewsSimples && ns.viewsSimples.renderAvancadoPreview) {
           ns.viewsSimples.renderAvancadoPreview(ctx);
         }
+      } else {
+        TABS.forEach(function (t) {
+          if (t.view && t.view.render) t.view.render(ctx, state, state.chatState || state.latest_chat);
+        });
       }
       if (overlays && overlays.renderNotifications) overlays.renderNotifications(ctx, state);
       if (opts.onStateUpdate) opts.onStateUpdate(state);
@@ -310,6 +361,9 @@
           diagSubTab: prev.diagSubTab || 'contexto',
           diagnostics: prev.diagnostics || null,
           _diagFetched: Boolean(prev._diagFetched),
+          _diagLoading: Boolean(prev._diagLoading),
+          _diagError: prev._diagError || '',
+          _histPortalLoaded: Boolean(prev._histPortalLoaded),
           account_schedule: prev.account_schedule || null,
           _schedLoaded: Boolean(prev._schedLoaded),
           aiHistory: prev.aiHistory || null,
@@ -318,13 +372,21 @@
           _aiHistoryRenderSig: prev._aiHistoryRenderSig || '',
           lastSimResult: prev.lastSimResult || null
         });
-        if (!prefsMigrated && !opts.initialTab && !savedTab) {
+        var remoteMode = ctx.state.settings && ctx.state.settings.uiPrefs && ctx.state.settings.uiPrefs.appMode;
+        if ((remoteMode === 'simples' || remoteMode === 'completo' || remoteMode === 'avancado') &&
+            remoteMode !== appMode &&
+            (Date.now() - lastLocalModeChangeTs > 1500)) {
+          applyAppMode(remoteMode, { persist: false });
+          return ctx.state;
+        }
+        if (appMode === 'completo' && !prefsMigrated && !opts.initialTab && !savedTab) {
           prefsMigrated = true;
           var uiTab = ctx.state.settings && ctx.state.settings.uiPrefs && ctx.state.settings.uiPrefs.dashboard && ctx.state.settings.uiPrefs.dashboard.activeTab;
           if (uiTab) {
             var migrated = resolveTabSpec(uiTab);
             if (migrated.tab !== activeTab || migrated.openHow || migrated.sub) {
               switchTab(uiTab);
+              return ctx.state;
             }
           }
         }
@@ -406,23 +468,6 @@
       });
     }
 
-    var appMode = 'simples';
-    var prevAppMode = 'simples';
-    try {
-      var savedMode = window.localStorage ? window.localStorage.getItem('agypulse_app_mode') : '';
-      if (savedMode === 'simples' || savedMode === 'completo' || savedMode === 'avancado') {
-        appMode = savedMode;
-        prevAppMode = savedMode;
-      }
-    } catch (_) {}
-    if (opts.initialState && opts.initialState.settings && opts.initialState.settings.uiPrefs && opts.initialState.settings.uiPrefs.appMode) {
-      var initM = opts.initialState.settings.uiPrefs.appMode;
-      if (initM === 'simples' || initM === 'completo' || initM === 'avancado') {
-        appMode = initM;
-        prevAppMode = initM;
-      }
-    }
-
     function renderModeNav() {
       var navEl = rootEl.querySelector('#app-nav');
       if (!navEl) return;
@@ -437,17 +482,16 @@
           return '<button type="button" class="p-nav-btn' + (isAct ? ' active' : '') + '" data-tab="' + t.id + '" role="tab" aria-selected="' + (isAct ? 'true' : 'false') + '">' + t.label + '</button>';
         }).join('');
       rootEl.querySelectorAll('#hdr-mode-switcher [data-app-mode]').forEach(function (b) {
-        b.classList.toggle('is-active', b.getAttribute('data-app-mode') === appMode);
+        var isAct = b.getAttribute('data-app-mode') === appMode;
+        b.classList.toggle('is-active', isAct);
+        b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
       });
     }
 
-    ctx.portal = ns.modePortal ? ns.modePortal.createPortalManager(rootEl) : null;
-    ctx.getState = function () { return ctx.state; };
-    ctx.getPreviousMode = function () { return prevAppMode; };
-    ctx.render = function () { rerender(); };
-    ctx.openTab = function (tabId, subTab) { switchTab(tabId, subTab); };
-    ctx.setAppMode = function (mode, modeOpts) {
+    function applyAppMode(mode, modeOpts) {
       if (mode !== 'simples' && mode !== 'completo' && mode !== 'avancado') return;
+      var mOpts = modeOpts || {};
+      var shouldPersist = mOpts.persist !== false;
       if (mode !== appMode) {
         prevAppMode = appMode;
         if (appMode === 'simples' && ctx.portal && ctx.portal.restoreAll) {
@@ -455,21 +499,36 @@
         }
         appMode = mode;
       }
+      if (shouldPersist) {
+        lastLocalModeChangeTs = Date.now();
+      }
       try { if (window.localStorage) window.localStorage.setItem('agypulse_app_mode', appMode); } catch (_) {}
-      if (ctx.state && ctx.state.settings) {
+      if (ctx.state) {
+        if (!ctx.state.settings) ctx.state.settings = {};
         ctx.state.settings.uiPrefs = Object.assign({}, ctx.state.settings.uiPrefs || {}, { appMode: appMode });
       }
-      if (transport && transport.updateSettings) {
+      if (shouldPersist && transport && transport.updateSettings) {
         transport.updateSettings({ uiPrefs: { appMode: appMode } }).catch(function () {});
       }
+      var targetTab = mOpts.tab || (appMode === 'simples' ? 'simples_home' : (appMode === 'avancado' ? 'avancado_preview' : (lastCompletoTab || 'hoje')));
+      activeTab = targetTab;
       renderModeNav();
-      var targetTab = (modeOpts && modeOpts.tab) || (appMode === 'simples' ? 'simples_home' : (appMode === 'avancado' ? 'avancado_preview' : 'hoje'));
-      switchTab(targetTab, modeOpts && modeOpts.subTab);
-      rerender();
+      switchTab(targetTab, mOpts.subTab);
+    }
+
+    ctx.portal = ns.modePortal ? ns.modePortal.createPortalManager(rootEl) : null;
+    ctx.getState = function () { return ctx.state; };
+    ctx.getAppMode = function () { return appMode; };
+    ctx.getPreviousMode = function () { return prevAppMode; };
+    ctx.render = function () { rerender(); };
+    ctx.openTab = function (tabId, subTab) { switchTab(tabId, subTab); };
+    ctx.setAppMode = function (mode, modeOpts) {
+      applyAppMode(mode, Object.assign({ persist: true }, modeOpts || {}));
     };
     ctx.saveSimplesBlocks = function (blocks) {
       var normalized = ns.modeCatalog ? ns.modeCatalog.normalizeBlocks(blocks) : blocks;
-      if (ctx.state && ctx.state.settings) {
+      if (ctx.state) {
+        if (!ctx.state.settings) ctx.state.settings = {};
         var prevPrefs = ctx.state.settings.uiPrefs || {};
         ctx.state.settings.uiPrefs = Object.assign({}, prevPrefs, {
           simples: Object.assign({}, prevPrefs.simples || {}, { blocks: normalized })
@@ -490,8 +549,8 @@
     }
     if (ns.viewsSimples && ns.viewsSimples.bind) ns.viewsSimples.bind(ctx);
     renderModeNav();
-    if (appMode === 'simples') activeTab = 'simples_home';
-    else if (appMode === 'avancado') activeTab = 'avancado_preview';
+    syncPaneVisibility();
+    rerender();
 
     function hardReloadSurface() {
       var base = window.location.pathname || '/aux';
@@ -536,6 +595,16 @@
         refresh();
         var cur = TABS.filter(function (t) { return t.id === activeTab; })[0];
         if (cur && cur.view && cur.view.loadData) cur.view.loadData(ctx);
+        if (appMode === 'simples' && ctx.portal && ctx.portal.getActiveSourceTabs) {
+          var srcTabs = ctx.portal.getActiveSourceTabs();
+          srcTabs.forEach(function (tid) {
+            var tObj = TABS.filter(function (t) { return t.id === tid; })[0];
+            if (tObj && tObj.view && tObj.view.loadData) tObj.view.loadData(ctx);
+          });
+          if (ctx.portal.isMounted && ctx.portal.isMounted('planejar_ai_history') && viewsPlanejar && viewsPlanejar.ensureAiHistoryLoaded) {
+            viewsPlanejar.ensureAiHistoryLoaded(ctx, { force: true });
+          }
+        }
       });
     }
     var restartBtn = rootEl.querySelector('#hdr-restart-btn');

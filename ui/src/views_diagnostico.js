@@ -552,28 +552,44 @@
       return;
     }
 
+    const _setHostHtml = (html) => {
+      if (ctx && ctx.portal && typeof ctx.portal.preserveDuring === 'function') {
+        ctx.portal.preserveDuring('diagnostico', () => {
+          host.innerHTML = html;
+        });
+      } else {
+        host.innerHTML = html;
+      }
+    };
+
     if (!hasData) {
+      const emptySig = `empty|${state._diagError || ''}|${state._diagFetched ? 1 : 0}|${state._diagLoading ? 1 : 0}`;
+      if (host.dataset && host.dataset.renderSig === emptySig) return;
+      if (host.dataset) host.dataset.renderSig = emptySig;
       if (state._diagError) {
-        host.innerHTML =
+        _setHostHtml(
           '<section class="p-panel p-stack-sm">' +
           '  <h3 class="p-card-title">' + ico('shield-alert', 16) + ' Não foi possível carregar o Diagnóstico</h3>' +
           '  <p class="p-diag-explain">' + core.esc(state._diagError) + '</p>' +
           '  <div><button type="button" class="p-btn p-btn-primary p-btn-sm" data-diag-refresh="1">' +
           ico('refresh-cw', 13) + ' Tentar novamente</button></div>' +
-          '</section>';
+          '</section>'
+        );
       } else if (state._diagFetched && !state._diagLoading) {
-        host.innerHTML =
+        _setHostHtml(
           '<section class="p-panel p-stack-sm">' +
           '  <h3 class="p-card-title">' + ico('stethoscope', 16) + ' Diagnóstico sem dados ainda</h3>' +
           '  <p class="p-diag-explain">Ainda não há histórico suficiente para gerar o relatório de diagnóstico.</p>' +
           '  <div><button type="button" class="p-btn p-btn-sm" data-diag-refresh="1">' +
           ico('refresh-cw', 13) + ' Atualizar análise</button></div>' +
-          '</section>';
+          '</section>'
+        );
       } else {
-        host.innerHTML =
+        _setHostHtml(
           '<section class="p-panel p-stack-sm">' +
           '  <p class="p-muted">Analisando histórico dos últimos 30 dias…</p>' +
-          '</section>';
+          '</section>'
+        );
       }
       return;
     }
@@ -587,18 +603,23 @@
       (Array.isArray(drift.latency_drifts) ? drift.latency_drifts.length : 0) +
       (Array.isArray(drift.quota_drifts) ? drift.quota_drifts.length : 0);
 
+    const dataSig = `data|${sub}|${totalUsd}|${wasteUsd}|${alertCount}|${diag.generated_at || ''}|${(diag.context_action && diag.context_action.used_tokens) || 0}|${Array.isArray(diag.recurring_loops) ? diag.recurring_loops.length : 0}`;
+    if (host.dataset && host.dataset.renderSig === dataSig) return;
+    if (host.dataset) host.dataset.renderSig = dataSig;
+
     const diagPanels =
       '<div class="p-stack" data-diag-panel="contexto"' + (sub !== 'contexto' ? ' hidden' : '') + '>' + _renderContexto(diag) + '</div>' +
       '<div class="p-stack" data-diag-panel="saude"' + (sub !== 'saude' ? ' hidden' : '') + '>' + _renderSaude(diag) + '</div>' +
       '<div class="p-stack" data-diag-panel="produtividade"' + (sub !== 'produtividade' ? ' hidden' : '') + '>' + _renderProdutividade(diag) + '</div>';
 
-    host.innerHTML =
+    _setHostHtml(
       _renderExecutiveHero(diag) +
       _subTabBar(sub, {
         wastePct: totalUsd > 0 ? (wasteUsd / totalUsd) * 100 : 0,
         alerts: alertCount,
       }) +
-      diagPanels;
+      diagPanels
+    );
   }
 
   function loadData(ctx) {
@@ -655,6 +676,11 @@
           navigator.clipboard.writeText(snippet).catch(() => {});
         }
         if (ctx.showToast) ctx.showToast('Resumo de handoff copiado!', 'ok');
+        return;
+      }
+      const refBtn = e.target.closest('[data-diag-refresh]');
+      if (refBtn) {
+        loadData(ctx);
       }
     });
     container.addEventListener('click', (e) => {
@@ -662,11 +688,6 @@
       if (subBtn) {
         if (ctx.state) ctx.state.diagSubTab = subBtn.getAttribute('data-diag-sub') || 'contexto';
         render(ctx, ctx.state);
-        return;
-      }
-      const refBtn = e.target.closest('[data-diag-refresh]');
-      if (refBtn) {
-        loadData(ctx);
       }
     });
   }

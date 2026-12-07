@@ -180,5 +180,25 @@ test('sidecar loopback API serves global state and persists mutations', async (t
   const predSim = await predSimRes.json();
   assert.ok(predSim.recommended_model_id && Array.isArray(predSim.models), 'simulate should return recommendation and model breakdown');
 
+  // 10. Verify GET /favicon.ico returns 200 image/x-icon with non-empty bytes (BUG-01)
+  const favRes = await fetch(`${srv.url}/favicon.ico`);
+  assert.equal(favRes.status, 200, 'GET /favicon.ico should return 200');
+  assert.ok(
+    String(favRes.headers.get('content-type') || '').includes('image/x-icon'),
+    'GET /favicon.ico should return image/x-icon'
+  );
+  const favBuf = await favRes.arrayBuffer();
+  assert.ok(favBuf.byteLength > 0, 'GET /favicon.ico should return non-empty bytes');
+
+  // 11. Verify GET /api/global?conversation_id=<cid> forwards conversation_id (BUG-09)
+  const scopedGlobalRes = await fetch(`${srv.url}/api/global?conversation_id=33333333-3333-3333-3333-333333333333`);
+  assert.equal(scopedGlobalRes.status, 200);
+  const scopedGlobal = await scopedGlobalRes.json();
+  assert.equal(
+    scopedGlobal.latest_chat?.conversation_id,
+    '33333333-3333-3333-3333-333333333333',
+    'GET /api/global?conversation_id= should forward conversation_id to get_global_state'
+  );
+
   sseAc.abort();
 });

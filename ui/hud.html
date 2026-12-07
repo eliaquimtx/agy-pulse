@@ -108,7 +108,17 @@
   </div>
 
   <!-- MODO 3: COMPLETO (Paridade total) -->
-  <div id="hud-full-view" style="display:none"></div>
+  <div id="hud-full-view" style="display:none">
+    <div id="hud-full-modebar" class="p-row-between" style="padding:6px 12px;border-bottom:1px solid var(--border);background:var(--surface)">
+      <span class="p-subtle" style="font-size:11px;font-weight:600">AGY Pulse · Modo Completo</span>
+      <div class="p-seg" role="group" aria-label="Modo do HUD">
+        <button type="button" class="p-seg-btn" data-hud-mode="compact" title="Modo Compacto">Compacto</button>
+        <button type="button" class="p-seg-btn" data-hud-mode="essential" title="Modo Essencial">Essencial</button>
+        <button type="button" class="p-seg-btn active" data-hud-mode="full" title="Modo Completo">Completo</button>
+      </div>
+    </div>
+    <div id="pulse-app-root"></div>
+  </div>
 
   <script src="/pulse_app.js"></script>
   <script>
@@ -123,9 +133,9 @@
       var pinned = false;
       var lastState = null;
 
-      function setMode(mode) {
+      function setMode(mode, isUserAction = false) {
         currentMode = mode || 'essential';
-        if (window.pywebview && window.pywebview.api && window.pywebview.api.set_mode) {
+        if (isUserAction && window.pywebview && window.pywebview.api && window.pywebview.api.set_mode) {
           try { window.pywebview.api.set_mode(currentMode); } catch (_) {}
         }
         document.getElementById('hud-compact-view').style.display = currentMode === 'compact' ? 'block' : 'none';
@@ -136,7 +146,8 @@
         });
         if (currentMode === 'full' && !fullMounted && App.mount) {
           fullMounted = true;
-          App.mount({ surface: 'hud', transport: 'http', rootEl: document.getElementById('hud-full-view') });
+          var mountEl = document.getElementById('pulse-app-root') || document.getElementById('hud-full-view');
+          App.mount({ surface: 'hud', transport: 'http', rootEl: mountEl });
         }
       }
 
@@ -153,10 +164,10 @@
 
       document.addEventListener('click', function (e) {
         var mBtn = e.target.closest('[data-hud-mode]');
-        if (mBtn) { setMode(mBtn.getAttribute('data-hud-mode')); return; }
+        if (mBtn) { setMode(mBtn.getAttribute('data-hud-mode'), true); return; }
         var tBtn = e.target.closest('[data-ess]');
         if (tBtn) { setEssTab(tBtn.getAttribute('data-ess')); return; }
-        if (e.target.closest('#cmp-alerts-btn')) { setMode('essential'); setEssTab('alertas'); }
+        if (e.target.closest('#cmp-alerts-btn')) { setMode('essential', true); setEssTab('alertas'); }
       });
 
       var pinBtn = document.getElementById('ess-pin-btn');

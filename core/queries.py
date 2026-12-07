@@ -2094,7 +2094,8 @@ def main(argv: list[str] | None = None) -> int:
             conv_id = str(payload.get("conversation_id") or "") or None
             out = get_chat_state(conversation_id=conv_id)
         elif cmd == "global-state":
-            out = get_global_state()
+            conv_id = str(payload.get("conversation_id") or "") or None
+            out = get_global_state(conversation_id=conv_id)
         elif cmd == "switch-account":
             out = handle_switch_account(payload)
         elif cmd == "upsert-account":

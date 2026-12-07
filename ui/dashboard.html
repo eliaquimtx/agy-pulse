@@ -1400,8 +1400,28 @@ body {
       init,
       getGlobal: (conversationId) =>
         callTool('app_get_dashboard', conversationId ? { conversation_id: conversationId } : {}),
-      getChat: (conversationId) =>
-        callTool('app_get_dashboard', conversationId ? { conversation_id: conversationId } : {}),
+      getChat: async (conversationId) => {
+        const dash = await callTool(
+          'app_get_dashboard',
+          conversationId ? { conversation_id: conversationId } : {},
+        );
+        const lc = (dash && dash.latest_chat) || {};
+        const tasks = Array.isArray(lc.tasks) ? lc.tasks : [];
+        return {
+          conversation_id: lc.conversation_id || conversationId || '',
+          tasks,
+          totals: lc.totals || {},
+          last_task: lc.last_task || (tasks.length ? tasks[tasks.length - 1] : null),
+          session: lc.session || null,
+          live_advisory: (dash && dash.live_advisory) || null,
+          behavior_forecast:
+            lc.behavior_forecast ||
+            (dash && dash.predictions && dash.predictions.latest_chat_behavior) ||
+            null,
+          pool_concurrency: (dash && dash.pool_concurrency) || null,
+          settings: (dash && dash.settings) || null,
+        };
+      },
       setActiveChat: () => Promise.resolve({ ok: true }),
       switchAccount: (payload) => callTool('app_switch_account', _normalizeSwitchPayload(payload)),
       upsertAccount: (payload) => callTool('app_upsert_account', _normalizeUpsertPayload(payload)),
@@ -1432,6 +1452,8 @@ body {
 
   function _createHttpTransport() {
     let eventSource = null;
+    let pollTimer = null;
+    let lastSyncVersion = null;
 
     async function req(path, options) {
       const res = await fetch(path, {
@@ -1469,11 +1491,31 @@ body {
     async function init(onHostTheme, onSyncEvent) {
       if (eventSource) {
         try { eventSource.close(); } catch (_) {}
+        eventSource = null;
       }
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      const startSyncFallback = () => {
+        if (pollTimer || !onSyncEvent) return;
+        pollTimer = setInterval(async () => {
+          try {
+            const sv = await req('/api/sync-version');
+            const ver = sv && (sv.version ?? sv.sync_version ?? '');
+            if (lastSyncVersion !== null && ver && ver !== lastSyncVersion) {
+              onSyncEvent({ type: 'sync', version: ver });
+            }
+            if (ver) lastSyncVersion = ver;
+          } catch (_) {}
+        }, 4000);
+      };
       if (typeof EventSource === 'function' && onSyncEvent) {
         try {
           eventSource = new EventSource('/api/events');
+          let receivedMessage = false;
           const handleSync = (ev) => {
+            receivedMessage = true;
             try {
               onSyncEvent(JSON.parse(ev.data || '{}'));
             } catch (_) {
@@ -1482,7 +1524,18 @@ body {
           };
           eventSource.addEventListener('sync', handleSync);
           eventSource.onmessage = handleSync;
-        } catch (_) {}
+          eventSource.onerror = () => {
+            if (!receivedMessage) {
+              try { eventSource.close(); } catch (_) {}
+              eventSource = null;
+              startSyncFallback();
+            }
+          };
+        } catch (_) {
+          startSyncFallback();
+        }
+      } else if (onSyncEvent) {
+        startSyncFallback();
       }
       if (onHostTheme && window.matchMedia) {
         const mq = window.matchMedia('(prefers-color-scheme: dark)');

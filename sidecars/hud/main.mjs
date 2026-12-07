@@ -386,8 +386,9 @@ export async function startLoopbackServer(options = {}) {
       const changed = updateActiveChat(cid, ws, true);
       return { ok: true, changed, activeChat };
     },
-    async global() {
-      return runQuery('global-state', {}, envOverrides);
+    async global(conversationId = '') {
+      const cid = String(conversationId || '').trim();
+      return runQuery('global-state', cid ? { conversation_id: cid } : {}, envOverrides);
     },
     async accountsList() {
       return runQuery('accounts-list', {}, envOverrides);
@@ -484,7 +485,7 @@ export async function startLoopbackServer(options = {}) {
         return;
       }
       if (method === 'GET' && pathname === '/favicon.ico') {
-        serveStaticFile(res, join(pluginRoot, 'assets', 'agy_pulse.ico'), 'image/x-icon');
+        serveStaticFile(res, join(PLUGIN_ROOT, 'assets', 'agy_pulse.ico'), 'image/x-icon');
         return;
       }
       if (method === 'GET' && pathname === '/preload.js') {
@@ -510,9 +511,14 @@ export async function startLoopbackServer(options = {}) {
         return;
       }
       if (method === 'GET' && pathname === '/api/global') {
-        const out = await handlers.global();
+        const convId = parsed.searchParams.get('conversation_id') || parsed.searchParams.get('conversationId') || '';
+        const out = await handlers.global(convId);
         lastWatchedStamp = currentSyncStamp();
         sendJson(res, 200, out);
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/sync-version') {
+        sendJson(res, 200, { version: currentSyncStamp() });
         return;
       }
       if (method === 'GET' && pathname === '/api/events') {
@@ -775,6 +781,7 @@ export async function startLoopbackServer(options = {}) {
     url: boundUrl,
     handlers,
     broadcastSync,
+    getSyncStamp: currentSyncStamp,
     async close() {
       clearInterval(syncWatchTimer);
       for (const client of sseClients) {
@@ -838,7 +845,19 @@ if (isMain) {
   app.api('/api/chat', async (data) => loopback.handlers.chat(data?.conversationId || data?.conversation_id, data?.workspace || data?.workspaceUri), 'GET');
   app.api('/api/chat', async (data) => loopback.handlers.chat(data?.conversationId || data?.conversation_id, data?.workspace || data?.workspaceUri), 'POST');
   app.api('/api/active-chat', async (data) => loopback.handlers.setActiveChat(data || {}), 'POST');
-  app.api('/api/global', async () => loopback.handlers.global(), 'GET');
+  app.api('/api/global', async (data) => loopback.handlers.global(data?.conversation_id || data?.conversationId || ''), 'GET');
+  app.api('/api/sync-version', async () => ({ version: typeof loopback.getSyncStamp === 'function' ? loopback.getSyncStamp() : '' }), 'GET');
+  app.api('/api/accounts', async () => loopback.handlers.accountsList(), 'GET');
+  app.api('/api/plugin/restart', async (data) => {
+    const hard = Boolean(data?.hard);
+    if (typeof loopback.broadcastSync === 'function') loopback.broadcastSync('plugin_reload');
+    if (hard) {
+      setTimeout(() => {
+        try { process.exit(0); } catch { /* ignore */ }
+      }, 220);
+    }
+    return { ok: true, hard, ts: Date.now() };
+  }, 'POST');
   app.api('/api/accounts/switch', mutateAndBroadcast(loopback.handlers.switchAccount, 'accounts_switch'), 'POST');
   app.api('/api/accounts/upsert', mutateAndBroadcast(loopback.handlers.upsertAccount, 'accounts_upsert'), 'POST');
   app.api('/api/quota/calibrate', mutateAndBroadcast(loopback.handlers.calibrateQuota, 'quota_calibrate'), 'POST');

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -124,6 +126,97 @@ class TestUiAssets(unittest.TestCase):
             r":root,\s*\.pulse-ui\s*\{",
             "Light tokens must live only on :root so .pulse-ui descendants never override dark mode",
         )
+
+    def test_sidecar_app_registers_accounts_and_restart_routes(self) -> None:
+        src = (ROOT / "sidecars" / "hud" / "main.mjs").read_text(encoding="utf-8")
+        self.assertNotIn("join(pluginRoot,", src, "BUG-01: favicon must use PLUGIN_ROOT, not undefined pluginRoot")
+        self.assertIn("join(PLUGIN_ROOT, 'assets', 'agy_pulse.ico')", src)
+        # Inspect SidecarApp registration block
+        idx = src.find("app.api('/api/chat'")
+        self.assertGreater(idx, 0, "SidecarApp route registration block not found")
+        sidecar_block = src[idx:]
+        self.assertIn("app.api('/api/accounts'", sidecar_block, "BUG-02: SidecarApp missing /api/accounts")
+        self.assertIn("app.api('/api/plugin/restart'", sidecar_block, "BUG-02: SidecarApp missing /api/plugin/restart")
+        self.assertIn("app.api('/api/sync-version'", sidecar_block, "BUG-02: SidecarApp missing /api/sync-version")
+
+    def test_hud_full_mode_has_mode_switcher_and_preserves_restored_size(self) -> None:
+        html = (UI_DIR / "hud.html").read_text(encoding="utf-8")
+        # Full mode must include mode switcher buttons inside #hud-full-view
+        full_idx = html.find('id="hud-full-view"')
+        self.assertGreater(full_idx, 0)
+        full_section = html[full_idx : full_idx + 1200]
+        self.assertIn("data-hud-mode", full_section, "BUG-37: #hud-full-view must expose mode switcher buttons")
+        self.assertIn("pulse-app-root", full_section, "BUG-37: #hud-full-view must have #pulse-app-root mount target")
+        # setMode on initial boot must not call pywebview.api.set_mode unless user-triggered
+        self.assertRegex(
+            html,
+            r"function\s+setMode\s*\(\s*mode\s*,\s*isUserAction",
+            "BUG-41c: setMode must accept isUserAction flag to preserve restored popup size on boot",
+        )
+        self.assertIn("if (isUserAction && window.pywebview", html)
+
+    def test_mcp_transport_get_chat_returns_chat_shape(self) -> None:
+        transport_js = (UI_DIR / "src" / "transport.js").read_text(encoding="utf-8")
+        script = f"""
+const listeners = [];
+globalThis.window = {{
+  __AgyPulseInternal: {{}},
+  addEventListener: (ev, fn) => listeners.push({{ ev, fn }}),
+  parent: {{
+    postMessage: (msg) => {{
+      if (msg && msg.method === 'ui/initialize') {{
+        const reply = {{ jsonrpc: '2.0', id: msg.id, result: {{ hostContext: {{ theme: 'dark' }} }} }};
+        setTimeout(() => listeners.forEach((l) => l.fn({{ data: reply }})), 0);
+        return;
+      }}
+      if (msg && msg.method === 'tools/call' && msg.params && msg.params.name === 'app_get_dashboard') {{
+        const reply = {{
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {{
+            structuredContent: {{
+              latest_chat: {{
+                conversation_id: 'conv-mcp-1',
+                tasks: [{{ id: 1, prompt_preview: 'hello' }}],
+                totals: {{ tasks: 1, peak_context_tokens: 12000 }},
+                last_task: {{ id: 1 }},
+                session: {{ title: 'MCP Chat' }},
+              }},
+              live_advisory: {{ title: 'ok' }},
+              predictions: {{ latest_chat_behavior: {{ turns_to_150k: 9 }} }},
+              pool_concurrency: {{ gemini: {{ active: 1 }} }},
+              settings: {{ theme: 'dark' }},
+            }},
+          }},
+        }};
+        setTimeout(() => listeners.forEach((l) => l.fn({{ data: reply }})), 0);
+      }}
+    }},
+  }},
+}};
+{transport_js}
+const api = window.__AgyPulseInternal.createTransport('mcp');
+api.init().then(() => api.getChat('conv-mcp-1')).then((res) => {{
+  console.log(JSON.stringify(res));
+  process.exit(0);
+}}).catch((err) => {{
+  console.error(err);
+  process.exit(1);
+}});
+"""
+        proc = subprocess.run(
+            ["node", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+        data = json.loads(proc.stdout.strip())
+        self.assertEqual(data.get("conversation_id"), "conv-mcp-1")
+        self.assertEqual(len(data.get("tasks") or []), 1)
+        self.assertEqual((data.get("totals") or {}).get("tasks"), 1)
+        self.assertEqual((data.get("last_task") or {}).get("id"), 1)
+        self.assertEqual((data.get("behavior_forecast") or {}).get("turns_to_150k"), 9)
 
 
 if __name__ == "__main__":

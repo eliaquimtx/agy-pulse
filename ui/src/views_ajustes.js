@@ -48,7 +48,7 @@
       '      </div>' +
       '    </section>' +
       '  </div>' +
-      '  <section class="p-panel p-stack-lg">' +
+      '  <section class="p-panel p-stack-lg" id="ajustes-alerts-panel">' +
       '    <div class="p-panel-head">' +
       '      <div><h2 class="p-panel-title">Alertas e notificações</h2><p class="p-section-sub">Sincronizado entre Dashboard, Side Panel e Popup HUD.</p></div>' +
       '      <div class="p-row-actions">' +
@@ -90,8 +90,9 @@
       '    </div>' +
       '    <div class="p-grid-2" style="gap:10px">' +
       '      <label class="p-field"><span>Provedor</span><select class="p-select" id="set-refiner-provider" aria-label="Provedor"><option value="ollama">Ollama (Local)</option><option value="gemini_api">Gemini API (Google)</option><option value="openrouter">OpenRouter</option><option value="anthropic">Claude (Anthropic)</option><option value="groq">Groq</option><option value="xai">Grok (xAI)</option><option value="huggingface">Hugging Face</option><option value="openai_compatible">OpenAI-compatible</option></select></label>' +
-      '      <label class="p-field"><span>Modelo</span><div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" style="flex:1" placeholder="qwen2.5:1.5b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div></label>' +
+      '      <label class="p-field"><span>Modelo</span><div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" list="set-refiner-models-list" style="flex:1" placeholder="qwen2.5:1.5b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-list-refiner-models" title="Buscar lista de modelos disponíveis no provedor">Listar</button><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div><datalist id="set-refiner-models-list"></datalist><select class="p-select" id="set-refiner-model-select" aria-label="Selecionar modelo disponível" style="display:none;margin-top:6px;width:100%"></select><div id="set-refiner-models-hint" class="p-subtle" style="font-size:11px;margin-top:3px;display:none"></div></label>' +
       '      <label class="p-field" id="set-refiner-endpoint-wrap"><span>Endereço (Ollama / OpenAI-compatible)</span><input class="p-input" id="set-refiner-endpoint" placeholder="127.0.0.1:11434" aria-label="Endereço" /></label>' +
+      '      <label class="p-field" id="set-refiner-effort-wrap" style="display:none"><span>Esforço de raciocínio</span><select class="p-select" id="set-refiner-effort" aria-label="Esforço de raciocínio"></select><div id="set-refiner-effort-hint" class="p-subtle" style="font-size:11px;margin-top:3px">Define o quanto o modelo raciocina antes de classificar. Mínimo/Baixo é mais rápido; Alto é mais profundo.</div></label>' +
       '      <div class="p-field" id="set-refiner-apikey-wrap" style="grid-column:1 / -1;display:none">' +
       '        <div class="p-row-between" style="margin-bottom:4px">' +
       '          <span id="set-refiner-apikey-label">API Key (Gemini API)</span>' +
@@ -141,7 +142,7 @@
       label: 'Gemini API',
       needsEndpoint: false,
       needsKey: true,
-      defaultModel: 'gemini-2.5-flash',
+      defaultModel: 'gemini-3.5-flash-lite',
       endpointPlaceholder: '',
       envVar: 'GEMINI_API_KEY',
       keyPlaceholder: 'Cole sua chave Gemini API (ex: AIza...)'
@@ -225,6 +226,216 @@
     return cur === 'qwen2.5:3b' || cur.indexOf('qwen2.5:') === 0;
   }
 
+  var EFFORT_LABELS = {
+    auto: 'Automático (padrão do provedor)',
+    minimal: 'Mínimo (mais rápido / econômico)',
+    low: 'Baixo',
+    medium: 'Médio',
+    high: 'Alto (análise mais profunda)'
+  };
+
+  var EFFORT_SHORT_LABELS = {
+    auto: 'Esforço: Auto',
+    minimal: 'Esforço: Mínimo',
+    low: 'Esforço: Baixo',
+    medium: 'Esforço: Médio',
+    high: 'Esforço: Alto'
+  };
+
+  function _detectClientEffortSupport(providerId, modelId, infoMap) {
+    var mid = String(modelId || '').trim();
+    var info = infoMap && mid && infoMap[mid];
+    if (info && typeof info.supports_effort === 'boolean') {
+      return {
+        supports: info.supports_effort,
+        levels: Array.isArray(info.effort_levels) && info.effort_levels.length ? info.effort_levels : ['auto', 'minimal', 'low', 'medium', 'high']
+      };
+    }
+    var prov = _normalizeProviderId(providerId);
+    var low = mid.toLowerCase();
+    var full = ['auto', 'minimal', 'low', 'medium', 'high'];
+    var pro = ['auto', 'low', 'medium', 'high'];
+    if (!low) return { supports: false, levels: [] };
+    if (prov === 'gemini_api') {
+      if (low.indexOf('gemini-3') === 0 || low.indexOf('gemini-4') === 0 || low.indexOf('gemini-2.5') === 0 || low.indexOf('gemma-4') === 0 || low === 'gemini-flash-latest' || low === 'gemini-flash-lite-latest' || low === 'gemini-pro-latest') {
+        return { supports: true, levels: (low.indexOf('-pro') >= 0 && low.indexOf('flash') < 0) ? pro : full };
+      }
+      return { supports: false, levels: [] };
+    }
+    if (prov === 'anthropic') {
+      if (/claude-(3[.-]7|sonnet-4|opus-4|haiku-4-5|4)/.test(low)) return { supports: true, levels: full };
+      return { supports: false, levels: [] };
+    }
+    if (prov === 'openrouter') {
+      if (/(gemini-2\.5|gemini-3|gemini-4|claude-3\.7|claude-sonnet-4|claude-opus-4|claude-haiku-4\.5|deepseek-r1|qwen3|qwq|\/o1|\/o3|\/o4|gpt-5|gpt-oss|grok-3-mini|grok-4)/.test(low)) {
+        return { supports: true, levels: full };
+      }
+      return { supports: false, levels: [] };
+    }
+    if (prov === 'xai') {
+      if (low.indexOf('grok-3-mini') >= 0) return { supports: true, levels: ['auto', 'low', 'high'] };
+      if (low.indexOf('grok-4') >= 0 && low.indexOf('fast') < 0) return { supports: true, levels: pro };
+      return { supports: false, levels: [] };
+    }
+    if (prov === 'groq') {
+      if (/(qwen3|qwen-qwq|deepseek-r1|gpt-oss)/.test(low)) return { supports: true, levels: full };
+      return { supports: false, levels: [] };
+    }
+    if (prov === 'ollama') {
+      if (/(qwen3|deepseek-r1|qwq|gpt-oss|gemma4|gemma-4|magistral|cogito|phi4-reasoning)/.test(low)) return { supports: true, levels: full };
+      return { supports: false, levels: [] };
+    }
+    if (prov === 'openai_compatible' || prov === 'huggingface') {
+      if (/(^|[\/:-])(o1|o3|o4|gpt-5|gpt-oss|deepseek-r1|qwen3|qwq)/.test(low)) return { supports: true, levels: full };
+      return { supports: false, levels: [] };
+    }
+    return { supports: false, levels: [] };
+  }
+
+  function _syncRefinerEffortUI(root, preferredVal) {
+    var wrap = root.querySelector('#set-refiner-effort-wrap');
+    var sel = root.querySelector('#set-refiner-effort');
+    if (!wrap || !sel) return;
+    var prov = _normalizeProviderId((root.querySelector('#set-refiner-provider') || {}).value);
+    var modelVal = String((root.querySelector('#set-refiner-model') || {}).value || '').trim();
+    var cap = _detectClientEffortSupport(prov, modelVal, root._refinerModelInfoMap);
+    if (!cap.supports || !cap.levels.length) {
+      wrap.style.display = 'none';
+      return;
+    }
+    var cur = String(preferredVal != null ? preferredVal : (sel.value || 'auto')).trim().toLowerCase();
+    if (cap.levels.indexOf(cur) < 0) cur = 'auto';
+    sel.innerHTML = cap.levels.map(function (lvl) {
+      var lbl = EFFORT_LABELS[lvl] || lvl;
+      return '<option value="' + core.esc(lvl) + '"' + (lvl === cur ? ' selected' : '') + '>' + core.esc(lbl) + '</option>';
+    }).join('');
+    sel.value = cur;
+    wrap.style.display = '';
+  }
+
+  function _buildRefinerSelectOptions(infos, curVal, opts) {
+    var options = opts || {};
+    var list = Array.isArray(infos) ? infos.filter(function (x) { return x && x.id; }) : [];
+    var cur = String(curVal || '').trim();
+    var hasCur = !cur || list.some(function (it) { return it.id === cur; });
+    var freeItems = list.filter(function (x) { return Boolean(x.free_tier); });
+    var paidItems = list.filter(function (x) { return !x.free_tier; });
+    var optHtml = function (it) {
+      var suffix = it.free_pool && !options.compact ? ('  [' + it.free_pool + ']') : (it.free_tier && options.compact ? ' (grátis)' : '');
+      return '<option value="' + core.esc(it.id) + '"' + (it.id === cur ? ' selected' : '') + '>' + core.esc(it.id + suffix) + '</option>';
+    };
+    var bodyOpts = '';
+    if (!hasCur && cur) {
+      bodyOpts += '<option value="' + core.esc(cur) + '" selected>' + core.esc(cur + (list.length ? ' (atual)' : '')) + '</option>';
+    }
+    if (freeItems.length && paidItems.length) {
+      bodyOpts +=
+        '<optgroup label="Tier gratuito (' + freeItems.length + ')">' + freeItems.map(optHtml).join('') + '</optgroup>' +
+        '<optgroup label="Outros / Pago (' + paidItems.length + ')">' + paidItems.map(optHtml).join('') + '</optgroup>';
+    } else if (freeItems.length) {
+      bodyOpts += '<optgroup label="Tier gratuito (' + freeItems.length + ')">' + freeItems.map(optHtml).join('') + '</optgroup>';
+    } else {
+      bodyOpts += list.map(optHtml).join('');
+    }
+    if (options.includePlaceholder) {
+      var freeHeader = freeItems.length ? (' · ' + freeItems.length + ' grátis') : '';
+      return '<option value="">Selecionar modelo (' + list.length + ' disponíveis' + freeHeader + ')…</option>' + bodyOpts;
+    }
+    return bodyOpts || '<option value="">Sem modelo configurado</option>';
+  }
+
+  function _populateRefinerModelsUI(root, models, providerId, modelInfos) {
+    var infos = Array.isArray(modelInfos) && modelInfos.length
+      ? modelInfos.filter(function (x) { return x && x.id; })
+      : (Array.isArray(models) ? models.filter(Boolean).map(function (m) { return { id: m, free_tier: false, free_pool: '' }; }) : []);
+    var dl = root.querySelector('#set-refiner-models-list');
+    var sel = root.querySelector('#set-refiner-model-select');
+    var hintEl = root.querySelector('#set-refiner-models-hint');
+    var modelEl = root.querySelector('#set-refiner-model');
+    var curVal = String((modelEl && modelEl.value) || '').trim();
+    var infoById = {};
+    infos.forEach(function (it) { infoById[it.id] = it; });
+    root._refinerModelInfoMap = infoById;
+
+    if (dl) {
+      dl.innerHTML = infos.map(function (it) {
+        return '<option value="' + core.esc(it.id) + '">' + core.esc(it.free_pool || '') + '</option>';
+      }).join('');
+    }
+    if (sel) {
+      if (infos.length) {
+        var freeItems = infos.filter(function (x) { return Boolean(x.free_tier); });
+        sel.innerHTML = _buildRefinerSelectOptions(infos, curVal, { includePlaceholder: true, compact: false });
+        sel.style.display = '';
+        if (hintEl) {
+          var curInfo = infoById[curVal];
+          hintEl.style.display = '';
+          if (curInfo && curInfo.free_pool) {
+            hintEl.textContent = (curInfo.free_tier ? 'Tier gratuito: ' : 'Cota/tier: ') + curInfo.free_pool + ' · ' + infos.length + ' modelo(s) na lista.';
+          } else {
+            hintEl.textContent = infos.length + ' modelo(s) carregado(s)' + (freeItems.length ? (' (' + freeItems.length + ' com tier gratuito no topo)') : '') + ' — selecione acima ou digite.';
+          }
+        }
+      } else {
+        sel.innerHTML = '';
+        sel.style.display = 'none';
+        if (hintEl) {
+          hintEl.style.display = 'none';
+          hintEl.textContent = '';
+        }
+      }
+    }
+    root._refinerModelsCache = root._refinerModelsCache || {};
+    if (providerId && infos.length) {
+      root._refinerModelsCache[providerId] = infos;
+    }
+    _syncRefinerEffortUI(root, null);
+    if (ns.viewsPlanejar && ns.viewsPlanejar.syncRefinerControls) {
+      ns.viewsPlanejar.syncRefinerControls(root);
+    }
+  }
+
+  function _fetchRefinerModels(root, ctx, opts) {
+    var options = opts || {};
+    if (!ctx.transport || !ctx.transport.testLlmRefiner) return Promise.resolve(null);
+    var savedRef = (ctx.state && ctx.state.settings && ctx.state.settings.predictor && ctx.state.settings.predictor.llmRefiner) || {};
+    var provDom = (root.querySelector('#set-refiner-provider') || {}).value;
+    var prov = _normalizeProviderId(options.provider || (root._refinerDirty ? provDom : (savedRef.provider || provDom)));
+    var typedKey = String((root.querySelector('#set-refiner-apikey') || {}).value || '').trim();
+    var reqPayload = {
+      provider: prov,
+      endpoint: (root._refinerDirty ? ((root.querySelector('#set-refiner-endpoint') || {}).value || '') : (savedRef.endpoint || (root.querySelector('#set-refiner-endpoint') || {}).value || '')),
+      model: (root._refinerDirty ? ((root.querySelector('#set-refiner-model') || {}).value || '') : (savedRef.model || (root.querySelector('#set-refiner-model') || {}).value || '')),
+      api_key_env_var: (root.querySelector('#set-refiner-apikey-env') || {}).value || savedRef.apiKeyEnvVar || (REFINER_PROVIDERS[prov] && REFINER_PROVIDERS[prov].envVar) || 'GEMINI_API_KEY'
+    };
+    if (typedKey) reqPayload.api_key = typedKey;
+    var btn = options.buttonEl || null;
+    var origLabel = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; if (!options.keepButtonLabel) btn.textContent = 'Buscando…'; }
+    return ctx.transport.testLlmRefiner(reqPayload).then(function (res) {
+      if (btn) { btn.disabled = false; btn.textContent = origLabel; }
+      var models = res && Array.isArray(res.models) ? res.models : [];
+      var infos = res && Array.isArray(res.model_infos) ? res.model_infos : [];
+      if (models.length || infos.length) {
+        _populateRefinerModelsUI(root, models, prov, infos);
+      }
+      if (!options.silent && ctx.showToast) {
+        ctx.showToast({
+          title: res && res.ok ? (options.listOnly ? (models.length + ' modelo(s) encontrados') : 'Conexão OK') : 'Sem resposta',
+          body: (res && (res.message || res.error)) || 'Verificação concluída.',
+          tone: res && res.ok ? 'ok' : 'warn'
+        });
+      }
+      return res;
+    }).catch(function () {
+      if (btn) { btn.disabled = false; btn.textContent = origLabel; }
+      if (!options.silent && ctx.showToast) {
+        ctx.showToast({ title: 'Falha ao consultar provedor', body: 'Verifique o provedor, endereço e chave configurada.', tone: 'danger' });
+      }
+      return null;
+    });
+  }
+
   function _syncRefinerProviderUI(root, refinerState, userChanged) {
     var provEl = root.querySelector('#set-refiner-provider');
     var prov = _normalizeProviderId(provEl && provEl.value);
@@ -298,6 +509,7 @@
         apiKeyStatus.textContent = 'Cole sua API key acima e clique em Salvar IA. Ela fica oculta e protegida localmente.';
       }
     }
+    _syncRefinerEffortUI(root, userChanged ? 'auto' : null);
   }
 
   function _collectSettingsPayload(root, ctx) {
@@ -311,6 +523,7 @@
       provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
       endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
       model: (root.querySelector('#set-refiner-model') || {}).value || '',
+      reasoningEffort: (root.querySelector('#set-refiner-effort') || {}).value || 'auto',
       apiKeyEnvVar: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
     });
     delete refinerPatch.hasApiKey;
@@ -355,20 +568,39 @@
 
   function bind(ctx) {
     var root = ctx.root;
-    var saveHandler = function (title) {
+    var saveHandler = function (title, btnEl) {
       var payload = _collectSettingsPayload(root, ctx);
       if (ctx.applyTheme) ctx.applyTheme(payload.themeMode);
       if (!ctx.transport || !ctx.transport.updateSettings) return;
-      ctx.transport.updateSettings(payload).then(function () {
+      var origLabel = btnEl ? btnEl.textContent : '';
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.classList.add('is-busy');
+        btnEl.textContent = 'Salvando…';
+      }
+      ctx.transport.updateSettings(payload).then(function (res) {
         root._generalDirty = false;
         root._alertsDirty = false;
         root._refinerDirty = false;
+        if (res && res.settings && typeof res.settings === 'object') {
+          ctx.state.settings = res.settings;
+          if (ctx.state.global && typeof ctx.state.global === 'object') {
+            ctx.state.global.settings = res.settings;
+          }
+        }
         var keyEl = root.querySelector('#set-refiner-apikey');
         if (keyEl) keyEl.value = '';
+        if (ctx.rerender) ctx.rerender();
         if (ctx.showToast) ctx.showToast({ title: title, body: 'Aplicadas no Dashboard, Side Panel e Popup.', tone: 'ok' });
-        ctx.refresh();
+        if (ctx.transport.mode !== 'http' && ctx.refresh) ctx.refresh();
       }).catch(function () {
         if (ctx.showToast) ctx.showToast({ title: 'Erro ao salvar preferências', body: 'Tente novamente em instantes.', tone: 'danger' });
+      }).finally(function () {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.classList.remove('is-busy');
+          btnEl.textContent = origLabel;
+        }
       });
     };
 
@@ -382,7 +614,7 @@
     };
     markDirty('_generalDirty', ['#set-themeMode', '#set-lambdaProfile', '#set-autoLaunchPopup', '#set-globalHotkey', '#set-inlineFooterMode']);
     markDirty('_alertsDirty', ['#set-notif-quota', '#set-notif-ctx', '#set-notif-overkill', '#set-notif-anomaly', '#set-notif-stale', '#set-pred-runway', '#set-pred-surplus', '#set-pred-compact', '#set-pred-rework', '#set-pred-drift', '#set-pred-rotation', '#set-soundPreset']);
-    markDirty('_refinerDirty', ['#set-refiner-provider', '#set-refiner-model', '#set-refiner-endpoint', '#set-refiner-apikey', '#set-refiner-apikey-env']);
+    markDirty('_refinerDirty', ['#set-refiner-provider', '#set-refiner-model', '#set-refiner-effort', '#set-refiner-endpoint', '#set-refiner-apikey', '#set-refiner-apikey-env']);
 
     var provSel = root.querySelector('#set-refiner-provider');
     if (provSel) {
@@ -390,6 +622,54 @@
         root._refinerDirty = true;
         var curRef = (ctx.state && ctx.state.settings && ctx.state.settings.predictor && ctx.state.settings.predictor.llmRefiner) || {};
         _syncRefinerProviderUI(root, curRef, true);
+        var nextProv = _normalizeProviderId(provSel.value);
+        var cached = (root._refinerModelsCache && root._refinerModelsCache[nextProv]) || [];
+        _populateRefinerModelsUI(root, null, nextProv, cached);
+        if (nextProv === 'ollama' && !cached.length) {
+          _fetchRefinerModels(root, ctx, { silent: true });
+        }
+      });
+    }
+
+    var modelSel = root.querySelector('#set-refiner-model-select');
+    if (modelSel) {
+      modelSel.addEventListener('change', function () {
+        if (!modelSel.value) return;
+        var modelEl = root.querySelector('#set-refiner-model');
+        if (modelEl) {
+          modelEl.value = modelSel.value;
+          root._refinerDirty = true;
+        }
+        var hintEl = root.querySelector('#set-refiner-models-hint');
+        var info = root._refinerModelInfoMap && root._refinerModelInfoMap[modelSel.value];
+        if (hintEl && info && info.free_pool) {
+          hintEl.style.display = '';
+          hintEl.textContent = (info.free_tier ? 'Tier gratuito: ' : 'Cota/tier: ') + info.free_pool;
+        }
+        _syncRefinerEffortUI(root, null);
+      });
+    }
+
+    var modelInputEl = root.querySelector('#set-refiner-model');
+    if (modelInputEl) {
+      modelInputEl.addEventListener('input', function () {
+        _syncRefinerEffortUI(root, null);
+      });
+      modelInputEl.addEventListener('change', function () {
+        _syncRefinerEffortUI(root, null);
+      });
+    }
+
+    var apiKeyEl = root.querySelector('#set-refiner-apikey');
+    if (apiKeyEl) {
+      var _keyTimer = null;
+      apiKeyEl.addEventListener('change', function () {
+        var val = String(apiKeyEl.value || '').trim();
+        if (val.length < 12) return;
+        if (_keyTimer) clearTimeout(_keyTimer);
+        _keyTimer = setTimeout(function () {
+          _fetchRefinerModels(root, ctx, { silent: true });
+        }, 250);
       });
     }
 
@@ -410,11 +690,11 @@
     }
 
     var saveBtn = root.querySelector('#set-save-btn');
-    if (saveBtn) saveBtn.addEventListener('click', function () { saveHandler('Preferências salvas'); });
+    if (saveBtn) saveBtn.addEventListener('click', function () { saveHandler('Preferências salvas', saveBtn); });
     var saveAlertsBtn = root.querySelector('#set-save-alerts-btn');
-    if (saveAlertsBtn) saveAlertsBtn.addEventListener('click', function () { saveHandler('Alertas salvos'); });
+    if (saveAlertsBtn) saveAlertsBtn.addEventListener('click', function () { saveHandler('Alertas salvos', saveAlertsBtn); });
     var saveRefinerBtn = root.querySelector('#set-save-refiner-btn');
-    if (saveRefinerBtn) saveRefinerBtn.addEventListener('click', function () { saveHandler('Configuração de IA salva'); });
+    if (saveRefinerBtn) saveRefinerBtn.addEventListener('click', function () { saveHandler('Configuração de IA salva', saveRefinerBtn); });
     var refinerToggle = root.querySelector('#set-refiner-enabled');
     if (refinerToggle) refinerToggle.addEventListener('change', function () { saveHandler(refinerToggle.checked ? 'Análise com IA ativada' : 'Análise com IA desativada'); });
 
@@ -449,25 +729,17 @@
       });
     }
 
+    var listRefinerBtn = root.querySelector('#set-list-refiner-models');
+    if (listRefinerBtn) {
+      listRefinerBtn.addEventListener('click', function () {
+        _fetchRefinerModels(root, ctx, { listOnly: true, buttonEl: listRefinerBtn });
+      });
+    }
+
     var testRefiner = root.querySelector('#set-test-refiner');
     if (testRefiner) {
       testRefiner.addEventListener('click', function () {
-        if (!ctx.transport || !ctx.transport.testLlmRefiner) return;
-        var typedKey = String((root.querySelector('#set-refiner-apikey') || {}).value || '').trim();
-        var reqPayload = {
-          provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
-          endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
-          model: (root.querySelector('#set-refiner-model') || {}).value || '',
-          api_key_env_var: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
-        };
-        if (typedKey) {
-          reqPayload.api_key = typedKey;
-        }
-        ctx.transport.testLlmRefiner(reqPayload).then(function (res) {
-          if (ctx.showToast) ctx.showToast({ title: res && res.ok ? 'Conexão OK' : 'Sem resposta', body: (res && (res.message || res.error)) || 'Teste concluído.', tone: res && res.ok ? 'ok' : 'warn' });
-        }).catch(function () {
-          if (ctx.showToast) ctx.showToast({ title: 'Falha ao testar conexão de IA', body: 'Verifique o provedor, modelo e chave configurada.', tone: 'danger' });
-        });
+        _fetchRefinerModels(root, ctx, { listOnly: false, buttonEl: testRefiner });
       });
     }
   }
@@ -515,8 +787,26 @@
       setVal('set-refiner-endpoint', refiner.endpoint || '');
       setVal('set-refiner-model', refiner.model || '');
       setVal('set-refiner-apikey-env', refiner.apiKeyEnvVar || (REFINER_PROVIDERS[normProv] && REFINER_PROVIDERS[normProv].envVar) || 'GEMINI_API_KEY');
+      var selMod = root.querySelector('#set-refiner-model-select');
+      if (selMod && selMod.options && selMod.options.length > 1) {
+        var curMod = String(refiner.model || '').trim();
+        var hasOpt = Array.prototype.some.call(selMod.options, function (o) { return o.value === curMod; });
+        selMod.value = hasOpt ? curMod : '';
+      }
+      _syncRefinerEffortUI(root, refiner.reasoningEffort || 'auto');
     }
     _syncRefinerProviderUI(root, refiner, false);
+    if (!root._refinerDirty) {
+      _syncRefinerEffortUI(root, refiner.reasoningEffort || 'auto');
+    }
+    var activeProv = _normalizeProviderId((root.querySelector('#set-refiner-provider') || {}).value);
+    var autoKey = activeProv + '|' + String(refiner.endpoint || '') + '|' + (refiner.hasApiKey ? '1' : '0');
+    if (root._refinerAutoFetchedKey !== autoKey) {
+      if (activeProv === 'ollama' || refiner.hasApiKey || refiner.envKeyPresent) {
+        root._refinerAutoFetchedKey = autoKey;
+        _fetchRefinerModels(root, ctx, { silent: true });
+      }
+    }
 
     var ttlBadge = root.querySelector('#matrix-ttl-badge');
     if (ttlBadge && state.model_matrix_health) {
@@ -541,6 +831,16 @@
         : '<div class="p-muted" style="font-size:12px">Catálogo padrão ativo.</div>';
     }
   }
+
+  ns.refinerUi = {
+    PROVIDERS: REFINER_PROVIDERS,
+    EFFORT_LABELS: EFFORT_LABELS,
+    EFFORT_SHORT_LABELS: EFFORT_SHORT_LABELS,
+    normalizeProviderId: _normalizeProviderId,
+    detectEffortSupport: _detectClientEffortSupport,
+    buildSelectOptions: _buildRefinerSelectOptions,
+    fetchModels: _fetchRefinerModels
+  };
 
   ns.viewsAjustes = { template: template, bind: bind, render: render };
 })();

@@ -34,6 +34,16 @@ VALID_ARCHETYPES: tuple[str, ...] = (
 )
 VALID_SCALES: tuple[str, ...] = ("S", "M", "L", "XL")
 VALID_MODES: tuple[str, ...] = ("single", "subagent", "orchestrator", "swarm")
+VALID_EFFORTS: tuple[str, ...] = ("auto", "minimal", "low", "medium", "high")
+_EFFORT_ALIASES: dict[str, str] = {
+    "": "auto",
+    "default": "auto",
+    "none": "minimal",
+    "off": "minimal",
+    "min": "minimal",
+    "xhigh": "high",
+    "max": "high",
+}
 VALID_PROVIDERS: tuple[str, ...] = (
     "ollama",
     "gemini_api",
@@ -77,7 +87,7 @@ _PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     "gemini_api": {
         "label": "Gemini API",
         "endpoint": "https://generativelanguage.googleapis.com/v1beta",
-        "model": "gemini-2.5-flash",
+        "model": "gemini-3.5-flash-lite",
         "env_var": "GEMINI_API_KEY",
     },
     "openrouter": {
@@ -123,7 +133,7 @@ _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | r
 
 _CACHE_MAX_SIZE = 64
 _CACHE_TTL_SEC = 900.0
-_REFINER_CACHE: OrderedDict[tuple[str, str, str, str, str], tuple[float, dict[str, Any]]] = OrderedDict()
+_REFINER_CACHE: OrderedDict[tuple[str, str, str, str, str, str], tuple[float, dict[str, Any]]] = OrderedDict()
 
 
 def _utc_now_iso() -> str:
@@ -161,6 +171,9 @@ def _normalize_cfg(cfg: dict[str, Any] | None) -> dict[str, Any]:
             )
             endpoint = f"http://{endpoint}" if is_local else f"https://{endpoint}"
     model = str(raw.get("model") or pdef["model"]).strip()
+    effort_raw = str(raw.get("reasoningEffort") or raw.get("reasoning_effort") or "auto").strip().lower()
+    effort_raw = _EFFORT_ALIASES.get(effort_raw, effort_raw)
+    reasoning_effort = effort_raw if effort_raw in VALID_EFFORTS else "auto"
     default_env = pdef["env_var"] or "GEMINI_API_KEY"
     api_key_env_var = str(raw.get("apiKeyEnvVar") or default_env).strip()
     try:
@@ -174,6 +187,7 @@ def _normalize_cfg(cfg: dict[str, Any] | None) -> dict[str, Any]:
         "provider": provider,
         "endpoint": endpoint,
         "model": model,
+        "reasoningEffort": reasoning_effort,
         "apiKeyEnvVar": api_key_env_var,
         "apiKey": str(raw.get("apiKey") or "").strip(),
         "apiKeyEncrypted": str(raw.get("apiKeyEncrypted") or "").strip(),
@@ -388,6 +402,31 @@ def _http_json_request(
                 return None, "Resposta JSON inesperada do endpoint."
             return parsed, None
     except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace").strip()
+            if err_body:
+                try:
+                    err_json = json.loads(err_body)
+                    if isinstance(err_json, dict):
+                        err_obj = err_json.get("error")
+                        if isinstance(err_obj, dict) and err_obj.get("message"):
+                            detail = str(err_obj["message"])
+                        elif isinstance(err_obj, str):
+                            detail = err_obj
+                        elif err_json.get("message"):
+                            detail = str(err_json["message"])
+                        elif err_json.get("detail"):
+                            detail = str(err_json["detail"])
+                except json.JSONDecodeError:
+                    detail = err_body
+        except Exception:
+            detail = ""
+        clean_detail = " ".join(detail.split())
+        if len(clean_detail) > 180:
+            clean_detail = clean_detail[:177].rstrip() + "..."
+        if clean_detail:
+            return None, f"HTTP {exc.code}: {clean_detail}"
         return None, f"HTTP {exc.code} ao contatar refinador LLM."
     except urllib.error.URLError as exc:
         reason = getattr(exc, "reason", exc)
@@ -398,22 +437,147 @@ def _http_json_request(
         return None, f"Erro de rede/socket: {exc}"
 
 
+def _sanitize_refiner_attachments(
+    attachments: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """Defensively normalize pre-sanitized or raw attachment dicts for LLM requests."""
+    if not isinstance(attachments, list) or not attachments:
+        return []
+    out: list[dict[str, Any]] = []
+    total_bytes = 0
+    for item in attachments[:4]:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "anexo").strip()[:120] or "anexo"
+        mime = str(item.get("mime") or item.get("type") or "").strip().lower()
+        kind = str(item.get("kind") or "").strip().lower()
+        b64 = str(item.get("data_base64") or item.get("dataBase64") or "").strip()
+        if b64.startswith("data:") and ";base64," in b64:
+            b64 = b64.split(";base64,", 1)[1].strip()
+        txt = item.get("text_content") if "text_content" in item else item.get("textContent")
+        text_val = str(txt) if isinstance(txt, str) else ""
+        if not kind:
+            if mime.startswith("image/"):
+                kind = "image"
+            elif mime == "application/pdf" or name.lower().endswith(".pdf"):
+                kind = "pdf"
+                mime = "application/pdf"
+            elif mime in ("text/markdown", "text/plain", "text/x-markdown") or name.lower().endswith((".md", ".markdown", ".txt")):
+                kind = "text"
+                mime = mime or "text/markdown"
+            else:
+                continue
+        if kind == "image" and mime not in ("image/png", "image/jpeg", "image/webp", "image/gif"):
+            continue
+        if kind in ("image", "pdf"):
+            if not b64:
+                continue
+            est_bytes = int(item.get("size_bytes") or item.get("sizeBytes") or (len(b64) * 3 // 4))
+            if est_bytes <= 0 or est_bytes > 2 * 1024 * 1024:
+                continue
+        elif kind == "text":
+            est_bytes = int(item.get("size_bytes") or item.get("sizeBytes") or len(text_val.encode("utf-8", errors="ignore")))
+            if est_bytes > 200 * 1024:
+                text_val = text_val[:200_000]
+                est_bytes = len(text_val.encode("utf-8", errors="ignore"))
+        else:
+            continue
+        if total_bytes + est_bytes > 4 * 1024 * 1024:
+            continue
+        total_bytes += est_bytes
+        out.append(
+            {
+                "name": name,
+                "mime": mime,
+                "kind": kind,
+                "size_bytes": est_bytes,
+                "data_base64": b64 if kind in ("image", "pdf") else "",
+                "text_content": text_val if kind == "text" else "",
+            }
+        )
+    return out
+
+
+def _attachments_digest(atts: list[dict[str, Any]]) -> str:
+    if not atts:
+        return ""
+    h = hashlib.sha256()
+    for a in atts:
+        h.update(str(a["name"]).encode("utf-8", errors="ignore"))
+        h.update(b"|")
+        h.update(str(a["mime"]).encode("utf-8", errors="ignore"))
+        h.update(b"|")
+        h.update(str(a["size_bytes"]).encode("utf-8"))
+        h.update(b"|")
+        payload_sample = (a["data_base64"][:128] + a["data_base64"][-64:]) if a["data_base64"] else a["text_content"][:512]
+        h.update(payload_sample.encode("utf-8", errors="ignore"))
+        h.update(b"\n")
+    return h.hexdigest()[:16]
+
+
+def _augment_user_prompt_with_attachments(
+    user_prompt: str, atts: list[dict[str, Any]]
+) -> str:
+    if not atts:
+        return user_prompt
+    sections: list[str] = [user_prompt, "\nAnexos enviados pelo usuario para contextualizar a tarefa:"]
+    for idx, a in enumerate(atts, start=1):
+        kb = max(1, round(int(a["size_bytes"]) / 1024))
+        if a["kind"] == "text":
+            snippet = a["text_content"][:16_000]
+            if len(a["text_content"]) > 16_000:
+                snippet += "\n... [truncado para classificacao]"
+            sections.append(f"\n--- Anexo {idx} ({a['name']} · {kb} KB) ---\n{snippet}")
+        elif a["kind"] == "image":
+            sections.append(f"- Anexo {idx} [imagem {a['mime']}]: {a['name']} ({kb} KB)")
+        elif a["kind"] == "pdf":
+            sections.append(f"- Anexo {idx} [PDF]: {a['name']} ({kb} KB)")
+    return "\n".join(sections)
+
+
 def _call_ollama(
-    cfg: dict[str, Any], system_prompt: str, user_prompt: str
+    cfg: dict[str, Any],
+    system_prompt: str,
+    user_prompt: str,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> tuple[str | None, str | None]:
     url = f"{cfg['endpoint']}/api/chat"
-    payload = {
+    effort = str(cfg.get("reasoningEffort") or "auto")
+    effort_cap = detect_model_effort_support("ollama", cfg["model"])
+    atts = attachments or []
+    aug_prompt = _augment_user_prompt_with_attachments(user_prompt, atts)
+    user_msg: dict[str, Any] = {"role": "user", "content": aug_prompt}
+    img_b64s = [a["data_base64"] for a in atts if a["kind"] == "image" and a["data_base64"]]
+    if img_b64s:
+        user_msg["images"] = img_b64s
+    payload: dict[str, Any] = {
         "model": cfg["model"],
         "stream": False,
         "format": "json",
         "keep_alive": "10m",
-        "options": {"temperature": 0.1, "num_ctx": 2048, "num_predict": 512},
+        "options": {"temperature": 0.1, "num_ctx": 4096 if atts else 2048, "num_predict": 512},
         "messages": [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
+            user_msg,
         ],
     }
+    if effort != "auto" and effort_cap["supports_effort"]:
+        if effort == "minimal":
+            payload["think"] = False
+        else:
+            payload["think"] = effort
+            payload["options"]["num_predict"] = 1024 if effort == "low" else 2048
     data, err = _http_json_request(url, payload=payload, timeout_sec=cfg["timeoutSec"])
+    if err and "HTTP 400" in err and "images" in user_msg:
+        user_msg.pop("images", None)
+        data, err = _http_json_request(url, payload=payload, timeout_sec=cfg["timeoutSec"])
+    if err and "HTTP 400" in err and "think" in payload:
+        if isinstance(payload["think"], str):
+            payload["think"] = True
+            data, err = _http_json_request(url, payload=payload, timeout_sec=cfg["timeoutSec"])
+        if err and "HTTP 400" in err:
+            payload.pop("think", None)
+            data, err = _http_json_request(url, payload=payload, timeout_sec=cfg["timeoutSec"])
     if err or data is None:
         return None, err
     msg = data.get("message")
@@ -435,7 +599,10 @@ def _join_openai_path(base: str, suffix: str) -> str:
 
 
 def _call_openai_compatible(
-    cfg: dict[str, Any], system_prompt: str, user_prompt: str
+    cfg: dict[str, Any],
+    system_prompt: str,
+    user_prompt: str,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> tuple[str | None, str | None]:
     provider = cfg["provider"]
     url = _join_openai_path(cfg["endpoint"], "chat/completions")
@@ -448,18 +615,54 @@ def _call_openai_compatible(
         headers["Authorization"] = f"Bearer {key_val}"
     if provider == "openrouter":
         headers["X-Title"] = "Agy Pulse"
+    effort = str(cfg.get("reasoningEffort") or "auto")
+    effort_cap = detect_model_effort_support(provider, cfg["model"])
+    atts = attachments or []
+    aug_prompt = _augment_user_prompt_with_attachments(user_prompt, atts)
+    img_atts = [a for a in atts if a["kind"] == "image" and a["data_base64"]]
+    user_content: Any = aug_prompt
+    if img_atts:
+        parts: list[dict[str, Any]] = [{"type": "text", "text": aug_prompt}]
+        for a in img_atts:
+            parts.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{a['mime']};base64,{a['data_base64']}"},
+                }
+            )
+        user_content = parts
     payload: dict[str, Any] = {
         "model": cfg["model"],
         "temperature": 0.1,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
+            {"role": "user", "content": user_content},
         ],
     }
+    if effort != "auto" and effort_cap["supports_effort"]:
+        if provider == "openrouter":
+            payload["reasoning"] = {"enabled": False} if effort == "minimal" else {"effort": effort}
+        elif provider == "xai":
+            payload["reasoning_effort"] = "low" if effort in ("minimal", "low") else "high"
+        elif provider == "groq":
+            payload["reasoning_effort"] = "none" if effort == "minimal" else effort
+        else:
+            payload["reasoning_effort"] = effort
     data, err = _http_json_request(
         url, payload=payload, headers=headers, timeout_sec=cfg["timeoutSec"]
     )
+    if err and "HTTP 400" in err and isinstance(payload["messages"][1]["content"], list):
+        payload["messages"][1]["content"] = aug_prompt
+        data, err = _http_json_request(
+            url, payload=payload, headers=headers, timeout_sec=cfg["timeoutSec"]
+        )
+    if err and "HTTP 400" in err and ("reasoning_effort" in payload or "reasoning" in payload):
+        payload.pop("reasoning_effort", None)
+        payload.pop("reasoning", None)
+        data, err = _http_json_request(
+            url, payload=payload, headers=headers, timeout_sec=cfg["timeoutSec"]
+        )
     if err and "HTTP 400" in err and provider in ("huggingface", "openai_compatible"):
         payload.pop("response_format", None)
         data, err = _http_json_request(
@@ -478,7 +681,10 @@ def _call_openai_compatible(
 
 
 def _call_anthropic(
-    cfg: dict[str, Any], system_prompt: str, user_prompt: str
+    cfg: dict[str, Any],
+    system_prompt: str,
+    user_prompt: str,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> tuple[str | None, str | None]:
     api_key, key_err, _ = _resolve_cfg_api_key(cfg)
     if key_err or not api_key:
@@ -488,16 +694,66 @@ def _call_anthropic(
         "x-api-key": api_key,
         "anthropic-version": "2023-06-01",
     }
-    payload = {
+    effort = str(cfg.get("reasoningEffort") or "auto")
+    effort_cap = detect_model_effort_support("anthropic", cfg["model"])
+    atts = attachments or []
+    aug_prompt = _augment_user_prompt_with_attachments(user_prompt, atts)
+    bin_atts = [a for a in atts if a["kind"] in ("image", "pdf") and a["data_base64"]]
+    user_content: Any = aug_prompt
+    if bin_atts:
+        blocks_in: list[dict[str, Any]] = []
+        for a in bin_atts:
+            if a["kind"] == "image":
+                blocks_in.append(
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": a["mime"],
+                            "data": a["data_base64"],
+                        },
+                    }
+                )
+            elif a["kind"] == "pdf":
+                blocks_in.append(
+                    {
+                        "type": "document",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "application/pdf",
+                            "data": a["data_base64"],
+                        },
+                    }
+                )
+        blocks_in.append({"type": "text", "text": aug_prompt})
+        user_content = blocks_in
+    payload: dict[str, Any] = {
         "model": cfg["model"],
         "max_tokens": 512,
         "temperature": 0.1,
         "system": system_prompt,
-        "messages": [{"role": "user", "content": user_prompt}],
+        "messages": [{"role": "user", "content": user_content}],
     }
+    if effort in ("low", "medium", "high") and effort_cap["supports_effort"]:
+        budget = {"low": 1024, "medium": 3072, "high": 8192}[effort]
+        payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
+        payload["max_tokens"] = budget + 1024
+        payload.pop("temperature", None)
     data, err = _http_json_request(
         url, payload=payload, headers=headers, timeout_sec=cfg["timeoutSec"]
     )
+    if err and "HTTP 400" in err and isinstance(payload["messages"][0]["content"], list):
+        payload["messages"][0]["content"] = aug_prompt
+        data, err = _http_json_request(
+            url, payload=payload, headers=headers, timeout_sec=cfg["timeoutSec"]
+        )
+    if err and "HTTP 400" in err and "thinking" in payload:
+        payload.pop("thinking", None)
+        payload["max_tokens"] = 512
+        payload["temperature"] = 0.1
+        data, err = _http_json_request(
+            url, payload=payload, headers=headers, timeout_sec=cfg["timeoutSec"]
+        )
     if err or data is None:
         return None, err
     blocks = data.get("content")
@@ -513,7 +769,10 @@ def _call_anthropic(
 
 
 def _call_gemini_api(
-    cfg: dict[str, Any], system_prompt: str, user_prompt: str
+    cfg: dict[str, Any],
+    system_prompt: str,
+    user_prompt: str,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> tuple[str | None, str | None]:
     api_key, key_err, _ = _resolve_cfg_api_key(cfg)
     if key_err or not api_key:
@@ -521,17 +780,59 @@ def _call_gemini_api(
     model_quoted = urllib.parse.quote(cfg["model"], safe="-._")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_quoted}:generateContent"
     headers = {"x-goog-api-key": api_key}
+    effort = str(cfg.get("reasoningEffort") or "auto")
+    effort_cap = detect_model_effort_support("gemini_api", cfg["model"])
+    gen_cfg: dict[str, Any] = {
+        "temperature": 0.1,
+        "responseMimeType": "application/json",
+    }
+    low_model = str(cfg["model"] or "").lower()
+    if effort != "auto" and effort_cap["supports_effort"]:
+        if "gemini-2.5-" in low_model:
+            budget_map = {"minimal": 0, "low": 1024, "medium": 4096, "high": 12288}
+            if "pro" in low_model and effort == "minimal":
+                budget = 1024
+            else:
+                budget = budget_map.get(effort, 1024)
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": budget}
+        else:
+            lvl = effort.upper()
+            if "pro" in low_model and lvl == "MINIMAL":
+                lvl = "LOW"
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": lvl}
+    atts = attachments or []
+    aug_prompt = _augment_user_prompt_with_attachments(user_prompt, atts)
+    parts: list[dict[str, Any]] = [{"text": aug_prompt}]
+    has_inline = False
+    for a in atts:
+        if a["kind"] in ("image", "pdf") and a["data_base64"]:
+            parts.append(
+                {
+                    "inlineData": {
+                        "mimeType": a["mime"],
+                        "data": a["data_base64"],
+                    }
+                }
+            )
+            has_inline = True
     payload = {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
-        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-        "generationConfig": {
-            "temperature": 0.1,
-            "responseMimeType": "application/json",
-        },
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": gen_cfg,
     }
     data, err = _http_json_request(
         url, payload=payload, headers=headers, timeout_sec=cfg["timeoutSec"]
     )
+    if err and "HTTP 400" in err and has_inline:
+        payload["contents"] = [{"role": "user", "parts": [{"text": aug_prompt}]}]
+        data, err = _http_json_request(
+            url, payload=payload, headers=headers, timeout_sec=cfg["timeoutSec"]
+        )
+    if err and "HTTP 400" in err and "thinkingConfig" in gen_cfg:
+        gen_cfg.pop("thinkingConfig", None)
+        data, err = _http_json_request(
+            url, payload=payload, headers=headers, timeout_sec=cfg["timeoutSec"]
+        )
     if err or data is None:
         return None, err
     candidates = data.get("candidates")
@@ -540,9 +841,18 @@ def _call_gemini_api(
         if isinstance(cand, dict):
             content = cand.get("content")
             if isinstance(content, dict):
-                parts = content.get("parts")
-                if isinstance(parts, list) and parts:
-                    text = parts[0].get("text") if isinstance(parts[0], dict) else None
+                parts_out = content.get("parts")
+                if isinstance(parts_out, list) and parts_out:
+                    answer_texts = [
+                        p.get("text")
+                        for p in parts_out
+                        if isinstance(p, dict)
+                        and isinstance(p.get("text"), str)
+                        and not p.get("thought")
+                    ]
+                    if answer_texts:
+                        return "\n".join(answer_texts), None
+                    text = parts_out[0].get("text") if isinstance(parts_out[0], dict) else None
                     if isinstance(text, str):
                         return text, None
     return None, "Resposta Gemini API sem candidates[0].content.parts[0].text."
@@ -554,15 +864,21 @@ def refine_prompt_classification(
     project_name: str = "",
     local_baseline: dict[str, Any] | None = None,
     cfg: dict[str, Any] | None = None,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run opt-in LLM semantic pre-classification with LRU cache and guaranteed fallback."""
     t0 = time.monotonic()
     norm_cfg = _normalize_cfg(cfg)
     provider = norm_cfg["provider"]
     model = norm_cfg["model"]
-    prompt_hash = compute_prompt_hash(prompt_text)
+    norm_atts = _sanitize_refiner_attachments(attachments)
+    att_digest = _attachments_digest(norm_atts)
+    effective_text = str(prompt_text or "").strip()
+    if not effective_text and norm_atts:
+        effective_text = "Analisar anexos enviados pelo usuario: " + ", ".join(a["name"] for a in norm_atts)
+    prompt_hash = compute_prompt_hash(effective_text + (f"|att:{att_digest}" if att_digest else ""))
 
-    if not str(prompt_text or "").strip():
+    if not effective_text:
         return {
             "ok": False,
             "fallback": True,
@@ -584,12 +900,14 @@ def refine_prompt_classification(
             "error": f"Provedor não suportado: '{provider}'.",
         }
 
+    effort = str(norm_cfg.get("reasoningEffort") or "auto")
     cache_key = (
         prompt_hash,
         provider,
         model,
         provider if provider in _FIXED_ENDPOINT_PROVIDERS else norm_cfg["endpoint"],
         str(project_name or "").strip().lower(),
+        effort,
     )
     now_mono = time.monotonic()
     cached_entry = _REFINER_CACHE.get(cache_key)
@@ -603,6 +921,7 @@ def refine_prompt_classification(
                 "cached": True,
                 "provider": provider,
                 "model": model,
+                "reasoning_effort": effort,
                 "prompt_hash": prompt_hash,
                 "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
                 "classification": dict(saved_cls),
@@ -610,16 +929,16 @@ def refine_prompt_classification(
         _REFINER_CACHE.pop(cache_key, None)
 
     system_prompt = _build_system_prompt()
-    user_prompt = _build_user_prompt(prompt_text, project_name, local_baseline)
+    user_prompt = _build_user_prompt(effective_text, project_name, local_baseline)
 
     if provider == "ollama":
-        raw_content, call_err = _call_ollama(norm_cfg, system_prompt, user_prompt)
+        raw_content, call_err = _call_ollama(norm_cfg, system_prompt, user_prompt, norm_atts)
     elif provider == "gemini_api":
-        raw_content, call_err = _call_gemini_api(norm_cfg, system_prompt, user_prompt)
+        raw_content, call_err = _call_gemini_api(norm_cfg, system_prompt, user_prompt, norm_atts)
     elif provider == "anthropic":
-        raw_content, call_err = _call_anthropic(norm_cfg, system_prompt, user_prompt)
+        raw_content, call_err = _call_anthropic(norm_cfg, system_prompt, user_prompt, norm_atts)
     else:
-        raw_content, call_err = _call_openai_compatible(norm_cfg, system_prompt, user_prompt)
+        raw_content, call_err = _call_openai_compatible(norm_cfg, system_prompt, user_prompt, norm_atts)
 
     latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
     if call_err or raw_content is None:
@@ -670,25 +989,322 @@ def refine_prompt_classification(
         "cached": False,
         "provider": provider,
         "model": model,
+        "reasoning_effort": effort,
         "prompt_hash": prompt_hash,
         "latency_ms": latency_ms,
         "classification": validated,
     }
 
 
+def detect_model_effort_support(
+    provider: str,
+    model_id: str,
+    raw_item: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Detect whether a provider/model exposes reasoning effort / thinking controls."""
+    prov = _PROVIDER_ALIASES.get(str(provider or "").strip().lower(), str(provider or "").strip().lower())
+    low = str(model_id or "").strip().lower()
+    raw = raw_item if isinstance(raw_item, dict) else {}
+
+    full_levels = ["auto", "minimal", "low", "medium", "high"]
+    pro_levels = ["auto", "low", "medium", "high"]
+
+    if prov == "gemini_api":
+        api_thinking = raw.get("thinking")
+        if api_thinking is True or (
+            api_thinking is None
+            and (
+                low.startswith(("gemini-3", "gemini-4", "gemini-2.5", "gemma-4"))
+                or low in ("gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest")
+            )
+        ):
+            levels = pro_levels if ("-pro" in low and "flash" not in low) else full_levels
+            return {"supports_effort": True, "effort_levels": levels}
+        return {"supports_effort": False, "effort_levels": []}
+
+    if prov == "anthropic":
+        if any(
+            k in low
+            for k in (
+                "claude-3-7",
+                "claude-3.7",
+                "claude-sonnet-4",
+                "claude-opus-4",
+                "claude-haiku-4-5",
+                "claude-4",
+            )
+        ):
+            return {"supports_effort": True, "effort_levels": full_levels}
+        return {"supports_effort": False, "effort_levels": []}
+
+    if prov == "openrouter":
+        sup_params = raw.get("supported_parameters")
+        if isinstance(sup_params, list) and any(
+            str(p).lower() in ("reasoning", "include_reasoning") for p in sup_params
+        ):
+            return {"supports_effort": True, "effort_levels": full_levels}
+        if any(
+            k in low
+            for k in (
+                "gemini-2.5",
+                "gemini-3",
+                "gemini-4",
+                "claude-3.7",
+                "claude-sonnet-4",
+                "claude-opus-4",
+                "claude-haiku-4.5",
+                "deepseek-r1",
+                "qwen3",
+                "qwq",
+                "/o1",
+                "/o3",
+                "/o4",
+                "gpt-5",
+                "gpt-oss",
+                "grok-3-mini",
+                "grok-4",
+            )
+        ):
+            return {"supports_effort": True, "effort_levels": full_levels}
+        return {"supports_effort": False, "effort_levels": []}
+
+    if prov == "xai":
+        if "grok-3-mini" in low:
+            return {"supports_effort": True, "effort_levels": ["auto", "low", "high"]}
+        if "grok-4" in low and "fast" not in low:
+            return {"supports_effort": True, "effort_levels": pro_levels}
+        return {"supports_effort": False, "effort_levels": []}
+
+    if prov == "groq":
+        if any(k in low for k in ("qwen3", "qwen-qwq", "deepseek-r1", "gpt-oss")):
+            return {"supports_effort": True, "effort_levels": full_levels}
+        return {"supports_effort": False, "effort_levels": []}
+
+    if prov == "ollama":
+        if any(
+            k in low
+            for k in (
+                "qwen3",
+                "deepseek-r1",
+                "qwq",
+                "gpt-oss",
+                "gemma4",
+                "gemma-4",
+                "magistral",
+                "cogito",
+                "phi4-reasoning",
+            )
+        ):
+            return {"supports_effort": True, "effort_levels": full_levels}
+        return {"supports_effort": False, "effort_levels": []}
+
+    if prov in ("openai_compatible", "huggingface"):
+        if re.search(r"(^|[/:-])(o1|o3|o4|gpt-5|gpt-oss|deepseek-r1|qwen3|qwq)", low):
+            return {"supports_effort": True, "effort_levels": full_levels}
+        return {"supports_effort": False, "effort_levels": []}
+
+    return {"supports_effort": False, "effort_levels": []}
+
+
+def _classify_model_free_tier(
+    provider: str,
+    model_id: str,
+    raw_item: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Attach free-tier availability, approximate free pool limits, and effort support for a model."""
+    mid = str(model_id or "").strip()
+    low = mid.lower()
+    prov = str(provider or "").lower()
+    effort_info = detect_model_effort_support(prov, mid, raw_item)
+
+    def _pack(free_tier: bool, free_pool: str) -> dict[str, Any]:
+        return {
+            "id": mid,
+            "free_tier": free_tier,
+            "free_pool": free_pool,
+            "supports_effort": bool(effort_info["supports_effort"]),
+            "effort_levels": list(effort_info["effort_levels"]),
+        }
+
+    if prov == "ollama":
+        return _pack(True, "Grátis · local (sem limite de API)")
+
+    if prov == "gemini_api":
+        if "flash-lite" in low:
+            return _pack(True, "Grátis · ~15 RPM · 1.000 req/dia")
+        if "2.5-flash" in low:
+            return _pack(True, "Grátis · ~10 RPM · 250 req/dia")
+        if "2.5-pro" in low:
+            return _pack(True, "Grátis · ~5 RPM · 100 req/dia")
+        if "2.0-flash" in low:
+            return _pack(True, "Grátis · ~15 RPM · 200 req/dia")
+        if "1.5-flash" in low:
+            return _pack(True, "Grátis · ~15 RPM · 1.500 req/dia")
+        if "gemma" in low:
+            return _pack(True, "Grátis · ~30 RPM · 14.400 req/dia")
+        if low.startswith("gemini-"):
+            return _pack(True, "Grátis · Google AI Studio Free Tier")
+        return _pack(False, "Pago / verificar cota")
+
+    if prov == "openrouter":
+        is_free = low.endswith(":free")
+        if not is_free and isinstance(raw_item, dict):
+            pr = raw_item.get("pricing")
+            if isinstance(pr, dict):
+                try:
+                    p_in = float(pr.get("prompt") or 0)
+                    p_out = float(pr.get("completion") or 0)
+                    if p_in == 0.0 and p_out == 0.0:
+                        is_free = True
+                except (TypeError, ValueError):
+                    pass
+        if is_free:
+            return _pack(True, "Grátis · ~20 RPM · 50-1.000 req/dia")
+        return _pack(False, "Pago (créditos OpenRouter)")
+
+    if prov == "groq":
+        if "8b-instant" in low or "gemma" in low:
+            return _pack(True, "Grátis · ~30 RPM · 14.400 req/dia")
+        if "70b" in low or "llama-3.3" in low or "qwen" in low:
+            return _pack(True, "Grátis · ~30 RPM · 1.000 req/dia")
+        return _pack(True, "Grátis · Groq Free Tier (~30 RPM)")
+
+    if prov == "huggingface":
+        return _pack(True, "Grátis · créditos mensais HF Router")
+
+    if prov in ("anthropic", "xai"):
+        return _pack(False, "Pago (sem tier gratuito fixo)")
+
+    return _pack(False, "Conforme provedor/endpoint")
+
+
+def _extract_openai_model_infos(
+    data: dict[str, Any] | None, provider: str = "", limit: int = 250
+) -> list[dict[str, Any]]:
+    if not isinstance(data, dict):
+        return []
+    raw_items = data.get("data")
+    if not isinstance(raw_items, list):
+        return []
+    seen: set[str] = set()
+    infos: list[dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        if not mid or mid in seen:
+            continue
+        low = mid.lower()
+        if provider == "groq" and any(
+            k in low for k in ("whisper", "tts", "playai", "distil-whisper")
+        ):
+            continue
+        seen.add(mid)
+        infos.append(_classify_model_free_tier(provider, mid, item))
+    if provider == "openrouter":
+        preferred_prefixes = (
+            "google/gemini-2.5",
+            "google/gemini-2.0",
+            "openai/gpt-4o-mini",
+            "openai/gpt-4.1-mini",
+            "anthropic/claude-haiku",
+            "anthropic/claude-3.5-haiku",
+            "deepseek/",
+            "qwen/",
+            "meta-llama/",
+        )
+        infos.sort(
+            key=lambda x: (
+                0 if x["free_tier"] else 1,
+                0 if any(str(x["id"]).lower().startswith(p) for p in preferred_prefixes) else 1,
+                str(x["id"]).lower(),
+            )
+        )
+    else:
+        infos.sort(key=lambda x: (0 if x["free_tier"] else 1, str(x["id"]).lower()))
+    return infos[:limit]
+
+
+def _extract_gemini_model_infos(
+    data: dict[str, Any] | None, limit: int = 120
+) -> list[dict[str, Any]]:
+    if not isinstance(data, dict):
+        return []
+    raw_items = data.get("models")
+    if not isinstance(raw_items, list):
+        return []
+    seen: set[str] = set()
+    infos: list[dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        methods = item.get("supportedGenerationMethods")
+        if isinstance(methods, list) and "generateContent" not in methods:
+            continue
+        name = str(item.get("name") or "").strip()
+        if name.startswith("models/"):
+            name = name[len("models/") :]
+        if not name or name in seen:
+            continue
+        low = name.lower()
+        if any(
+            k in low
+            for k in (
+                "embedding",
+                "aqa",
+                "imagen",
+                "veo",
+                "tts",
+                "-image",
+                "-transcribe",
+                "computer-use",
+                "robotics",
+                "-audio",
+                "-live",
+                "-translate",
+            )
+        ):
+            continue
+        seen.add(name)
+        infos.append(_classify_model_free_tier("gemini_api", name, item))
+
+    def _gemini_rank(x: dict[str, Any]) -> tuple[int, int, str]:
+        low = str(x["id"]).lower()
+        free_ord = 0 if x["free_tier"] else 1
+        if low == "gemini-3.5-flash-lite":
+            return (free_ord, 0, low)
+        if low.startswith("gemini-3.5-flash"):
+            return (free_ord, 1, low)
+        if low.startswith("gemini-4-hydrogen"):
+            return (free_ord, 2, low)
+        if low.startswith("gemini-3.") and "flash" in low:
+            return (free_ord, 3, low)
+        if low.startswith("gemini-4-"):
+            return (free_ord, 4, low)
+        if low.startswith("gemini-2.5-flash-lite"):
+            return (free_ord, 5, low)
+        if low.startswith("gemini-"):
+            return (free_ord, 6, low)
+        return (free_ord, 7, low)
+
+    infos.sort(key=_gemini_rank)
+    return infos[:limit]
+
+
 def test_refiner_connection(cfg: dict[str, Any] | None) -> dict[str, Any]:
-    """Lightweight connectivity check for the Settings 'Testar Conexão' button."""
+    """Lightweight connectivity check and model listing for Settings."""
     t0 = time.monotonic()
     norm_cfg = _normalize_cfg(cfg)
     provider = norm_cfg["provider"]
     model = norm_cfg["model"]
-    timeout = min(norm_cfg["timeoutSec"], 4.0)
+    timeout = min(norm_cfg["timeoutSec"], 6.0)
 
     if provider not in VALID_PROVIDERS:
         return {
             "ok": False,
             "provider": provider,
             "model": model,
+            "models": [],
             "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
             "error": f"Provedor não suportado: '{provider}'.",
         }
@@ -702,6 +1318,7 @@ def test_refiner_connection(cfg: dict[str, Any] | None) -> dict[str, Any]:
                 "ok": False,
                 "provider": provider,
                 "model": model,
+                "models": [],
                 "latency_ms": latency_ms,
                 "error": err or "Ollama inacessível.",
             }
@@ -711,16 +1328,19 @@ def test_refiner_connection(cfg: dict[str, Any] | None) -> dict[str, Any]:
             for m in models_list
             if isinstance(m, dict) and m.get("name")
         ]
+        infos = [_classify_model_free_tier("ollama", n) for n in names]
         found = any(n == model or n.startswith(f"{model}:") for n in names)
         msg = (
-            f"Ollama conectado ({len(names)} modelos; '{model}' disponível)."
+            f"Ollama conectado ({len(names)} modelos locais; '{model}' disponível)."
             if found
-            else f"Ollama conectado ({len(names)} modelos), mas '{model}' não foi listado."
+            else f"Ollama conectado ({len(names)} modelos locais), mas '{model}' não foi listado."
         )
         return {
             "ok": True,
             "provider": provider,
             "model": model,
+            "models": names,
+            "model_infos": infos,
             "model_available": found,
             "latency_ms": latency_ms,
             "message": msg,
@@ -733,6 +1353,7 @@ def test_refiner_connection(cfg: dict[str, Any] | None) -> dict[str, Any]:
                 "ok": False,
                 "provider": provider,
                 "model": model,
+                "models": [],
                 "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
                 "error": key_err or "API key ausente para Claude (Anthropic).",
             }
@@ -748,15 +1369,22 @@ def test_refiner_connection(cfg: dict[str, Any] | None) -> dict[str, Any]:
                 "ok": False,
                 "provider": provider,
                 "model": model,
+                "models": [],
                 "latency_ms": latency_ms,
                 "error": err or "Claude (Anthropic) inacessível.",
             }
+        infos = _extract_openai_model_infos(data, provider="anthropic")
+        names = [str(x["id"]) for x in infos]
+        found = (model in names) if names else True
         return {
             "ok": True,
             "provider": provider,
             "model": model,
+            "models": names,
+            "model_infos": infos,
+            "model_available": found,
             "latency_ms": latency_ms,
-            "message": f"Claude (Anthropic) autenticado via {key_source} ({latency_ms:.0f} ms).",
+            "message": f"Claude (Anthropic) autenticado via {key_source} ({len(names)} modelos · {latency_ms:.0f} ms).",
         }
 
     if provider in _OPENAI_COMPAT_CLOUD_PROVIDERS:
@@ -767,6 +1395,7 @@ def test_refiner_connection(cfg: dict[str, Any] | None) -> dict[str, Any]:
                 "ok": False,
                 "provider": provider,
                 "model": model,
+                "models": [],
                 "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
                 "error": key_err or f"API key ausente para {label}.",
             }
@@ -781,21 +1410,38 @@ def test_refiner_connection(cfg: dict[str, Any] | None) -> dict[str, Any]:
         data, err = _http_json_request(
             test_url, method="GET", headers=headers, timeout_sec=timeout
         )
-        latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
         if err or data is None:
+            latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
             return {
                 "ok": False,
                 "provider": provider,
                 "model": model,
+                "models": [],
                 "latency_ms": latency_ms,
                 "error": err or f"{label} inacessível.",
             }
+        if provider in ("openrouter", "huggingface"):
+            models_url = _join_openai_path(norm_cfg["endpoint"], "models")
+            models_data, _ = _http_json_request(
+                models_url, method="GET", headers=headers, timeout_sec=timeout
+            )
+            infos = _extract_openai_model_infos(models_data, provider=provider)
+        else:
+            infos = _extract_openai_model_infos(data, provider=provider)
+        names = [str(x["id"]) for x in infos]
+        free_cnt = sum(1 for x in infos if x.get("free_tier"))
+        latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        found = (model in names) if names else True
+        count_txt = f"{len(names)} modelos" + (f" ({free_cnt} grátis)" if free_cnt else "") + " · " if names else ""
         return {
             "ok": True,
             "provider": provider,
             "model": model,
+            "models": names,
+            "model_infos": infos,
+            "model_available": found,
             "latency_ms": latency_ms,
-            "message": f"{label} autenticado via {key_source} ({latency_ms:.0f} ms).",
+            "message": f"{label} autenticado via {key_source} ({count_txt}{latency_ms:.0f} ms).",
         }
 
     if provider == "openai_compatible":
@@ -811,15 +1457,23 @@ def test_refiner_connection(cfg: dict[str, Any] | None) -> dict[str, Any]:
                 "ok": False,
                 "provider": provider,
                 "model": model,
+                "models": [],
                 "latency_ms": latency_ms,
                 "error": err or "Endpoint OpenAI-compatible inacessível.",
             }
+        infos = _extract_openai_model_infos(data, provider="openai_compatible")
+        names = [str(x["id"]) for x in infos]
+        found = (model in names) if names else True
+        count_txt = f" ({len(names)} modelos)" if names else ""
         return {
             "ok": True,
             "provider": provider,
             "model": model,
+            "models": names,
+            "model_infos": infos,
+            "model_available": found,
             "latency_ms": latency_ms,
-            "message": f"Endpoint OpenAI-compatible respondeu OK em {latency_ms:.0f} ms.",
+            "message": f"Endpoint OpenAI-compatible respondeu OK{count_txt} em {latency_ms:.0f} ms.",
         }
 
     # gemini_api
@@ -829,13 +1483,13 @@ def test_refiner_connection(cfg: dict[str, Any] | None) -> dict[str, Any]:
             "ok": False,
             "provider": provider,
             "model": model,
+            "models": [],
             "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
             "error": key_err or "API key ausente.",
         }
-    model_quoted = urllib.parse.quote(model, safe="-._")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_quoted}"
+    list_url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"
     data, err = _http_json_request(
-        url, method="GET", headers={"x-goog-api-key": api_key}, timeout_sec=timeout
+        list_url, method="GET", headers={"x-goog-api-key": api_key}, timeout_sec=timeout
     )
     latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
     if err or data is None:
@@ -843,15 +1497,29 @@ def test_refiner_connection(cfg: dict[str, Any] | None) -> dict[str, Any]:
             "ok": False,
             "provider": provider,
             "model": model,
+            "models": [],
             "latency_ms": latency_ms,
             "error": err or "Gemini API inacessível.",
         }
+    infos = _extract_gemini_model_infos(data)
+    names = [str(x["id"]) for x in infos]
+    free_cnt = sum(1 for x in infos if x.get("free_tier"))
+    found = (model in names) if names else True
+    free_txt = f", {free_cnt} com tier gratuito" if free_cnt else ""
+    msg = (
+        f"Gemini API autenticada via {key_source} ({len(names)} modelos{free_txt} · {latency_ms:.0f} ms)."
+        if found or not names
+        else f"Gemini API autenticada ({len(names)} modelos{free_txt}), mas '{model}' não está na lista."
+    )
     return {
         "ok": True,
         "provider": provider,
         "model": model,
+        "models": names,
+        "model_infos": infos,
+        "model_available": found,
         "latency_ms": latency_ms,
-        "message": f"Gemini API autenticada via {key_source} ({latency_ms:.0f} ms).",
+        "message": msg,
     }
 
 

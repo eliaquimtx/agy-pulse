@@ -67,7 +67,10 @@
               <h3 class="p-panel-title-sm">Alertas</h3>
               <p class="p-section-sub">Avisos do momento e alertas antecipados</p>
             </div>
-            <button type="button" class="p-btn p-btn-xs" data-close-overlay="alerts-drawer-backdrop" aria-label="Fechar alertas">Fechar</button>
+            <div class="p-row" style="gap:6px">
+              <button type="button" id="alerts-settings-btn" class="p-btn p-btn-ghost p-btn-xs" title="Abrir configurações de alertas e notificações">${(ns.icons && ns.icons.svg('sliders', { size: 13 })) || ''} Config. alertas</button>
+              <button type="button" class="p-btn p-btn-xs" data-close-overlay="alerts-drawer-backdrop" aria-label="Fechar alertas">Fechar</button>
+            </div>
           </div>
 
           <div class="p-row-between">
@@ -84,9 +87,12 @@
 
           <div id="alerts-drawer-list" class="p-notif-list"></div>
 
-          <div class="p-modal-foot" style="margin-top:0">
-            <button type="button" id="alerts-mark-all-btn" class="p-btn p-btn-sm">Marcar tudo como lido</button>
-            <button type="button" id="alerts-clear-hist-btn" class="p-btn p-btn-sm" hidden>Limpar histórico</button>
+          <div class="p-modal-foot" style="margin-top:0;justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <div class="p-row" style="gap:8px">
+              <button type="button" id="alerts-mark-all-btn" class="p-btn p-btn-sm">Marcar lidos</button>
+              <button type="button" id="alerts-dismiss-all-btn" class="p-btn p-btn-warn p-btn-sm">Dispensar todos</button>
+              <button type="button" id="alerts-clear-hist-btn" class="p-btn p-btn-sm" hidden>Limpar histórico</button>
+            </div>
           </div>
         </aside>
       </div>
@@ -129,11 +135,11 @@
             </div>
 
             <div class="p-field" id="qcal-reset-box">
-              <div class="p-row-between" style="align-items:center;margin-bottom:4px">
+              <div class="p-row-between" style="align-items:center;margin-bottom:6px">
                 <span>Quando reseta (opcional)</span>
-                <div class="p-seg" role="tablist" style="transform:scale(0.92);transform-origin:right center">
-                  <button type="button" class="active is-active" data-qcal-mode="dur">Tempo restante</button>
-                  <button type="button" data-qcal-mode="dt">Data e hora</button>
+                <div class="p-seg" role="tablist" aria-label="Modo de entrada do reset">
+                  <button type="button" class="p-seg-btn active is-active" data-qcal-mode="dur">Tempo restante</button>
+                  <button type="button" class="p-seg-btn" data-qcal-mode="dt">Data e hora</button>
                 </div>
               </div>
 
@@ -150,12 +156,12 @@
                   <span class="p-subtle" style="font-size:11px">Minutos</span>
                   <input id="qcal-mins" type="number" min="0" max="59" step="1" class="p-input tabular" placeholder="0" />
                 </label>
-                <button type="button" id="qcal-clear-reset" class="p-btn p-btn-ghost p-btn-sm" title="Limpar horário de reset">Limpar</button>
+                <button type="button" id="qcal-clear-reset" class="p-btn p-btn-sm" style="height:36px" title="Limpar horário de reset">Limpar</button>
               </div>
 
               <div id="qcal-dt-row" class="p-row" style="gap:8px;align-items:center" hidden>
                 <input id="qcal-reset-dt" type="datetime-local" class="p-input tabular" style="flex:1" />
-                <button type="button" id="qcal-clear-reset-dt" class="p-btn p-btn-ghost p-btn-sm" title="Limpar horário de reset">Limpar</button>
+                <button type="button" id="qcal-clear-reset-dt" class="p-btn p-btn-sm" style="height:36px" title="Limpar horário de reset">Limpar</button>
               </div>
 
               <input id="qcal-reset-text" type="hidden" />
@@ -492,6 +498,7 @@
     const listEl = root.querySelector('#alerts-drawer-list');
     const clearBtn = root.querySelector('#alerts-clear-hist-btn');
     const markAllBtn = root.querySelector('#alerts-mark-all-btn');
+    const dismissAllBtn = root.querySelector('#alerts-dismiss-all-btn');
     if (!listEl) return;
 
     const tab = (ctx.state && ctx.state.notifTab) || 'active';
@@ -520,7 +527,8 @@
     });
 
     if (clearBtn) clearBtn.hidden = tab !== 'history' || !items.length;
-    if (markAllBtn) markAllBtn.hidden = tab !== 'active' || !items.length;
+    if (markAllBtn) markAllBtn.hidden = tab !== 'active' || !items.length || parsed.unreadCount === 0;
+    if (dismissAllBtn) dismissAllBtn.hidden = tab !== 'active' || !items.length;
 
     if (!filtered.length) {
       listEl.innerHTML = `<div class="p-empty">${tab === 'history' ? 'Nenhum alerta no histórico.' : 'Nenhum alerta ativo neste filtro.'}</div>`;
@@ -611,6 +619,23 @@
         return;
       }
 
+      if (ev.target.closest('#alerts-settings-btn')) {
+        _close(root, 'alerts-drawer-backdrop');
+        if (ctx.switchTab) ctx.switchTab('ajustes');
+        setTimeout(() => {
+          const panel = root.querySelector('#ajustes-alerts-panel');
+          if (panel) {
+            if (typeof panel.scrollIntoView === 'function') {
+              panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+            panel.classList.remove('p-panel-flash');
+            void panel.offsetWidth;
+            panel.classList.add('p-panel-flash');
+          }
+        }, 60);
+        return;
+      }
+
       const openChatBtn = ev.target.closest('[data-notif-open-chat]');
       if (openChatBtn) {
         const cid = openChatBtn.getAttribute('data-notif-open-chat') || '';
@@ -618,7 +643,7 @@
           ctx.state.selectedChatId = cid;
           ctx.state.chatPinned = true;
         }
-        _close(root, 'alerts-drawer');
+        _close(root, 'alerts-drawer-backdrop');
         if (ctx.switchTab) ctx.switchTab('hoje');
         if (ctx.refresh) ctx.refresh();
         return;
@@ -626,7 +651,7 @@
 
       const openCalBtn = ev.target.closest('[data-notif-open-cal]');
       if (openCalBtn) {
-        _close(root, 'alerts-drawer');
+        _close(root, 'alerts-drawer-backdrop');
         if (ctx.openCalModal) ctx.openCalModal();
         return;
       }
@@ -634,40 +659,120 @@
       const openTabBtn = ev.target.closest('[data-notif-open-tab]');
       if (openTabBtn) {
         const t = openTabBtn.getAttribute('data-notif-open-tab') || 'hoje';
-        _close(root, 'alerts-drawer');
+        _close(root, 'alerts-drawer-backdrop');
         if (ctx.switchTab) ctx.switchTab(t);
         return;
       }
+
+      const applyOptimisticNotif = (action, id, ids) => {
+        const st = ctx.state;
+        if (!st || !st.notifications) return;
+        const idSet = new Set((ids || []).map((x) => String(x)));
+        if (id) idSet.add(String(id));
+        const raw = st.notifications;
+
+        const mutateArrays = (activeArr, histArr) => {
+          let nextActive = Array.isArray(activeArr) ? activeArr.slice() : [];
+          let nextHist = Array.isArray(histArr) ? histArr.slice() : [];
+          if (action === 'dismiss' && id) {
+            const idx = nextActive.findIndex((n) => String(n.id || n.notification_id || '') === String(id));
+            if (idx >= 0) {
+              const moved = Object.assign({}, nextActive[idx], { dismissed: true, read: true, status: 'dismissed' });
+              nextActive.splice(idx, 1);
+              if (!nextHist.some((h) => String(h.id || h.notification_id || '') === String(id))) {
+                nextHist.unshift(moved);
+              }
+            }
+          } else if (action === 'mark_read' && id) {
+            nextActive = nextActive.map((n) => (String(n.id || n.notification_id || '') === String(id) ? Object.assign({}, n, { read: true, status: 'read' }) : n));
+          } else if (action === 'restore' && id) {
+            const idx = nextHist.findIndex((n) => String(n.id || n.notification_id || '') === String(id));
+            if (idx >= 0) {
+              const moved = Object.assign({}, nextHist[idx], { dismissed: false, status: 'active' });
+              nextHist.splice(idx, 1);
+              nextActive.unshift(moved);
+            }
+          } else if (action === 'mark_all_read') {
+            nextActive = nextActive.map((n) => Object.assign({}, n, { read: true, status: 'read' }));
+          } else if (action === 'dismiss_all') {
+            nextActive.forEach((n) => {
+              const nid = String(n.id || n.notification_id || '');
+              if (nid && !nextHist.some((h) => String(h.id || h.notification_id || '') === nid)) {
+                nextHist.unshift(Object.assign({}, n, { dismissed: true, read: true, status: 'dismissed' }));
+              }
+            });
+            nextActive = [];
+          } else if (action === 'clear_history') {
+            nextHist = [];
+          }
+          return { nextActive, nextHist };
+        };
+
+        if (Array.isArray(raw)) {
+          const active = raw.filter((n) => n && !n.dismissed);
+          const hist = raw.filter((n) => n && n.dismissed);
+          const res = mutateArrays(active, hist);
+          st.notifications = res.nextActive.concat(res.nextHist);
+        } else if (typeof raw === 'object') {
+          const activeKey = Array.isArray(raw.items) ? 'items' : 'active';
+          const res = mutateArrays(raw[activeKey] || [], raw.history || []);
+          raw[activeKey] = res.nextActive;
+          raw.history = res.nextHist;
+          raw.unread_count = res.nextActive.filter((n) => n && !n.read).length;
+        }
+        renderNotifications(ctx, st);
+        if (ctx.updateHeaderBadges) ctx.updateHeaderBadges();
+      };
 
       const actBtn = ev.target.closest('[data-notif-act]');
       if (actBtn && ctx.transport) {
         const action = actBtn.getAttribute('data-notif-act');
         const id = actBtn.getAttribute('data-notif-id');
-        try {
-          await ctx.transport.notifAction({ action, id });
-          if (ctx.refresh) await ctx.refresh();
-        } catch (_) {}
+        applyOptimisticNotif(action, id, null);
+        ctx.transport.notifAction({ action, id }).then(() => {
+          if (ctx.transport.mode !== 'http' && ctx.refresh) ctx.refresh();
+        }).catch(() => {
+          if (ctx.refresh) ctx.refresh();
+        });
         return;
       }
 
       if (ev.target.closest('#alerts-mark-all-btn') && ctx.transport) {
-        try {
-          const allNotifs = (ctx.state && Array.isArray(ctx.state.notifications)) ? ctx.state.notifications : [];
-          const activeIds = allNotifs
-            .filter((n) => (n.status || 'active') === 'active')
-            .map((n) => String(n.id || n.notif_id || ''))
-            .filter(Boolean);
-          await ctx.transport.notifAction({ action: 'mark_all_read', ids: activeIds });
-          if (ctx.refresh) await ctx.refresh();
-        } catch (_) {}
+        const parsed = ns.core.getNotificationLists(ctx.state);
+        const activeIds = parsed.active
+          .map((n) => String(n.id || n.notification_id || n.notif_id || ''))
+          .filter(Boolean);
+        applyOptimisticNotif('mark_all_read', null, activeIds);
+        ctx.transport.notifAction({ action: 'mark_all_read', ids: activeIds }).then(() => {
+          if (ctx.transport.mode !== 'http' && ctx.refresh) ctx.refresh();
+        }).catch(() => {
+          if (ctx.refresh) ctx.refresh();
+        });
+        return;
+      }
+
+      if (ev.target.closest('#alerts-dismiss-all-btn') && ctx.transport) {
+        const parsed = ns.core.getNotificationLists(ctx.state);
+        const activeIds = parsed.active
+          .map((n) => String(n.id || n.notification_id || n.notif_id || ''))
+          .filter(Boolean);
+        applyOptimisticNotif('dismiss_all', null, activeIds);
+        showToast(ctx, { title: 'Alertas dispensados', body: 'Todos os alertas ativos foram movidos para o histórico.', tone: 'ok' });
+        ctx.transport.notifAction({ action: 'dismiss_all', ids: activeIds }).then(() => {
+          if (ctx.transport.mode !== 'http' && ctx.refresh) ctx.refresh();
+        }).catch(() => {
+          if (ctx.refresh) ctx.refresh();
+        });
         return;
       }
 
       if (ev.target.closest('#alerts-clear-hist-btn') && ctx.transport) {
-        try {
-          await ctx.transport.notifAction({ action: 'clear_history' });
-          if (ctx.refresh) await ctx.refresh();
-        } catch (_) {}
+        applyOptimisticNotif('clear_history', null, null);
+        ctx.transport.notifAction({ action: 'clear_history' }).then(() => {
+          if (ctx.transport.mode !== 'http' && ctx.refresh) ctx.refresh();
+        }).catch(() => {
+          if (ctx.refresh) ctx.refresh();
+        });
         return;
       }
 
@@ -696,6 +801,7 @@
       }
 
       if (ev.target.closest('#qcal-save-btn') || ev.target.closest('#qcal-reset-only-btn')) {
+        const clickedBtn = ev.target.closest('#qcal-reset-only-btn') || ev.target.closest('#qcal-save-btn');
         const resetOnly = Boolean(ev.target.closest('#qcal-reset-only-btn'));
         const accountId = (root.querySelector('#qcal-account-id') || {}).value || '';
         const pool = (root.querySelector('#qcal-pool') || {}).value || 'gemini';
@@ -717,13 +823,25 @@
           Object.assign(payload, parsedReset);
         }
         if (!ctx.transport) return;
+        const origLabel = clickedBtn ? clickedBtn.textContent : '';
+        if (clickedBtn) {
+          clickedBtn.disabled = true;
+          clickedBtn.classList.add('is-busy');
+          clickedBtn.textContent = 'Salvando…';
+        }
         try {
           await ctx.transport.calibrateQuota(payload);
           _close(root, 'quick-cal-backdrop');
           showToast(ctx, { title: resetOnly ? 'Reset atualizado' : 'Cota calibrada', body: 'Estimativas e autonomia recalculadas imediatamente.', tone: 'ok' });
-          if (ctx.refresh) await ctx.refresh();
+          if (ctx.transport.mode !== 'http' && ctx.refresh) ctx.refresh();
         } catch (err) {
           showToast(ctx, { title: 'Erro ao calibrar', body: String(err.message || err), tone: 'danger' });
+        } finally {
+          if (clickedBtn) {
+            clickedBtn.disabled = false;
+            clickedBtn.classList.remove('is-busy');
+            clickedBtn.textContent = origLabel;
+          }
         }
         return;
       }

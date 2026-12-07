@@ -746,6 +746,9 @@ def app_simulate_prompt(
     current_model_id: str = "",
     use_llm_refiner: bool = False,
     priority_profile: str = "",
+    refiner_model: str = "",
+    refiner_effort: str = "",
+    attachments: list[dict[str, Any]] | None = None,
     manual_override: dict[str, Any] | None = None,
     mode: str = "single",
     prompts: list[str] | None = None,
@@ -770,6 +773,8 @@ def app_simulate_prompt(
         "current_model_id": current_model_id,
         "use_llm_refiner": use_llm_refiner,
         "priority_profile": priority_profile,
+        "refiner_model": refiner_model,
+        "refiner_effort": refiner_effort,
         "mode": mode,
         "pool": pool,
         "tier": tier,
@@ -779,6 +784,8 @@ def app_simulate_prompt(
     }
     if manual_override is not None:
         payload["manual_override"] = manual_override
+    if attachments is not None:
+        payload["attachments"] = attachments
     if prompts is not None:
         payload["prompts"] = prompts
     if items is not None:
@@ -1311,6 +1318,10 @@ def build_fastmcp_server() -> Any:
         execution_mode: str = "auto",
         current_model_id: str = "",
         use_llm_refiner: bool = False,
+        priority_profile: str = "",
+        refiner_model: str = "",
+        refiner_effort: str = "",
+        attachments: list[dict[str, Any]] | None = None,
         manual_override: dict[str, Any] | None = None,
         mode: str = "single",
         prompts: list[str] | None = None,
@@ -1331,6 +1342,10 @@ def build_fastmcp_server() -> Any:
             execution_mode=execution_mode,
             current_model_id=current_model_id,
             use_llm_refiner=use_llm_refiner,
+            priority_profile=priority_profile,
+            refiner_model=refiner_model,
+            refiner_effort=refiner_effort,
+            attachments=attachments,
             manual_override=manual_override,
             mode=mode,
             prompts=prompts,

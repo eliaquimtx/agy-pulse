@@ -889,6 +889,12 @@ def handle_update_settings(
     settings_path: Path | None = None,
 ) -> dict[str, object]:
     updated = settings.save_settings(payload, settings_path)
+    if isinstance(payload, dict) and "predictor" in payload:
+        try:
+            from core import llm_refiner
+            llm_refiner.clear_refiner_cache()
+        except Exception:
+            pass
     return {"settings": settings.sanitize_settings_for_ui(updated)}
 
 
@@ -2168,6 +2174,22 @@ def handle_simulate_prompt(
     req_profile = str(payload.get("priority_profile") or payload.get("lambda_profile") or "").strip().lower()
     if req_profile in ("auto", "frugal", "economic", "balanced", "quality", "max_quality"):
         cfg["lambdaProfile"] = req_profile
+    req_ref_model = str(payload.get("refiner_model") or "").strip()
+    req_ref_effort = str(payload.get("refiner_effort") or "").strip().lower()
+    req_ref_provider = str(payload.get("refiner_provider") or "").strip().lower()
+    if req_ref_model or req_ref_effort or req_ref_provider:
+        pred_raw = cfg.get("predictor")
+        pred_cfg: dict[str, object] = dict(pred_raw) if isinstance(pred_raw, dict) else {}
+        ref_raw = pred_cfg.get("llmRefiner")
+        ref_cfg: dict[str, object] = dict(ref_raw) if isinstance(ref_raw, dict) else {}
+        if req_ref_provider:
+            ref_cfg["provider"] = req_ref_provider
+        if req_ref_model:
+            ref_cfg["model"] = req_ref_model
+        if req_ref_effort:
+            ref_cfg["reasoningEffort"] = req_ref_effort
+        pred_cfg["llmRefiner"] = ref_cfg
+        cfg["predictor"] = pred_cfg
     matrix = pricing.load_matrix()
     db.init_db(db_path)
     conn = db.connect(db_path)
@@ -2224,6 +2246,8 @@ def handle_simulate_prompt(
             )
         manual_override = payload.get("manual_override")
         override_dict = manual_override if isinstance(manual_override, dict) else None
+        raw_attachments = payload.get("attachments")
+        att_list = raw_attachments if isinstance(raw_attachments, list) else None
         return predictor.simulate_prompt(
             conn,
             matrix=matrix,
@@ -2236,6 +2260,7 @@ def handle_simulate_prompt(
             current_model_id=str(payload.get("current_model_id") or ""),
             use_llm_refiner=use_llm,
             manual_override=override_dict,
+            attachments=att_list,
             settings_cfg=cfg,
         )
     finally:
@@ -2252,7 +2277,7 @@ def handle_test_llm_refiner(
     base_refiner = dict((cfg.get("predictor") or {}).get("llmRefiner") or {})
     if isinstance(payload, dict):
         override = payload.get("llmRefiner") if isinstance(payload.get("llmRefiner"), dict) else payload
-        for k in ("enabled", "mode", "provider", "endpoint", "model", "apiKeyEnvVar", "apiKey", "timeoutSec"):
+        for k in ("enabled", "mode", "provider", "endpoint", "model", "reasoningEffort", "apiKeyEnvVar", "apiKey", "timeoutSec"):
             if k in override and override[k] not in (None, ""):
                 base_refiner[k] = override[k]
         if override.get("api_key") and not override.get("apiKey"):
@@ -2372,14 +2397,15 @@ def handle_snooze_chat(
     snooze = bool(req.get("snooze", True))
     hours = max(1, int(req.get("hours") or 4))
     cfg = settings.load_settings(settings_path)
-    snoozed_map = dict(cfg.get("snoozedChats") or {})
+    snoozed_raw = cfg.get("snoozedConversations")
+    snoozed_map: dict[str, object] = dict(snoozed_raw) if isinstance(snoozed_raw, dict) else {}
     if snooze:
         until_iso = (datetime.now(timezone.utc) + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
         snoozed_map[cid] = until_iso
     else:
-        snoozed_map.pop(cid, None)
+        snoozed_map[cid] = ""
         until_iso = None
-    settings.save_settings({"snoozedChats": snoozed_map}, settings_path)
+    settings.save_settings({"snoozedConversations": snoozed_map}, settings_path)
     return {"ok": True, "conversation_id": cid, "snoozed": snooze, "until_iso": until_iso}
 
 
@@ -2397,6 +2423,91 @@ def _parse_cli_payload(argv: list[str]) -> dict[str, object]:
     return parsed
 
 
+def _dispatch_query(cmd: str, payload: dict[str, object]) -> object:
+    if cmd == "chat-state":
+        conv_id = str(payload.get("conversation_id") or "") or None
+        return get_chat_state(conversation_id=conv_id)
+    if cmd == "global-state":
+        conv_id = str(payload.get("conversation_id") or "") or None
+        return get_global_state(conversation_id=conv_id)
+    if cmd == "switch-account":
+        return handle_switch_account(payload)
+    if cmd == "upsert-account":
+        return handle_upsert_account(payload)
+    if cmd == "calibrate-quota":
+        return handle_calibrate_quota(payload)
+    if cmd == "delete-calibration":
+        return handle_delete_calibration(payload)
+    if cmd == "update-settings":
+        return handle_update_settings(payload)
+    if cmd == "accounts-list":
+        return handle_accounts_list()
+    if cmd == "recommendation":
+        return handle_get_recommendation(payload)
+    if cmd == "preview-price-sync":
+        return handle_preview_price_sync(payload)
+    if cmd == "apply-price-sync":
+        return handle_apply_price_sync(payload)
+    if cmd == "run-rollup":
+        return handle_run_rollup(payload)
+    if cmd == "explore":
+        return query_tasks_explorer(payload)
+    if cmd == "long-term":
+        return get_long_term_analytics(payload)
+    if cmd == "routing-profile":
+        return get_routing_profile(payload)
+    if cmd == "resolve-quota-anomaly":
+        return handle_resolve_quota_anomaly(payload)
+    if cmd == "task-feedback":
+        return handle_task_feedback(payload)
+    if cmd == "notification-action":
+        return handle_notification_action(payload)
+    if cmd == "predict-overview":
+        return get_prediction_overview(payload)
+    if cmd == "predict-simulate":
+        return handle_simulate_prompt(payload)
+    if cmd == "predict-test-refiner":
+        return handle_test_llm_refiner(payload)
+    if cmd == "predict-refine-history":
+        return handle_refine_history(payload)
+    if cmd == "predict-ai-analyses":
+        return handle_ai_analyses_list(payload)
+    if cmd == "predict-rate-ai-analysis":
+        return handle_rate_ai_analysis(payload)
+    if cmd == "diagnostics":
+        return get_diagnostics_overview(payload)
+    if cmd == "scheduler":
+        return get_account_schedule(payload)
+    if cmd == "snooze-chat":
+        return handle_snooze_chat(payload)
+    raise ValueError(f"Unknown command: {cmd}")
+
+
+def _run_worker_loop() -> int:
+    """Persistent NDJSON stdin/stdout worker eliminating cold Python boot per request."""
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        req_id: object = None
+        try:
+            req = json.loads(line)
+            if not isinstance(req, dict):
+                raise ValueError("Worker request must be a JSON object")
+            req_id = req.get("id")
+            cmd = str(req.get("cmd") or "").strip()
+            payload = req.get("payload")
+            if not isinstance(payload, dict):
+                payload = {}
+            result = _dispatch_query(cmd, payload)
+            resp: dict[str, object] = {"id": req_id, "ok": True, "result": result}
+        except Exception as exc:
+            resp = {"id": req_id, "ok": False, "error": str(exc)}
+        sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv
     if len(args) < 2:
@@ -2404,66 +2515,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     cmd = args[1].strip()
+    if cmd == "worker":
+        return _run_worker_loop()
     try:
         payload = _parse_cli_payload(args)
-        if cmd == "chat-state":
-            conv_id = str(payload.get("conversation_id") or "") or None
-            out = get_chat_state(conversation_id=conv_id)
-        elif cmd == "global-state":
-            conv_id = str(payload.get("conversation_id") or "") or None
-            out = get_global_state(conversation_id=conv_id)
-        elif cmd == "switch-account":
-            out = handle_switch_account(payload)
-        elif cmd == "upsert-account":
-            out = handle_upsert_account(payload)
-        elif cmd == "calibrate-quota":
-            out = handle_calibrate_quota(payload)
-        elif cmd == "delete-calibration":
-            out = handle_delete_calibration(payload)
-        elif cmd == "update-settings":
-            out = handle_update_settings(payload)
-        elif cmd == "accounts-list":
-            out = handle_accounts_list()
-        elif cmd == "recommendation":
-            out = handle_get_recommendation(payload)
-        elif cmd == "preview-price-sync":
-            out = handle_preview_price_sync(payload)
-        elif cmd == "apply-price-sync":
-            out = handle_apply_price_sync(payload)
-        elif cmd == "run-rollup":
-            out = handle_run_rollup(payload)
-        elif cmd == "explore":
-            out = query_tasks_explorer(payload)
-        elif cmd == "long-term":
-            out = get_long_term_analytics(payload)
-        elif cmd == "routing-profile":
-            out = get_routing_profile(payload)
-        elif cmd == "resolve-quota-anomaly":
-            out = handle_resolve_quota_anomaly(payload)
-        elif cmd == "task-feedback":
-            out = handle_task_feedback(payload)
-        elif cmd == "notification-action":
-            out = handle_notification_action(payload)
-        elif cmd == "predict-overview":
-            out = get_prediction_overview(payload)
-        elif cmd == "predict-simulate":
-            out = handle_simulate_prompt(payload)
-        elif cmd == "predict-test-refiner":
-            out = handle_test_llm_refiner(payload)
-        elif cmd == "predict-refine-history":
-            out = handle_refine_history(payload)
-        elif cmd == "predict-ai-analyses":
-            out = handle_ai_analyses_list(payload)
-        elif cmd == "predict-rate-ai-analysis":
-            out = handle_rate_ai_analysis(payload)
-        elif cmd == "diagnostics":
-            out = get_diagnostics_overview(payload)
-        elif cmd == "scheduler":
-            out = get_account_schedule(payload)
-        elif cmd == "snooze-chat":
-            out = handle_snooze_chat(payload)
-        else:
-            raise ValueError(f"Unknown command: {cmd}")
+        out = _dispatch_query(cmd, payload)
     except Exception as exc:
         sys.stdout.write(json.dumps({"error": str(exc)}, ensure_ascii=False))
         return 1

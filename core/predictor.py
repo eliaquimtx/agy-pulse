@@ -466,6 +466,84 @@ def find_similar_historical_tasks(
     return scored[: max(1, int(top_k))]
 
 
+def sanitize_simulation_attachments(
+    raw_attachments: list[dict[str, Any]] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """Validate multimodal attachments (max 4 files, 2MB/file, 4MB total, 200KB text).
+
+    Returns (sanitized_payload_items, metadata_summary_only, estimated_tokens).
+    Never persists raw base64/text content to SQLite.
+    """
+    if not isinstance(raw_attachments, list) or not raw_attachments:
+        return [], [], 0
+    sanitized: list[dict[str, Any]] = []
+    summary: list[dict[str, Any]] = []
+    total_bytes = 0
+    total_tokens = 0
+    for item in raw_attachments[:4]:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "anexo").strip()[:120] or "anexo"
+        mime = str(item.get("mime") or item.get("type") or "").strip().lower()
+        low_name = name.lower()
+        b64 = str(item.get("data_base64") or item.get("dataBase64") or "").strip()
+        if b64.startswith("data:") and ";base64," in b64:
+            b64 = b64.split(";base64,", 1)[1].strip()
+        txt_raw = item.get("text_content") if "text_content" in item else item.get("textContent")
+        text_val = str(txt_raw) if isinstance(txt_raw, str) else ""
+
+        kind = ""
+        if mime in ("image/png", "image/jpeg", "image/webp", "image/gif"):
+            kind = "image"
+        elif mime == "application/pdf" or low_name.endswith(".pdf"):
+            kind = "pdf"
+            mime = "application/pdf"
+        elif mime in ("text/markdown", "text/plain", "text/x-markdown") or low_name.endswith((".md", ".markdown", ".txt")):
+            kind = "text"
+            mime = mime or ("text/markdown" if low_name.endswith((".md", ".markdown")) else "text/plain")
+        else:
+            continue
+
+        if kind in ("image", "pdf"):
+            if not b64:
+                continue
+            size_bytes = int(item.get("size_bytes") or item.get("sizeBytes") or (len(b64) * 3 // 4))
+            if size_bytes <= 0 or size_bytes > 2 * 1024 * 1024:
+                continue
+            est_tokens = 1024 if kind == "image" else max(600, min(12_000, size_bytes // 120))
+        else:
+            size_bytes = int(item.get("size_bytes") or item.get("sizeBytes") or len(text_val.encode("utf-8", errors="ignore")))
+            if size_bytes > 200 * 1024:
+                text_val = text_val[:200_000]
+                size_bytes = len(text_val.encode("utf-8", errors="ignore"))
+            est_tokens = max(20, (len(text_val) // 4) + 24)
+
+        if total_bytes + size_bytes > 4 * 1024 * 1024:
+            continue
+        total_bytes += size_bytes
+        total_tokens += est_tokens
+        sanitized.append(
+            {
+                "name": name,
+                "mime": mime,
+                "kind": kind,
+                "size_bytes": size_bytes,
+                "data_base64": b64 if kind in ("image", "pdf") else "",
+                "text_content": text_val if kind == "text" else "",
+            }
+        )
+        summary.append(
+            {
+                "name": name,
+                "mime": mime,
+                "kind": kind,
+                "size_bytes": size_bytes,
+                "est_tokens": est_tokens,
+            }
+        )
+    return sanitized, summary, total_tokens
+
+
 def classify_prompt_hybrid(
     conn: sqlite3.Connection,
     prompt_text: str,
@@ -475,9 +553,20 @@ def classify_prompt_hybrid(
     settings_cfg: dict[str, Any] | None = None,
     use_llm_refiner: bool = False,
     manual_override: dict[str, Any] | None = None,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Approach D classifier: Layer A (structural + TF-IDF k-NN) -> optional Layer C LLM -> optional manual override."""
-    feats = extract_simulation_features(prompt_text)
+    text_for_local = str(prompt_text or "")
+    if attachments:
+        extra_bits: list[str] = []
+        for a in attachments:
+            if a.get("kind") == "text" and a.get("text_content"):
+                extra_bits.append(str(a["text_content"])[:4000])
+            elif a.get("name"):
+                extra_bits.append(str(a["name"]))
+        if extra_bits:
+            text_for_local = (text_for_local + "\n" + "\n".join(extra_bits)).strip()
+    feats = extract_simulation_features(text_for_local)
     similar = find_similar_historical_tasks(
         conn,
         prompt_text,
@@ -519,6 +608,7 @@ def classify_prompt_hybrid(
     refiner_error = ""
     refiner_provider = ""
     refiner_model = ""
+    refiner_effort = ""
     refiner_latency_ms = 0.0
 
     llm_cfg: dict[str, Any] = {}
@@ -563,9 +653,11 @@ def classify_prompt_hybrid(
                 project_name=project_name or repo_name,
                 local_baseline=feats,
                 cfg=llm_cfg,
+                attachments=attachments,
             )
             refiner_provider = str(ref_res.get("provider") or llm_cfg.get("provider") or "")
             refiner_model = str(ref_res.get("model") or llm_cfg.get("model") or "")
+            refiner_effort = str(ref_res.get("reasoning_effort") or llm_cfg.get("reasoningEffort") or "auto")
             refiner_latency_ms = _safe_float(ref_res.get("latency_ms"), 0.0)
             if ref_res.get("ok") and isinstance(ref_res.get("classification"), dict):
                 cls = ref_res["classification"]
@@ -623,6 +715,7 @@ def classify_prompt_hybrid(
         "refiner_fallback_reason": refiner_error if refiner_status == "fallback" else "",
         "refiner_provider": refiner_provider,
         "refiner_model": refiner_model,
+        "refiner_effort": refiner_effort,
         "refiner_latency_ms": round(refiner_latency_ms, 2),
         "local_baseline": {
             "category": local_category,
@@ -1246,9 +1339,12 @@ def simulate_prompt(
     current_model_id: str = "",
     use_llm_refiner: bool = False,
     manual_override: dict[str, Any] | None = None,
+    attachments: list[dict[str, Any]] | None = None,
     settings_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Pre-flight simulator comparing active non-dominated models and execution modes with quota impact."""
+    sanitized_atts, att_summary, att_est_tokens = sanitize_simulation_attachments(attachments)
+    effective_context_tokens = int(context_tokens or 0) + int(att_est_tokens or 0)
     cls = classify_prompt_hybrid(
         conn,
         prompt_text,
@@ -1257,6 +1353,7 @@ def simulate_prompt(
         settings_cfg=settings_cfg,
         use_llm_refiner=use_llm_refiner,
         manual_override=manual_override,
+        attachments=sanitized_atts,
     )
     category = str(cls["inferred_category"])
     scale = str(cls["complexity_scale"])
@@ -1304,7 +1401,7 @@ def simulate_prompt(
         (s for s in eligible.values() if s.tier == "T2" and s.pool == "gemini"),
         next(iter(eligible.values())),
     )
-    ref_prior_usd, _ = _prior_usd_for_spec(ref_spec, category, scale, context_tokens)
+    ref_prior_usd, _ = _prior_usd_for_spec(ref_spec, category, scale, effective_context_tokens)
 
     # Blend k-NN & historical observations to calibrate empirical scale factor
     emp_usds: list[float] = []
@@ -1340,7 +1437,7 @@ def simulate_prompt(
     elif emp_steps:
         base_steps = 0.6 * base_steps + 0.4 * _percentile(emp_steps, 50)
 
-    ctx_bucket = bandit.context_bucket_for_tokens(context_tokens)
+    ctx_bucket = bandit.context_bucket_for_tokens(effective_context_tokens)
     mode_cost_mult = _MODE_COST_MULTIPLIERS.get(eff_mode, 1.0)
     mode_speed_mult = _MODE_SPEED_MULTIPLIERS.get(eff_mode, 1.0)
 
@@ -1357,7 +1454,7 @@ def simulate_prompt(
 
     model_rows: list[dict[str, Any]] = []
     for spec in sorted_specs:
-        prior_usd, prior_dur = _prior_usd_for_spec(spec, category, scale, context_tokens)
+        prior_usd, prior_dur = _prior_usd_for_spec(spec, category, scale, effective_context_tokens)
         raw_usd_p50 = prior_usd * ((1.0 - blend_w) + blend_w * emp_ratio) * mode_cost_mult
         raw_usd_p50 = max(0.001, _safe_float(raw_usd_p50, 0.05))
         if cqr["method"] == "cqr":
@@ -1371,10 +1468,10 @@ def simulate_prompt(
             usd_p95 = usd_p50 + _Z_95 * sigma_usd
 
         q50 = quota.estimate_task_quota_deltas(
-            conn, account_id, spec.pool, usd_p50, model_id=spec.model_id, context_tokens=context_tokens
+            conn, account_id, spec.pool, usd_p50, model_id=spec.model_id, context_tokens=effective_context_tokens
         )
         q85 = quota.estimate_task_quota_deltas(
-            conn, account_id, spec.pool, usd_p85, model_id=spec.model_id, context_tokens=context_tokens
+            conn, account_id, spec.pool, usd_p85, model_id=spec.model_id, context_tokens=effective_context_tokens
         )
         quota_5h_p50 = _safe_float(q50.get("pct_5h"), 0.0)
         quota_5h_p85 = max(quota_5h_p50, _safe_float(q85.get("pct_5h"), quota_5h_p50 * emp_spread))
@@ -1631,6 +1728,8 @@ def simulate_prompt(
         "modes": mode_rows,
         "quota_context": quota_context,
         "kv_breakeven": kv_breakeven,
+        "attachments_summary": att_summary,
+        "attachments_est_tokens": att_est_tokens,
         "refiner_status": str(cls["refiner_status"]),
         "refiner_error": str(cls["refiner_error"]),
     }

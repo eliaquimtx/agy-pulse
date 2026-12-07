@@ -30,13 +30,16 @@ def test_diagnostico_tab_and_transport_methods_present():
 
 def test_v2_surgical_enhancements_in_existing_tabs_and_overlays():
     hoje = Path("ui/src/views_hoje.js").read_text(encoding="utf-8")
-    assert "Manter modelo neste chat" in hoje
+    assert "Silenciar avisos de modelo (4h)" in hoje
+    assert "Copiar /compact" in hoje
     assert "data-copy-handoff" in hoje
     assert "contextReport" in hoje
     assert "used_tokens" in hoje
 
     planejar = Path("ui/src/views_planejar.js").read_text(encoding="utf-8")
     assert "suggested_blocks" in planejar
+    assert "sim-refiner-model-sel" in planejar
+    assert "sim-dropzone" in planejar
 
     historico = Path("ui/src/views_historico.js").read_text(encoding="utf-8")
     assert "thumbs-up" in historico

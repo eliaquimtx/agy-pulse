@@ -253,6 +253,246 @@
     return { active: [], history: [], unreadCount: 0, raw: {} };
   }
 
+  function tipAttr(key) {
+    const k = String(key || '').trim();
+    if (!k) return '';
+    return ` data-tip="${esc(k)}"`;
+  }
+
+  function tipMark() {
+    return '<span class="p-tip-i" aria-hidden="true">i</span>';
+  }
+
+  function thTip(label, key) {
+    const k = String(key || '').trim();
+    if (!k) return `<th>${label}</th>`;
+    return `<th class="p-th-tip" data-tip="${esc(k)}" tabindex="0"><span class="p-th-tip-in">${label}${tipMark()}</span></th>`;
+  }
+
+  let _tooltipsInitDone = false;
+
+  function initTooltips() {
+    if (_tooltipsInitDone || typeof document === 'undefined' || !document.body) return;
+    _tooltipsInitDone = true;
+
+    let pop = document.getElementById('p-tooltip-pop');
+    if (!pop) {
+      pop = document.createElement('div');
+      pop.id = 'p-tooltip-pop';
+      pop.className = 'p-tooltip-pop';
+      pop.setAttribute('role', 'tooltip');
+      pop.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(pop);
+    }
+
+    let activeEl = null;
+    let pinned = false;
+    let openTimer = null;
+    let closeTimer = null;
+
+    function clearTimers() {
+      if (openTimer) { clearTimeout(openTimer); openTimer = null; }
+      if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+    }
+
+    function lookupSpec(el) {
+      if (!el) return null;
+      const key = String(el.getAttribute('data-tip') || '').trim();
+      const dict = ns.copy && ns.copy.TOOLTIPS ? ns.copy.TOOLTIPS : null;
+      if (key && dict && dict[key]) return dict[key];
+      const inline = String(el.getAttribute('data-tip-text') || '').trim();
+      if (inline) return { title: String(el.getAttribute('data-tip-title') || 'Explicação'), what: inline };
+      return null;
+    }
+
+    function positionPop(targetEl) {
+      if (!targetEl || !pop) return;
+      const rect = targetEl.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        hideNow();
+        return;
+      }
+      const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 768;
+      const margin = 10;
+      const gap = 8;
+
+      pop.style.left = '0px';
+      pop.style.top = '0px';
+      const pr = pop.getBoundingClientRect();
+      const pw = pr.width || 320;
+      const ph = pr.height || 140;
+
+      let left = rect.left + (rect.width - pw) / 2;
+      if (left < margin) left = margin;
+      if (left + pw > vw - margin) left = Math.max(margin, vw - margin - pw);
+
+      const spaceBelow = vh - rect.bottom - margin;
+      const spaceAbove = rect.top - margin;
+      let top;
+      if (spaceBelow >= ph + gap || spaceBelow >= spaceAbove) {
+        top = Math.min(vh - margin - ph, rect.bottom + gap);
+      } else {
+        top = Math.max(margin, rect.top - ph - gap);
+      }
+      if (top < margin) top = margin;
+
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(top)}px`;
+    }
+
+    function showFor(targetEl, isPinned) {
+      clearTimers();
+      const spec = lookupSpec(targetEl);
+      if (!spec) return;
+
+      if (activeEl && activeEl !== targetEl) {
+        activeEl.classList.remove('is-tip-open');
+        activeEl.removeAttribute('aria-describedby');
+      }
+      activeEl = targetEl;
+      pinned = Boolean(isPinned);
+      activeEl.classList.add('is-tip-open');
+      activeEl.setAttribute('aria-describedby', 'p-tooltip-pop');
+
+      let rows = '';
+      if (spec.what) {
+        rows += `<div class="p-tooltip-row"><span class="p-tooltip-k">O que é</span><span class="p-tooltip-v">${esc(spec.what)}</span></div>`;
+      }
+      if (spec.why) {
+        rows += `<div class="p-tooltip-row"><span class="p-tooltip-k">Por que importa</span><span class="p-tooltip-v">${esc(spec.why)}</span></div>`;
+      }
+      if (spec.how) {
+        rows += `<div class="p-tooltip-row"><span class="p-tooltip-k">Como ler</span><span class="p-tooltip-v">${esc(spec.how)}</span></div>`;
+      }
+
+      pop.innerHTML =
+        `<div class="p-tooltip-head">` +
+          `<span class="p-tooltip-title">${esc(spec.title || '')}</span>` +
+          `<button type="button" class="p-tooltip-close" aria-label="Fechar explicação">×</button>` +
+        `</div>` +
+        `<div class="p-tooltip-rows">${rows}</div>`;
+
+      pop.setAttribute('aria-hidden', 'false');
+      pop.classList.add('is-open');
+      positionPop(targetEl);
+    }
+
+    function hideNow() {
+      clearTimers();
+      if (activeEl) {
+        activeEl.classList.remove('is-tip-open');
+        activeEl.removeAttribute('aria-describedby');
+      }
+      activeEl = null;
+      pinned = false;
+      pop.classList.remove('is-open');
+      pop.setAttribute('aria-hidden', 'true');
+    }
+
+    function scheduleClose() {
+      if (pinned) return;
+      if (closeTimer) clearTimeout(closeTimer);
+      closeTimer = setTimeout(() => {
+        if (!pinned) hideNow();
+      }, 170);
+    }
+
+    function isInteractiveChild(node, triggerEl) {
+      if (!node || node === triggerEl) return false;
+      const inter = node.closest('button, a, input, select, textarea, summary, [role="button"]');
+      return Boolean(inter && inter !== triggerEl && triggerEl.contains(inter));
+    }
+
+    document.addEventListener('pointerover', (e) => {
+      if (e.pointerType === 'touch') return;
+      if (pop.contains(e.target)) {
+        if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+        return;
+      }
+      const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+      if (!trigger) return;
+      if (isInteractiveChild(e.target, trigger)) return;
+      if (activeEl === trigger && pop.classList.contains('is-open')) {
+        if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+        return;
+      }
+      clearTimers();
+      openTimer = setTimeout(() => {
+        showFor(trigger, false);
+      }, 115);
+    }, true);
+
+    document.addEventListener('pointerout', (e) => {
+      if (e.pointerType === 'touch') return;
+      const rel = e.relatedTarget;
+      if (rel && (pop.contains(rel) || (activeEl && activeEl.contains(rel)))) return;
+      if (activeEl && (e.target === activeEl || activeEl.contains(e.target) || pop.contains(e.target))) {
+        scheduleClose();
+      } else if (openTimer) {
+        clearTimeout(openTimer);
+        openTimer = null;
+      }
+    }, true);
+
+    document.addEventListener('click', (e) => {
+      if (e.target && e.target.closest && e.target.closest('.p-tooltip-close')) {
+        e.stopPropagation();
+        hideNow();
+        return;
+      }
+      if (pop.contains(e.target)) return;
+      const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+      if (trigger) {
+        if (isInteractiveChild(e.target, trigger)) return;
+        if (activeEl === trigger && pinned && pop.classList.contains('is-open')) {
+          hideNow();
+        } else {
+          showFor(trigger, true);
+        }
+        return;
+      }
+      if (activeEl) hideNow();
+    });
+
+    document.addEventListener('focusin', (e) => {
+      const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+      if (trigger && trigger === e.target) {
+        showFor(trigger, false);
+      }
+    });
+
+    document.addEventListener('focusout', (e) => {
+      if (activeEl && e.target === activeEl && !pinned) {
+        scheduleClose();
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && activeEl) {
+        hideNow();
+      }
+    });
+
+    window.addEventListener('scroll', () => {
+      if (activeEl && pop.classList.contains('is-open')) {
+        const r = activeEl.getBoundingClientRect();
+        const vh = window.innerHeight || 768;
+        if (r.bottom < 0 || r.top > vh) {
+          hideNow();
+        } else {
+          positionPop(activeEl);
+        }
+      }
+    }, true);
+
+    window.addEventListener('resize', () => {
+      if (activeEl && pop.classList.contains('is-open')) {
+        positionPop(activeEl);
+      }
+    });
+  }
+
   ns.core = {
     esc,
     fmtK,
@@ -270,5 +510,9 @@
     modelLabel,
     getAccountQuotaWindows,
     getNotificationLists,
+    tipAttr,
+    tipMark,
+    thTip,
+    initTooltips,
   };
 })();

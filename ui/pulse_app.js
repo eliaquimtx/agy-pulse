@@ -146,16 +146,64 @@
     }
     const breach = Number(runwayObj.breach_prob_pct || 0);
     const exhaustMin = Number(runwayObj.exhaust_minutes_p50 || 0);
-    if (exhaustMin > 0 && breach >= 50) {
-      const h = Math.floor(exhaustMin / 60);
-      const m = Math.round(exhaustMin % 60);
-      const dur = h > 0 ? `~${h}h ${String(m).padStart(2, '0')}m` : `~${Math.max(1, m)}min`;
+    if (exhaustMin > 0) {
+      const core = ns.core;
+      const sec = Math.max(60, Math.round(exhaustMin * 60));
+      const dur = core && core.fmtResetDuration
+        ? `~${core.fmtResetDuration(sec)}`
+        : (() => {
+            const h = Math.floor(exhaustMin / 60);
+            const m = Math.round(exhaustMin % 60);
+            return h > 0 ? `~${h}h ${String(m).padStart(2, '0')}m` : `~${Math.max(1, m)}m`;
+          })();
+      const when = core && core.fmtResetTarget ? core.fmtResetTarget(sec) : '';
+      if (breach >= 50) {
+        return {
+          text: when ? `Acaba em ${dur} (${when})` : `Dura ${dur} neste ritmo`,
+          tone: breach >= 75 ? 'danger' : 'warn',
+        };
+      }
       return {
-        text: `Dura ${dur} neste ritmo`,
-        tone: breach >= 75 ? 'danger' : 'warn',
+        text: when ? `Dura ${dur} (até ${when})` : `Dura ${dur} neste ritmo`,
+        tone: 'ok',
       };
     }
     return { text: 'Dura até renovar', tone: 'ok' };
+  }
+
+  function humanizeWeeklyRunway(runwayObj, winW, fallbackDaysPer100Pct) {
+    if (!winW || typeof winW !== 'object') {
+      return { text: '', tone: 'neutral' };
+    }
+    const pct = winW.estimated_remaining_pct != null ? Number(winW.estimated_remaining_pct) : NaN;
+    if (!Number.isFinite(pct)) {
+      return { text: '', tone: 'neutral' };
+    }
+    if (pct <= 0) {
+      return { text: 'Esgotada (0%)', tone: 'danger' };
+    }
+    let days = runwayObj && Number(runwayObj.weekly_days_to_exhaust_p50) > 0
+      ? Number(runwayObj.weekly_days_to_exhaust_p50)
+      : 0;
+    if (days <= 0 && fallbackDaysPer100Pct > 0) {
+      days = (pct / 100) * fallbackDaysPer100Pct;
+    }
+    if (days <= 0) {
+      return { text: '', tone: 'neutral' };
+    }
+    const core = ns.core;
+    const sec = Math.max(60, Math.round(days * 86400));
+    const dur = core && core.fmtResetDuration ? `~${core.fmtResetDuration(sec)}` : `~${days.toFixed(1)}d`;
+    const when = core && core.fmtResetTarget ? core.fmtResetTarget(sec) : '';
+    const resetSec = Number(winW.reset_remaining_sec || 0);
+    const breachesBeforeReset = resetSec > 0 && sec < resetSec;
+    const tone = pct <= 15 || (breachesBeforeReset && pct <= 25)
+      ? 'danger'
+      : (breachesBeforeReset ? 'warn' : 'ok');
+    return {
+      text: when ? `Dura ${dur} (até ${when})` : `Dura ${dur}`,
+      tone,
+    };
   }
 
   function humanizeAccuracy(maePp, evalCount) {
@@ -174,13 +222,378 @@
     return `Calibrando estimativa (~${accPct}% em ${count} conferências)`;
   }
 
+  const TOOLTIPS = {
+    kpi_active_hours: {
+      title: 'Horas ativas (30d)',
+      what: 'Tempo real em que você esteve interagindo com os agentes nos últimos 30 dias. Pausas maiores que 10 minutos entre mensagens não entram na conta.',
+      why: 'Ajuda a medir seu ritmo real de trabalho (quanto você consome por hora efetiva) sem distorções por ficar longe do teclado.',
+      how: 'Use junto com a economia acumulada e as contas livres para ter noção de quantas horas de uso intenso sua cota sustenta.',
+    },
+    kpi_savings: {
+      title: 'Economia acumulada',
+      what: 'Quanto de cota (e valor equivalente em dólar) você deixou de gastar ao usar modelos mais leves nas tarefas certas e aproveitar o cache, comparado a rodar tudo no modelo mais caro.',
+      why: 'Mostra na prática quanto fôlego extra você ganhou dentro da sua assinatura antes de bater no limite de 5h ou semanal.',
+      how: 'Quanto maior a porcentagem e o número de ciclos de 5h poupados, melhor está sua escolha de modelos e gestão de chats.',
+    },
+    kpi_cache: {
+      title: 'Reaproveitamento de cache',
+      what: 'Porcentagem do histórico que a IA conseguiu reler da memória rápida (prompt cache) em vez de reprocessar tudo do zero.',
+      why: 'Ler do cache custa até 75% a 90% menos cota e deixa as respostas bem mais rápidas.',
+      how: 'Acima de 80% está ótimo. Abaixo de 50% costuma indicar trocas frequentes de modelo no meio do chat ou longas pausas entre turnos.',
+    },
+    kpi_first_pass: {
+      title: 'Acerto de primeira',
+      what: 'Porcentagem de tarefas concluídas sem erros de ferramenta, falhas repetidas ou retrabalho no meio do caminho.',
+      why: 'Cada tentativa falha consome cota duas ou três vezes para resolver o mesmo problema.',
+      how: 'Acima de 85% é excelente. Se cair muito, vale checar no Histórico quais tipos de erro mais se repetem ou subir o nível do modelo em tarefas complexas.',
+    },
+    chat_context: {
+      title: 'Chat atual · Memória de contexto',
+      what: 'Quanto texto (suas mensagens, respostas da IA, arquivos lidos e saídas de comandos) já está acumulado na memória desta conversa.',
+      why: 'A cada nova mensagem, a IA relê quase tudo o que está aqui. Quanto maior o chat, mais cota cada turno gasta e maior a chance de o modelo se perder.',
+      how: 'Verde (até 150k tokens) é a faixa ideal. Perto ou acima de 150k, rode /compact se continuar no mesmo assunto, ou abra um Novo Chat se mudou de tarefa.',
+    },
+    chat_compactions: {
+      title: 'Compactações',
+      what: 'Quantas vezes o histórico deste chat já foi resumido (/compact) para liberar memória.',
+      why: 'Compactar 1 vez economiza muita cota sem perder o fio da meada. Mas compactar muitas vezes seguidas vira "resumo do resumo" e detalhes importantes podem sumir.',
+      how: '0 ou 1 compactação é saudável. A partir de 2 ou 3, se a tarefa ainda for longa, prefira abrir um Novo Chat limpo.',
+    },
+    chat_cache: {
+      title: 'Cache deste chat',
+      what: 'Quanto do contexto desta conversa específica está sendo aproveitado direto do cache rápido.',
+      why: 'Enquanto este número estiver alto, continuar no mesmo chat com o mesmo modelo sai bem mais barato por turno.',
+      how: 'Acima de 80% indica cache quente. Se caiu bruscamente, o cache esfriou (pausa longa) ou o modelo foi trocado.',
+    },
+    chat_savings: {
+      title: 'Economia deste chat',
+      what: 'Quanto de cota de 5h (e valor equivalente em dólar) foi economizado nesta conversa graças ao cache e à escolha de modelo.',
+      why: 'Permite ver o retorno real de manter o cache quente e não usar um modelo superpesado à toa.',
+      how: 'Valores maiores significam que este chat aproveitou bem a cota; se estiver muito baixo num chat longo, o contexto provavelmente está sendo reprocessado sem cache.',
+    },
+    chat_recent_impact: {
+      title: 'Impacto na cota 5h',
+      what: 'Estimativa de quantos pontos percentuais da sua barra de 5 horas cada tarefa recente consumiu (e o custo equivalente em dólar).',
+      why: 'Mostra rapidamente quais pedidos pesaram mais na sua cota e se houve retrabalho ("Com ajuste") encarecendo a tarefa.',
+      how: 'Números menores (ex.: -0.5% a -2%) são leves. Se uma tarefa simples passar de -5%, veja se o chat está muito longo ou se o modelo está forte demais para ela.',
+    },
+    chat_turn0: {
+      title: 'Contexto fixo inicial (antes da 1ª mensagem)',
+      what: 'Quantidade fixa de texto que o Antigravity já carrega automaticamente no início do chat (instruções do sistema, regras, skills, ferramentas e plugins MCP) — antes mesmo de você digitar a primeira mensagem.',
+      why: 'Esse bloco fixo é reenviado junto com todas as suas mensagens. Mesmo com cache quente, quanto maior esse peso inicial, menos espaço livre sobra na memória do chat.',
+      how: 'Abaixo de 35k é leve e saudável. Se passar de 50k, vale revisar se há muitos plugins MCP ou regras globais ativas sem necessidade.',
+    },
+    chat_copy_compact: {
+      title: 'Copiar comando /compact',
+      what: 'Copia o texto "/compact" para a sua área de transferência para você colar direto no campo de mensagem do Antigravity.',
+      why: 'Rodar /compact faz o Antigravity resumir o histórico antigo da conversa, reduzindo o tamanho do contexto e barateando as próximas mensagens sem precisar trocar de chat.',
+      how: 'Use quando a barra de memória acima chegar perto ou passar da meta de 150k e você ainda quiser continuar trabalhando no mesmo assunto.',
+    },
+    chat_snooze_model: {
+      title: 'Silenciar avisos de troca de modelo (4h)',
+      what: 'Pausa por 4 horas os alertas automáticos do agy-pulse sugerindo trocar para um modelo mais leve ou mais forte apenas nesta conversa.',
+      why: 'Útil quando você escolheu propositalmente um modelo específico para este chat (por exemplo, um modelo forte para uma tarefa delicada) e não quer ser interrompido por recomendações.',
+      how: 'Clique para silenciar por 4 horas. Se mudar de ideia antes disso, clique novamente no botão para reativar os avisos imediatamente.',
+    },
+    plan_cost_5h: {
+      title: 'Custo esperado na cota 5h',
+      what: 'Quanto esta tarefa deve consumir da sua cota de 5 horas usando o modelo recomendado. O primeiro número é o cenário normal (típico) e o segundo ("se complicar") é a margem caso precise de ajustes extras.',
+      why: 'Evita iniciar uma tarefa pesada achando que é barata e acabar zerando a cota no meio do trabalho.',
+      how: 'Compare o valor com a cota que você ainda tem livre. Se o cenário "se complicar" passar da sua sobra, considere aliviar o modelo ou trocar de conta.',
+    },
+    plan_after_quota: {
+      title: 'Cota depois de rodar',
+      what: 'Previsão de quantos porcento da sua barra de 5 horas ainda vão sobrar na conta ativa após concluir esta tarefa.',
+      why: 'Garante que você não fique sem saldo antes do próximo horário de renovação.',
+      how: 'Acima de 20% significa folga confortável. Abaixo disso (amarelo/vermelho), vale usar um modelo mais econômico ou alternar para outra conta com folga.',
+    },
+    plan_first_pass: {
+      title: 'Chance de acertar de 1ª',
+      what: 'Probabilidade estimada de o modelo recomendado resolver esta tarefa sem erros ou retrabalho, baseada no seu histórico real e na complexidade do pedido.',
+      why: 'Um modelo barato que erra muito acaba saindo mais caro do que um modelo intermediário que acerta logo na primeira tentativa.',
+      how: 'Acima de 85% (verde) é bem confiável. Se ficar abaixo de 75%, pode compensar escolher um modelo de precisão mais alta na tabela abaixo.',
+    },
+    plan_sim_refiner_model: {
+      title: 'Modelo da Análise profunda com IA',
+      what: 'Qual modelo externo (e nível de esforço, quando suportado) será usado ao clicar em "Análise profunda com IA". A escolha fica sincronizada automaticamente com Ajustes e entre todas as telas.',
+      why: 'Permite trocar rapidamente entre modelos gratuitos, mais rápidos ou mais profundos sem sair do simulador.',
+      how: 'Selecione o modelo (e o esforço, se disponível) e clique em "Análise profunda com IA". A mudança já é salva na hora.',
+    },
+    th_model: {
+      title: 'Modelo',
+      what: 'Nome do modelo de IA e nível de esforço/raciocínio avaliado para esta tarefa.',
+      why: 'Cada modelo equilibra inteligência, velocidade e gasto de cota de um jeito diferente.',
+      how: 'A linha destacada com "Melhor escolha" é a recomendação atual para o perfil de prioridade que você escolheu.',
+    },
+    th_profile: {
+      title: 'Perfil',
+      what: 'Categoria prática do modelo: Econômico rápido (tarefas diretas), Equilibrado (dia a dia) ou Máxima precisão (arquitetura, bugs difíceis e planos complexos).',
+      why: 'Facilita escolher sem precisar decorar siglas técnicas ou nomes de versões.',
+      how: 'Use Econômico para tarefas simples/repetitivas, Equilibrado para a maioria das edições e Máxima precisão quando errar custaria caro.',
+    },
+    th_cost_typical: {
+      title: 'Custo típico',
+      what: 'Consumo esperado na sua cota de 5 horas quando a tarefa corre normalmente (mediana / 50% dos casos).',
+      why: 'Serve para comparar lado a lado o peso real de cada modelo na sua barra de cota.',
+      how: 'Quanto menor o percentual, mais tarefas parecidas cabem antes de a cota de 5h acabar.',
+    },
+    th_cost_p85: {
+      title: 'Se complicar',
+      what: 'Estimativa conservadora de gasto na cota de 5 horas caso a tarefa exija mais idas e vindas, testes extras ou correções (faixa dos 85% mais pesados).',
+      why: 'Mostra o "pior cenário realista" para você não ser pego de surpresa se o problema for mais espinhoso do que parece.',
+      how: 'Se a diferença entre o Custo típico e "Se complicar" for grande, a tarefa tem mais incerteza — garanta que sua cota aguenta esse teto.',
+    },
+    th_first_pass: {
+      title: 'Acerto 1ª',
+      what: 'Taxa estimada de acerto na primeira tentativa para este modelo neste tipo de tarefa.',
+      why: 'Equilibra a comparação de preço: não adianta custar metade se precisar rodar duas vezes.',
+      how: 'Verde (85%+) indica alta confiabilidade. Compare se pagar 2x ou 3x mais cota realmente traz um ganho real de acerto aqui.',
+    },
+    th_verdict: {
+      title: 'Veredito',
+      what: 'Resumo direto comparando cada opção contra o modelo vencedor para esta tarefa.',
+      why: 'Traduz a tabela inteira em uma decisão rápida sem você precisar fazer contas.',
+      how: '"Melhor escolha" indica o vencedor no perfil atual; "Custa Nx mais" mostra quantas vezes mais cota aquele modelo gastaria pelo mesmo serviço.',
+    },
+    th_quota_per_task: {
+      title: 'Cota por tarefa',
+      what: 'Porcentagem média da barra de 5 horas que este modelo costuma gastar para concluir uma tarefa deste tipo.',
+      why: 'Ajuda a enxergar a diferença real de custo entre modelos no seu uso diário.',
+      how: 'Quanto menor o percentual, mais leve é o modelo para a sua assinatura.',
+    },
+    th_yield_5h: {
+      title: 'Rendimento / ciclo 5h',
+      what: 'Quantas tarefas parecidas com esta você conseguiria rodar com uma barra completa (100%) de 5 horas.',
+      why: 'Transforma porcentagens abstratas em volume prático de trabalho que você consegue entregar.',
+      how: 'Ex.: "~40 tarefas" significa que esse modelo rende muito mais volume por ciclo do que um modelo que entrega "~12 tarefas".',
+    },
+    th_pool: {
+      title: 'Pool',
+      what: 'Qual grupo de cota está sendo simulado (Gemini ou Claude / GPT). Cada pool tem sua própria barra de 5h e semanal.',
+      why: 'Usar modelos de pools separados não consome a mesma barra de cota.',
+      how: 'Se um pool estiver apertado, você pode mover novos chats para o outro pool sem travar.',
+    },
+    th_runway_now: {
+      title: 'Autonomia atual',
+      what: 'Quanto tempo a sua cota de 5h deve durar mantendo o ritmo atual de uso.',
+      why: 'É a linha de base antes de abrir chats adicionais em paralelo.',
+      how: 'Compare este tempo com o horário de renovação do ciclo para saber se você já está no limite.',
+    },
+    th_runway_proj: {
+      title: 'Autonomia projetada',
+      what: 'Quanto tempo a cota passa a durar se você abrir os chats extras simulados ao mesmo tempo.',
+      why: 'Chats paralelos multiplicam a velocidade de consumo — aqui você vê o impacto antes de abrir.',
+      how: 'Se cair para muito antes do próximo reset, reduza o paralelismo ou divida entre duas contas.',
+    },
+    th_breach_risk: {
+      title: 'Risco antes do reset',
+      what: 'Chance estimada de a cota zerar antes de o relógio de 5 horas renovar.',
+      why: 'Alerta com antecedência quando o ritmo paralelo vai causar bloqueio temporário.',
+      how: 'Abaixo de 25% é seguro; acima de 60% é quase certo que a cota acabará antes do reset.',
+    },
+    th_cost_est: {
+      title: 'Custo est.',
+      what: 'Valor equivalente estimado em dólar (preço de tabela da API) para executar cada tarefa do lote.',
+      why: 'Serve como referência universal para comparar o peso entre tarefas pequenas e grandes.',
+      how: 'Mesmo em plano por assinatura, tarefas com dólar equivalente maior consomem mais da sua cota.',
+    },
+    th_impact_5h: {
+      title: 'Impacto 5h',
+      what: 'Porcentagem estimada da sua cota de 5 horas que cada tarefa do lote deve consumir.',
+      why: 'Permite somar o lote inteiro e ver se todas as tarefas cabem na sua barra atual.',
+      how: 'Se a soma passar da sua sobra atual, priorize as mais urgentes ou rode parte em outra conta.',
+    },
+    plan_ai_total: {
+      title: 'Análises registradas',
+      what: 'Total de pedidos já analisados pela IA auxiliar para estimar complexidade e risco com mais precisão.',
+      why: 'Quanto mais análises reais registradas, melhor o sistema conhece seu estilo de tarefas.',
+      how: 'Fique de olho na taxa de concluídas: se muitas falharem, cheque sua chave ou provedor em Ajustes.',
+    },
+    plan_ai_calibrating: {
+      title: 'Calibrando o estimador local',
+      what: 'Quantas análises da IA auxiliar estão sendo usadas para ajustar o estimador rápido local (que não gasta tokens extras).',
+      why: 'Com o tempo, o estimador local aprende com a IA e fica preciso quase instantaneamente e de graça.',
+      how: 'Quanto mais categorias calibradas, menos você depende de rodar análise profunda em toda tarefa.',
+    },
+    plan_ai_votes: {
+      title: 'Suas avaliações',
+      what: 'Resumo dos seus votos (útil vs. imprecisa) nas análises feitas pela IA auxiliar.',
+      why: 'Votos negativos impedem que uma estimativa ruim contamine a calibração do estimador local.',
+      how: 'Marque sempre que notar uma previsão fora da realidade — isso limpa o aprendizado automaticamente.',
+    },
+    hist_chart_hours: {
+      title: 'Cota 5h e horas ativas',
+      what: 'Evolução diária de quanto você consumiu da cota de 5h junto com as horas em que realmente esteve ativo no período.',
+      why: 'Mostra seus dias de pico e se o consumo está crescendo mais rápido do que o tempo trabalhado.',
+      how: 'Barras muito altas em dias com poucas horas ativas sinalizam uso intenso de modelos pesados ou chats muito longos.',
+    },
+    hist_chart_savings: {
+      title: 'Economia acumulada no período',
+      what: 'Quanto de cota foi economizado dia a dia graças ao cache e à escolha adequada de modelos.',
+      why: 'Confirma se suas mudanças de hábito (como usar /compact e modelos econômicos) estão dando resultado.',
+      how: 'Quanto mais constante e alta a curva verde, melhor você está esticando sua assinatura.',
+    },
+    hist_chart_mix: {
+      title: 'Mix de modelos e 1ª tentativa',
+      what: 'Distribuição entre modelos leves, intermediários e pesados no período, junto com a taxa de acerto de primeira.',
+      why: 'Mostra o equilíbrio entre economia e qualidade — usar só modelo pesado gasta muito; usar só leve pode gerar retrabalho.',
+      how: 'O ponto doce é ter boa parte em modelos econômicos/intermediários mantendo o acerto de 1ª acima de 80–85%.',
+    },
+    hist_adj_patterns: {
+      title: 'Ajustes e erros mais comuns',
+      what: 'Agrupamento automático do que causou retrabalho nas tarefas marcadas "Com ajuste" — separando erro de modelo, falta de instrução, ambiente ou rede.',
+      why: 'Nem todo erro é culpa do modelo: muitas vezes uma regra mais clara no prompt ou um ajuste no ambiente elimina o problema de vez.',
+      how: 'Abra o painel para ver os motivos mais frequentes e descobrir se vale melhorar uma instrução ou trocar o modelo.',
+    },
+    th_hist_cost: {
+      title: 'Cota 5h / $',
+      what: 'Quanto aquela tarefa consumiu da sua barra de 5 horas (em %) e o valor equivalente em dólar.',
+      why: 'Ajuda a identificar rapidamente quais tarefas foram caras e por quê.',
+      how: 'Clique na linha para expandir os detalhes de contexto, duração, chamadas e eventuais erros.',
+    },
+    th_hist_result: {
+      title: 'Resultado',
+      what: 'Indica se a tarefa terminou limpa ("1ª tentativa") ou se precisou de correções/erros no meio ("Com ajuste").',
+      why: 'Permite separar o que fluiu bem do que gerou desperdício de cota.',
+      how: 'Use os botões de positivo/negativo ao lado para ensinar o sistema se a escolha de modelo funcionou bem para você.',
+    },
+    th_cal_pool: {
+      title: 'Pool / Ciclo',
+      what: 'Indica qual barra foi conferida: Gemini ou Claude/GPT, e se foi o ciclo curto (5h) ou o semanal (7 dias).',
+      why: 'Cada barra se renova e consome de forma independente.',
+      how: 'Conferir ambas de vez em quando mantém as previsões de autonomia muito mais exatas.',
+    },
+    th_cal_source: {
+      title: 'Origem',
+      what: 'Como o registro entrou no sistema: conferência manual sua, leitura automática ou reset detectado.',
+      why: 'Permite rastrear o que foi medido direto no painel oficial vs. estimado automaticamente.',
+      how: 'Registros manuais funcionam como âncora para calibrar o motor de estimativa.',
+    },
+    th_cal_before_after: {
+      title: 'Antes → Agora',
+      what: 'Compara quanto o AGY Pulse achava que você tinha de cota antes da conferência com o valor real que você informou.',
+      why: 'Mostra na hora o tamanho da diferença para que o sistema corrija a calibração.',
+      how: 'Quanto mais próximos forem os dois números, mais afiado está o cálculo automático.',
+    },
+    th_cal_accuracy: {
+      title: 'Acertividade',
+      what: 'Quão perto a estimativa automática chegou do valor real que você conferiu (100% = cravou exatamente).',
+      why: 'Serve para você saber se pode confiar de olhos fechados na barra estimada entre uma conferência e outra.',
+      how: 'Acima de 90% está muito preciso. Se aparecer baixa após uma mudança de plano, mais 1 ou 2 conferências realinham o cálculo.',
+    },
+    diag_waste: {
+      title: 'Desperdício de cota (30d)',
+      what: 'Parcela da sua cota nos últimos 30 dias que foi gasta em retrabalho, erros de ferramentas, contexto inchado ou modelo forte demais para tarefa simples.',
+      why: 'Mostra quanto de cota você pode "ganhar de graça" apenas ajustando hábitos, sem pagar plano maior.',
+      how: 'Abaixo de 20% é muito eficiente. Acima de 30% (amarelo), veja em Contexto onde exatamente a cota está vazando.',
+    },
+    diag_model_health: {
+      title: 'Saúde dos modelos',
+      what: 'Monitoramento automático de latência, taxa de erros e calibração dos modelos que você mais usa.',
+      why: 'Avisa rapidamente se algum modelo começou a falhar mais do que o normal ou ficou lento.',
+      how: '"Estável" significa tudo normal. Se aparecer alerta, abra a subaba Saúde dos Modelos para ver qual modelo piorou.',
+    },
+    diag_current_chat: {
+      title: 'Chat atual (Consultor)',
+      what: 'Recomendação prática para a conversa que você está usando agora: Continuar, rodar /compact ou abrir Novo Chat.',
+      why: 'Evita tanto compactar cedo demais (sem necessidade) quanto estourar o contexto e perder qualidade.',
+      how: 'Olhe o selo colorido e o tamanho em tokens logo abaixo para decidir na hora.',
+    },
+    diag_turn0_fixed: {
+      title: 'Custo fixo inicial (Turn-0)',
+      what: 'Quantidade de tokens carregada automaticamente em toda conversa antes mesmo de você mandar a primeira mensagem (regras, skills e ferramentas).',
+      why: 'Esse peso fixo vai junto em todos os turnos; se estiver gigante, todo chat já nasce caro.',
+      how: 'Quanto menor melhor. Se ocupar uma fatia muito grande do chat, vale desativar MCPs ou regras que você quase não usa.',
+    },
+    diag_turn0_mcp: {
+      title: 'Ferramentas & MCP',
+      what: 'Espaço de memória ocupado pelas descrições de ferramentas e servidores MCP ativos neste chat.',
+      why: 'Cada servidor MCP conectado adiciona dezenas de definições que consomem tokens de entrada.',
+      how: 'Se estiver muito alto (ex.: >20k tokens), manter só os MCPs essenciais no dia a dia economiza cota em todo chat.',
+    },
+    diag_turn0_rules: {
+      title: 'Regras, Skills & Sistema',
+      what: 'Tokens usados pelas instruções globais, regras do projeto (AGENTS.md) e catálogo de skills carregadas.',
+      why: 'Instruções claras reduzem erros, mas regras gigantes e redundantes pesam em todas as mensagens.',
+      how: 'Mantenha instruções enxutas e diretas: melhor qualidade com menos custo fixo.',
+    },
+    th_rot_limit: {
+      title: 'Limite seguro',
+      what: 'Tamanho de contexto até onde este modelo mantém taxa baixa de erros no seu próprio histórico.',
+      why: 'Mesmo que um modelo aceite 1 milhão de tokens, a qualidade costuma cair bem antes disso.',
+      how: 'Use este número como referência prática para rodar /compact ou iniciar chat novo.',
+    },
+    th_rot_err_low: {
+      title: 'Erros/100 tools ≤150k',
+      what: 'Taxa de falhas em chamadas de ferramentas enquanto o chat ainda está leve (até 150 mil tokens).',
+      why: 'Serve de referência base para saber como o modelo se comporta com a cabeça "fresca".',
+      how: 'Quanto mais próximo de 0%, melhor.',
+    },
+    th_rot_err_high: {
+      title: 'Erros/100 tools >150k',
+      what: 'Taxa de falhas em chamadas de ferramentas quando o chat passa de 150 mil tokens.',
+      why: 'Comprova na prática se aquele modelo perde precisão quando a conversa fica muito comprida (context rot).',
+      how: 'Se este número for bem maior que o da coluna ≤150k, compacte antes de 150k sempre que usar esse modelo.',
+    },
+    th_rot_samples: {
+      title: 'Amostras',
+      what: 'Quantas tarefas reais entram no cálculo desta linha.',
+      why: 'Poucas amostras (ex.: 1–3) ainda podem oscilar bastante; muitas amostras dão um retrato fiel.',
+      how: 'Acima de 10 amostras o indicador já é bem confiável.',
+    },
+    diag_commit_rate: {
+      title: 'Entregas com commit',
+      what: 'Porcentagem das tarefas que resultaram em código salvo (commit no Git).',
+      why: 'Ajuda a separar sessões de exploração/dúvidas das sessões que viraram entrega concreta.',
+      how: 'Não precisa ser 100% (pesquisa e planejamento não geram commit), mas quedas bruscas podem sinalizar tarefas travadas.',
+    },
+    diag_quota_commit: {
+      title: 'Cota por commit',
+      what: 'Quanto de cota de 5h você gastou, em média, para produzir cada commit entregue.',
+      why: 'É um ótimo termômetro de eficiência real: custo por entrega pronta.',
+      how: 'Se cair ao longo das semanas mantendo a qualidade, seu fluxo com os agentes está ficando mais produtivo.',
+    },
+    diag_fatigue: {
+      title: 'Fadiga na sessão atual',
+      what: 'Indicador estimado de desgaste na sessão contínua atual, combinando tempo seguido trabalhando e aumento recente de erros.',
+      why: 'Em sessões muito longas sem pausa, prompts ficam menos claros e a taxa de retrabalho sobe.',
+      how: '"Baixa" = ritmo fresco; "Alta" = vale fazer uma pausa curta ou abrir um chat limpo antes de encarar algo complexo.',
+    },
+    diag_adherence: {
+      title: 'Aderência / Uso de modelos econômicos',
+      what: 'Porcentagem de tarefas em que você seguiu a recomendação do roteador ou usou modelos mais econômicos em vez de ir direto no topo.',
+      why: 'Mostra o quanto você está aproveitando o roteamento inteligente no dia a dia.',
+      how: 'Quanto maior, mais você protege sua cota semanal sem abrir mão de qualidade.',
+    },
+    diag_observed_quota: {
+      title: 'Cota observada / Baseline T1',
+      what: 'Total de cota consumida nas tarefas analisadas (ou quanto teria custado se tudo tivesse sido feito no modelo mais caro).',
+      why: 'Serve de base de comparação para medir a economia real logo ao lado.',
+      how: 'Compare diretamente com o card de Economia ao lado para ver o tamanho do ganho.',
+    },
+    diag_potential_savings: {
+      title: 'Cota economizada / Economia potencial',
+      what: 'Quanto de cota você já poupou (ou ainda pode poupar) seguindo as sugestões de modelo mais adequadas a cada tarefa.',
+      why: 'Transforma as recomendações do Pulse em ganho concreto de tempo livre na sua assinatura.',
+      how: 'Se houver muita economia potencial sobrando, dê uma olhada no Guia de Modelos na aba Planejar.',
+    },
+    planejar_pareto: {
+      title: 'Mapa de eficiência (Custo × Acerto)',
+      what: 'Compara todos os modelos lado a lado cruzando quanto cada tarefa custa (eixo horizontal) com a chance de acertar de primeira (eixo vertical).',
+      why: 'Mostra de relance se um modelo caro realmente acerta mais — ou se existe um mais barato na linha pontilhada (fronteira ideal) que entrega quase o mesmo resultado.',
+      how: 'Busque pontos no canto superior esquerdo (Zona ideal). Passe o mouse ou clique em um ponto para comparar com o recomendado, filtre pela legenda ou alterne entre Zoom e escala 0–100%.',
+    },
+  };
+
   ns.copy = {
     TAB_MIGRATION,
+    TOOLTIPS,
     humanizeArchetype,
     humanizeTier,
     humanizeLambda,
     humanizeReset,
     humanizeRunway,
+    humanizeWeeklyRunway,
     humanizeAccuracy,
   };
 })();
@@ -900,6 +1313,246 @@
     return { active: [], history: [], unreadCount: 0, raw: {} };
   }
 
+  function tipAttr(key) {
+    const k = String(key || '').trim();
+    if (!k) return '';
+    return ` data-tip="${esc(k)}"`;
+  }
+
+  function tipMark() {
+    return '<span class="p-tip-i" aria-hidden="true">i</span>';
+  }
+
+  function thTip(label, key) {
+    const k = String(key || '').trim();
+    if (!k) return `<th>${label}</th>`;
+    return `<th class="p-th-tip" data-tip="${esc(k)}" tabindex="0"><span class="p-th-tip-in">${label}${tipMark()}</span></th>`;
+  }
+
+  let _tooltipsInitDone = false;
+
+  function initTooltips() {
+    if (_tooltipsInitDone || typeof document === 'undefined' || !document.body) return;
+    _tooltipsInitDone = true;
+
+    let pop = document.getElementById('p-tooltip-pop');
+    if (!pop) {
+      pop = document.createElement('div');
+      pop.id = 'p-tooltip-pop';
+      pop.className = 'p-tooltip-pop';
+      pop.setAttribute('role', 'tooltip');
+      pop.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(pop);
+    }
+
+    let activeEl = null;
+    let pinned = false;
+    let openTimer = null;
+    let closeTimer = null;
+
+    function clearTimers() {
+      if (openTimer) { clearTimeout(openTimer); openTimer = null; }
+      if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+    }
+
+    function lookupSpec(el) {
+      if (!el) return null;
+      const key = String(el.getAttribute('data-tip') || '').trim();
+      const dict = ns.copy && ns.copy.TOOLTIPS ? ns.copy.TOOLTIPS : null;
+      if (key && dict && dict[key]) return dict[key];
+      const inline = String(el.getAttribute('data-tip-text') || '').trim();
+      if (inline) return { title: String(el.getAttribute('data-tip-title') || 'Explicação'), what: inline };
+      return null;
+    }
+
+    function positionPop(targetEl) {
+      if (!targetEl || !pop) return;
+      const rect = targetEl.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        hideNow();
+        return;
+      }
+      const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 768;
+      const margin = 10;
+      const gap = 8;
+
+      pop.style.left = '0px';
+      pop.style.top = '0px';
+      const pr = pop.getBoundingClientRect();
+      const pw = pr.width || 320;
+      const ph = pr.height || 140;
+
+      let left = rect.left + (rect.width - pw) / 2;
+      if (left < margin) left = margin;
+      if (left + pw > vw - margin) left = Math.max(margin, vw - margin - pw);
+
+      const spaceBelow = vh - rect.bottom - margin;
+      const spaceAbove = rect.top - margin;
+      let top;
+      if (spaceBelow >= ph + gap || spaceBelow >= spaceAbove) {
+        top = Math.min(vh - margin - ph, rect.bottom + gap);
+      } else {
+        top = Math.max(margin, rect.top - ph - gap);
+      }
+      if (top < margin) top = margin;
+
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(top)}px`;
+    }
+
+    function showFor(targetEl, isPinned) {
+      clearTimers();
+      const spec = lookupSpec(targetEl);
+      if (!spec) return;
+
+      if (activeEl && activeEl !== targetEl) {
+        activeEl.classList.remove('is-tip-open');
+        activeEl.removeAttribute('aria-describedby');
+      }
+      activeEl = targetEl;
+      pinned = Boolean(isPinned);
+      activeEl.classList.add('is-tip-open');
+      activeEl.setAttribute('aria-describedby', 'p-tooltip-pop');
+
+      let rows = '';
+      if (spec.what) {
+        rows += `<div class="p-tooltip-row"><span class="p-tooltip-k">O que é</span><span class="p-tooltip-v">${esc(spec.what)}</span></div>`;
+      }
+      if (spec.why) {
+        rows += `<div class="p-tooltip-row"><span class="p-tooltip-k">Por que importa</span><span class="p-tooltip-v">${esc(spec.why)}</span></div>`;
+      }
+      if (spec.how) {
+        rows += `<div class="p-tooltip-row"><span class="p-tooltip-k">Como ler</span><span class="p-tooltip-v">${esc(spec.how)}</span></div>`;
+      }
+
+      pop.innerHTML =
+        `<div class="p-tooltip-head">` +
+          `<span class="p-tooltip-title">${esc(spec.title || '')}</span>` +
+          `<button type="button" class="p-tooltip-close" aria-label="Fechar explicação">×</button>` +
+        `</div>` +
+        `<div class="p-tooltip-rows">${rows}</div>`;
+
+      pop.setAttribute('aria-hidden', 'false');
+      pop.classList.add('is-open');
+      positionPop(targetEl);
+    }
+
+    function hideNow() {
+      clearTimers();
+      if (activeEl) {
+        activeEl.classList.remove('is-tip-open');
+        activeEl.removeAttribute('aria-describedby');
+      }
+      activeEl = null;
+      pinned = false;
+      pop.classList.remove('is-open');
+      pop.setAttribute('aria-hidden', 'true');
+    }
+
+    function scheduleClose() {
+      if (pinned) return;
+      if (closeTimer) clearTimeout(closeTimer);
+      closeTimer = setTimeout(() => {
+        if (!pinned) hideNow();
+      }, 170);
+    }
+
+    function isInteractiveChild(node, triggerEl) {
+      if (!node || node === triggerEl) return false;
+      const inter = node.closest('button, a, input, select, textarea, summary, [role="button"]');
+      return Boolean(inter && inter !== triggerEl && triggerEl.contains(inter));
+    }
+
+    document.addEventListener('pointerover', (e) => {
+      if (e.pointerType === 'touch') return;
+      if (pop.contains(e.target)) {
+        if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+        return;
+      }
+      const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+      if (!trigger) return;
+      if (isInteractiveChild(e.target, trigger)) return;
+      if (activeEl === trigger && pop.classList.contains('is-open')) {
+        if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+        return;
+      }
+      clearTimers();
+      openTimer = setTimeout(() => {
+        showFor(trigger, false);
+      }, 115);
+    }, true);
+
+    document.addEventListener('pointerout', (e) => {
+      if (e.pointerType === 'touch') return;
+      const rel = e.relatedTarget;
+      if (rel && (pop.contains(rel) || (activeEl && activeEl.contains(rel)))) return;
+      if (activeEl && (e.target === activeEl || activeEl.contains(e.target) || pop.contains(e.target))) {
+        scheduleClose();
+      } else if (openTimer) {
+        clearTimeout(openTimer);
+        openTimer = null;
+      }
+    }, true);
+
+    document.addEventListener('click', (e) => {
+      if (e.target && e.target.closest && e.target.closest('.p-tooltip-close')) {
+        e.stopPropagation();
+        hideNow();
+        return;
+      }
+      if (pop.contains(e.target)) return;
+      const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+      if (trigger) {
+        if (isInteractiveChild(e.target, trigger)) return;
+        if (activeEl === trigger && pinned && pop.classList.contains('is-open')) {
+          hideNow();
+        } else {
+          showFor(trigger, true);
+        }
+        return;
+      }
+      if (activeEl) hideNow();
+    });
+
+    document.addEventListener('focusin', (e) => {
+      const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+      if (trigger && trigger === e.target) {
+        showFor(trigger, false);
+      }
+    });
+
+    document.addEventListener('focusout', (e) => {
+      if (activeEl && e.target === activeEl && !pinned) {
+        scheduleClose();
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && activeEl) {
+        hideNow();
+      }
+    });
+
+    window.addEventListener('scroll', () => {
+      if (activeEl && pop.classList.contains('is-open')) {
+        const r = activeEl.getBoundingClientRect();
+        const vh = window.innerHeight || 768;
+        if (r.bottom < 0 || r.top > vh) {
+          hideNow();
+        } else {
+          positionPop(activeEl);
+        }
+      }
+    }, true);
+
+    window.addEventListener('resize', () => {
+      if (activeEl && pop.classList.contains('is-open')) {
+        positionPop(activeEl);
+      }
+    });
+  }
+
   ns.core = {
     esc,
     fmtK,
@@ -917,6 +1570,10 @@
     modelLabel,
     getAccountQuotaWindows,
     getNotificationLists,
+    tipAttr,
+    tipMark,
+    thTip,
+    initTooltips,
   };
 })();
 
@@ -988,23 +1645,23 @@
 
         <!-- 4 KPIs ESSENCIAIS -->
         <section id="hoje-kpi-grid" class="p-grid-4" aria-label="Resumo geral">
-          <div class="p-panel p-panel-compact">
-            <div class="p-subtle" style="font-size:12px">Horas ativas (30d)</div>
+          <div class="p-panel p-panel-compact" data-tip="kpi_active_hours" tabindex="0">
+            <div class="p-subtle p-tip-lbl" style="font-size:12px">Horas ativas (30d)<span class="p-tip-i" aria-hidden="true">i</span></div>
             <div id="kpi-active-hours" class="p-kpi-val tabular">—</div>
             <div id="kpi-active-sub" class="p-muted" style="font-size:12px;margin-top:2px">Sem contar pausas &gt; 10 min</div>
           </div>
-          <div class="p-panel p-panel-compact">
-            <div class="p-subtle" style="font-size:12px">Economia acumulada</div>
+          <div class="p-panel p-panel-compact" data-tip="kpi_savings" tabindex="0">
+            <div class="p-subtle p-tip-lbl" style="font-size:12px">Economia acumulada<span class="p-tip-i" aria-hidden="true">i</span></div>
             <div id="kpi-savings" class="p-kpi-val tabular p-tone-ok">—</div>
             <div id="kpi-savings-sub" class="p-muted tabular" style="font-size:12px;margin-top:2px">Ciclos de 5h poupados</div>
           </div>
-          <div class="p-panel p-panel-compact">
-            <div class="p-subtle" style="font-size:12px">Reaproveitamento de cache</div>
+          <div class="p-panel p-panel-compact" data-tip="kpi_cache" tabindex="0">
+            <div class="p-subtle p-tip-lbl" style="font-size:12px">Reaproveitamento de cache<span class="p-tip-i" aria-hidden="true">i</span></div>
             <div id="kpi-cache" class="p-kpi-val tabular">—</div>
             <div id="kpi-cache-sub" class="p-muted" style="font-size:12px;margin-top:2px">Respostas mais rápidas e baratas</div>
           </div>
-          <div class="p-panel p-panel-compact">
-            <div class="p-subtle" style="font-size:12px">Acerto de primeira</div>
+          <div class="p-panel p-panel-compact" data-tip="kpi_first_pass" tabindex="0">
+            <div class="p-subtle p-tip-lbl" style="font-size:12px">Acerto de primeira<span class="p-tip-i" aria-hidden="true">i</span></div>
             <div id="kpi-first-pass" class="p-kpi-val tabular">—</div>
             <div id="kpi-first-pass-sub" class="p-muted tabular" style="font-size:12px;margin-top:2px">Tarefas sem retrabalho</div>
           </div>
@@ -1021,9 +1678,9 @@
 
         <!-- CHAT ATUAL + ÚLTIMAS TAREFAS (2 painéis lado a lado como no mockup) -->
         <div id="hoje-chat" class="p-grid-2">
-          <section class="p-panel p-stack">
+          <section class="p-panel p-stack" data-tip="chat_context">
             <div class="p-row-between">
-              <h3 class="p-panel-title-sm">Chat atual · Memória de contexto</h3>
+              <h3 class="p-panel-title-sm p-tip-lbl">Chat atual · Memória de contexto<span class="p-tip-i" aria-hidden="true">i</span></h3>
               <span id="chat-ctx-pill" class="p-pill p-pill-neutral tabular">—</span>
             </div>
 
@@ -1044,16 +1701,16 @@
             </div>
 
             <div class="p-grid-3" style="gap:10px">
-              <div class="p-sub" style="padding:10px 12px">
-                <div class="p-subtle" style="font-size:12px">Compactações</div>
+              <div class="p-sub" style="padding:10px 12px" data-tip="chat_compactions" tabindex="0">
+                <div class="p-subtle p-tip-lbl" style="font-size:12px">Compactações<span class="p-tip-i" aria-hidden="true">i</span></div>
                 <div id="chat-kpi-compactions" class="tabular" style="font-size:16px;font-weight:600;margin-top:2px">0</div>
               </div>
-              <div class="p-sub" style="padding:10px 12px">
-                <div class="p-subtle" style="font-size:12px">Cache</div>
+              <div class="p-sub" style="padding:10px 12px" data-tip="chat_cache" tabindex="0">
+                <div class="p-subtle p-tip-lbl" style="font-size:12px">Cache<span class="p-tip-i" aria-hidden="true">i</span></div>
                 <div id="chat-kpi-cache" class="tabular" style="font-size:16px;font-weight:600;margin-top:2px">—</div>
               </div>
-              <div class="p-sub" style="padding:10px 12px">
-                <div class="p-subtle" style="font-size:12px">Economia</div>
+              <div class="p-sub" style="padding:10px 12px" data-tip="chat_savings" tabindex="0">
+                <div class="p-subtle p-tip-lbl" style="font-size:12px">Economia<span class="p-tip-i" aria-hidden="true">i</span></div>
                 <div id="chat-kpi-cost" class="tabular p-tone-ok" style="font-size:16px;font-weight:600;margin-top:2px">$0.00</div>
               </div>
             </div>
@@ -1062,7 +1719,7 @@
           <section class="p-panel p-stack">
             <div class="p-row-between">
               <h3 class="p-panel-title-sm">Últimas tarefas deste chat</h3>
-              <span class="p-subtle" style="font-size:12px">Impacto na cota 5h</span>
+              <span class="p-subtle p-tip-lbl" style="font-size:12px" data-tip="chat_recent_impact" tabindex="0">Impacto na cota 5h<span class="p-tip-i" aria-hidden="true">i</span></span>
             </div>
             <div id="chat-task-list" class="p-stack-sm"></div>
           </section>
@@ -1239,6 +1896,106 @@
         pinBtn.setAttribute('aria-pressed', ctx.state.chatPinned ? 'true' : 'false');
         pinBtn.classList.toggle('p-btn-soft', ctx.state.chatPinned);
         pinBtn.textContent = ctx.state.chatPinned ? 'Fixado' : 'Fixar';
+        return;
+      }
+
+      const copyCompactBtn = ev.target.closest('[data-copy-handoff]');
+      if (copyCompactBtn) {
+        const text = '/compact';
+        let copied = false;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          try {
+            await navigator.clipboard.writeText(text);
+            copied = true;
+          } catch (_) {
+            copied = false;
+          }
+        }
+        if (!copied) {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            copied = document.execCommand('copy');
+            document.body.removeChild(ta);
+          } catch (_) {
+            copied = false;
+          }
+        }
+        if (copied) {
+          const origHtml = copyCompactBtn.innerHTML;
+          copyCompactBtn.classList.add('p-btn-soft');
+          copyCompactBtn.innerHTML = `${(ns.icons && ns.icons.svg('check', { size: 13 })) || ''} Copiado!`;
+          setTimeout(() => {
+            if (copyCompactBtn && copyCompactBtn.isConnected) {
+              copyCompactBtn.classList.remove('p-btn-soft');
+              copyCompactBtn.innerHTML = origHtml;
+            }
+          }, 1500);
+          if (ctx.showToast) {
+            ctx.showToast({
+              title: 'Comando /compact copiado',
+              body: 'Cole no campo do chat do Antigravity para resumir a conversa e economizar cota.',
+              tone: 'ok',
+            });
+          }
+        } else if (ctx.showToast) {
+          ctx.showToast({
+            title: 'Não foi possível copiar automaticamente',
+            body: 'Digite /compact diretamente no chat do Antigravity.',
+            tone: 'warn',
+          });
+        }
+        return;
+      }
+
+      const snoozeBtn = ev.target.closest('[data-snooze-chat]');
+      if (snoozeBtn && ctx.transport && ctx.transport.snoozeChat) {
+        const convId = String(snoozeBtn.getAttribute('data-snooze-chat') || '').trim();
+        if (!convId) return;
+        const currentlySnoozed = snoozeBtn.getAttribute('data-snoozed') === '1';
+        const nextSnooze = !currentlySnoozed;
+        const prevMap = Object.assign({}, (ctx.state && ctx.state.settings && ctx.state.settings.snoozedConversations) || {});
+        const nextMap = Object.assign({}, prevMap);
+        const optimisticUntil = nextSnooze ? new Date(Date.now() + 4 * 3600 * 1000).toISOString() : '';
+        if (nextSnooze) {
+          nextMap[convId] = optimisticUntil;
+        } else {
+          delete nextMap[convId];
+        }
+        if (!ctx.state.settings) ctx.state.settings = {};
+        ctx.state.settings.snoozedConversations = nextMap;
+        snoozeBtn.disabled = true;
+        snoozeBtn.classList.add('is-busy');
+        _renderV2ChatControls(ctx, root, ctx.state && ctx.state.chatState ? ctx.state.chatState : { conversation_id: convId });
+        try {
+          const res = await ctx.transport.snoozeChat({ conversation_id: convId, snooze: nextSnooze, hours: 4 });
+          if (res && res.until_iso && nextSnooze) {
+            ctx.state.settings.snoozedConversations[convId] = res.until_iso;
+          }
+          if (ctx.showToast) {
+            ctx.showToast(
+              nextSnooze
+                ? { title: 'Avisos de modelo silenciados por 4h', body: 'Este chat não exibirá sugestões de troca de modelo nas próximas 4 horas.', tone: 'ok' }
+                : { title: 'Avisos de modelo reativados', body: 'Voltará a receber sugestões automáticas de modelo neste chat.', tone: 'ok' }
+            );
+          }
+          if (ctx.rerender) ctx.rerender();
+        } catch (err) {
+          ctx.state.settings.snoozedConversations = prevMap;
+          if (ctx.rerender) ctx.rerender();
+          if (ctx.showToast) {
+            ctx.showToast({ title: 'Erro ao atualizar preferência', body: String((err && err.message) || err || 'Tente novamente.'), tone: 'danger' });
+          }
+        } finally {
+          snoozeBtn.disabled = false;
+          snoozeBtn.classList.remove('is-busy');
+        }
+        return;
       }
     });
 
@@ -1359,6 +2116,16 @@
     }
 
     const defaultColors = ['var(--brand)', 'var(--ok)', 'var(--ink-3)'];
+    const activeWinsRef = core.getAccountQuotaWindows(globalState, activeId, pool);
+    const activeRwRef = predRunway[pool] || null;
+    const activeWkPctRef = activeWinsRef.winWeekly && activeWinsRef.winWeekly.estimated_remaining_pct != null
+      ? Number(activeWinsRef.winWeekly.estimated_remaining_pct)
+      : NaN;
+    const activeWkDaysRef = activeRwRef ? Number(activeRwRef.weekly_days_to_exhaust_p50 || 0) : 0;
+    const fallbackWeeklyDaysPer100 = (activeWkDaysRef > 0 && Number.isFinite(activeWkPctRef) && activeWkPctRef > 0)
+      ? (activeWkDaysRef / (activeWkPctRef / 100))
+      : 0;
+
     grid.innerHTML = accounts.map((acc, idx) => {
       const accId = acc.id || acc.account_id || '';
       const accName = acc.label || acc.display_name || acc.name || accId || 'Conta';
@@ -1374,6 +2141,9 @@
       const resetW = copy.humanizeReset(winW);
       const rwObj = isActive ? (predRunway[pool] || null) : null;
       const rwInfo = copy.humanizeRunway(rwObj, win5h);
+      const wkRwInfo = copy.humanizeWeeklyRunway
+        ? copy.humanizeWeeklyRunway(rwObj, winW, fallbackWeeklyDaysPer100)
+        : { text: '', tone: 'neutral' };
       const blockedByWeekly = Boolean(win5h.blocked_by_weekly);
       const raw5hPct = win5h.raw_estimated_remaining_pct != null ? Number(win5h.raw_estimated_remaining_pct) : pct5h;
       const tone5h = blockedByWeekly ? 'danger' : (rwInfo.tone === 'danger' ? 'danger' : rwInfo.tone === 'warn' ? 'warn' : _toneClass(pct5h));
@@ -1383,6 +2153,7 @@
         : reset5h.text;
       const w5Fill = tone5h === 'danger' ? 'var(--danger)' : tone5h === 'warn' ? 'var(--warn)' : 'var(--ok)';
       const wkFill = Number.isFinite(pctW) && pctW <= 0 ? 'var(--danger)' : (isActive ? 'var(--brand)' : 'var(--ok)');
+      const wkRwColor = wkRwInfo.tone === 'danger' ? 'var(--danger)' : (wkRwInfo.tone === 'warn' ? 'var(--warn)' : 'var(--ink-2)');
 
       return `
         <article class="p-acc ${isActive ? 'is-active' : ''}">
@@ -1434,6 +2205,7 @@
                 <div class="p-bar p-bar-sm">
                   <div class="p-bar-fill" style="width:${Number.isFinite(pctW) ? Math.max(0, Math.min(100, pctW)) : 0}%;background:${wkFill}"></div>
                 </div>
+                ${wkRwInfo.text ? `<div class="tabular" style="font-size:11.5px;color:${wkRwColor};margin-top:2px">${core.esc(wkRwInfo.text)}</div>` : ''}
               </button>
             </div>
           </div>
@@ -1744,51 +2516,65 @@
     }
   }
 
+  function _getChatSnoozeUntil(ctx, convId) {
+    if (!convId) return null;
+    const map = (ctx && ctx.state && ctx.state.settings && ctx.state.settings.snoozedConversations)
+      || (ctx && ctx.state && ctx.state.global && ctx.state.global.settings && ctx.state.global.settings.snoozedConversations)
+      || null;
+    if (!map || typeof map !== 'object') return null;
+    const raw = map[convId];
+    if (!raw) return null;
+    const dt = new Date(String(raw));
+    if (Number.isNaN(dt.getTime()) || dt.getTime() <= Date.now()) return null;
+    return dt;
+  }
+
   function _renderV2ChatControls(ctx, root, chatState) {
     const view = root.querySelector('[data-view="hoje"]');
     if (!view) return;
     let bar = view.querySelector('#v2-chat-consultant');
     if (!bar) {
-      bar = document.createElement('div');
+      bar = document.createElement('section');
       bar.id = 'v2-chat-consultant';
-      bar.className = 'p-card p-row-between';
-      bar.style.marginTop = '12px';
+      bar.className = 'p-panel p-panel-compact p-row-between';
+      bar.setAttribute('aria-label', 'Ações rápidas do chat atual');
       view.appendChild(bar);
     }
-    const convId = (chatState && (chatState.conversation_id || chatState.chat_id)) || '';
-    let turn0 = Number((chatState && chatState.turn0_tokens) || 0);
-    const cr = chatState && chatState.contextReport && !chatState.contextReport.error ? chatState.contextReport : null;
+    const core = ns.core;
+    const activeChat = (chatState && chatState.conversation_id ? chatState : null)
+      || (ctx && ctx.state && ctx.state.global && (ctx.state.global.latest_chat || ctx.state.global.active_chat))
+      || {};
+    const convId = String(activeChat.conversation_id || activeChat.chat_id || activeChat.id || '').trim();
+    let turn0 = Number(activeChat.turn0_tokens || 0);
+    const cr = activeChat.contextReport && !activeChat.contextReport.error ? activeChat.contextReport : null;
     if (!turn0 && cr && Array.isArray(cr.categories)) {
       const fixedKeys = { system_prompt: 1, system_tools: 1, rules: 1, skills: 1, subagents: 1, plugins: 1, mcp_tools: 1 };
       turn0 = cr.categories.reduce((acc, c) => acc + (fixedKeys[c.key] ? Number(c.tokens || 0) : 0), 0);
     }
-    bar.innerHTML =
-      '<div class="p-row" style="gap:8px;flex-wrap:wrap">' +
-      '<span class="p-pill p-pill-neutral">Peso Turn-0: ' + ns.core.fmtK(turn0) + '</span>' +
-      '<button type="button" class="p-btn p-btn-xs" data-copy-handoff="1">' + ((ns.icons && ns.icons.svg('copy', { size: 13 })) || '') + ' Copiar Handoff (/compact)</button>' +
-      '</div>' +
-      '<button type="button" class="p-btn p-btn-xs" data-snooze-chat="' + ns.core.esc(convId) + '">Manter modelo neste chat</button>';
-    const copyBtn = bar.querySelector('[data-copy-handoff]');
-    if (copyBtn) {
-      copyBtn.addEventListener('click', () => {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText('/compact').catch(() => {});
-        }
-        if (ctx.showToast) ctx.showToast('Comando /compact copiado', 'ok');
-      });
-    }
-    const snoozeBtn = bar.querySelector('[data-snooze-chat]');
-    if (snoozeBtn) {
-      snoozeBtn.addEventListener('click', () => {
-        if (ctx.transport && ctx.transport.snoozeChat) {
-          ctx.transport.snoozeChat({ conversation_id: convId, snooze: true, hours: 4 }).then(() => {
-            if (ctx.showToast) ctx.showToast('Modelo mantido neste chat por 4h', 'ok');
-          }).catch(() => {
-            if (ctx.showToast) ctx.showToast('Erro ao silenciar recomendação', 'danger');
-          });
-        }
-      });
-    }
+    const turn0Label = turn0 > 0 ? core.fmtK(turn0) : '—';
+    const turn0Tone = turn0 >= 50000 ? 'p-pill-warn' : 'p-pill-neutral';
+    const snoozeUntil = _getChatSnoozeUntil(ctx, convId);
+    const isSnoozed = Boolean(snoozeUntil);
+    const untilClock = snoozeUntil
+      ? snoozeUntil.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+      : '';
+    const snoozeLabel = isSnoozed
+      ? `Avisos silenciados até ${untilClock} · Reativar`
+      : 'Silenciar avisos de modelo (4h)';
+    const sig = `${convId}|${turn0Label}|${turn0Tone}|${isSnoozed ? untilClock : '0'}`;
+    if (bar.dataset.renderSig === sig) return;
+    bar.dataset.renderSig = sig;
+
+    const copyIcon = (ns.icons && ns.icons.svg('copy', { size: 13 })) || '';
+    const tipI = '<span class="p-tip-i" aria-hidden="true">i</span>';
+    bar.innerHTML = `
+      <div class="p-row" style="gap:8px;flex-wrap:wrap;align-items:center">
+        <span class="p-subtle" style="font-size:12px;font-weight:600">Este chat</span>
+        <span class="p-pill ${turn0Tone} p-tip-lbl tabular" data-tip="chat_turn0" tabindex="0">Contexto fixo inicial: ${core.esc(turn0Label)}${tipI}</span>
+        <button type="button" class="p-btn p-btn-xs" data-copy-handoff="1" data-tip="chat_copy_compact">${copyIcon} Copiar /compact</button>
+      </div>
+      <button type="button" class="p-btn p-btn-xs ${isSnoozed ? 'p-btn-soft' : ''}" data-snooze-chat="${core.esc(convId)}" data-snoozed="${isSnoozed ? '1' : '0'}" data-tip="chat_snooze_model" aria-pressed="${isSnoozed ? 'true' : 'false'}" ${convId ? '' : 'disabled'}>${core.esc(snoozeLabel)}</button>
+    `;
   }
 
   function render(ctx, globalState, chatState) {
@@ -1810,6 +2596,18 @@
 (function () {
   'use strict';
   const ns = (window.__AgyPulseInternal = window.__AgyPulseInternal || {});
+
+  const _paretoState = {
+    yScale: 'zoom',
+    xMetric: 'auto',
+    kinds: { single: true, subagents: true, multi: true },
+    selectedId: null,
+    hoveredId: null,
+    lastPoints: [],
+    lastLayout: null,
+    activeArchetypeKey: '',
+    activeArchetypeLabel: '',
+  };
 
   function template() {
     return `
@@ -1840,7 +2638,21 @@
             </div>
 
             <div id="sim-input-single">
-              <textarea id="sim-prompt-text" class="p-textarea" rows="3" aria-label="Descreva o pedido ao agente" placeholder="Descreva ou cole o que pretende pedir ao agente…"></textarea>
+              <div id="sim-dropzone" class="p-sim-dropzone">
+                <div class="p-sim-drop-hint">Solte aqui para anexar (imagem, PDF ou .md)</div>
+                <textarea id="sim-prompt-text" class="p-textarea" rows="3" aria-label="Descreva o pedido ao agente" placeholder="Descreva ou cole (Ctrl+V) o pedido — aceita texto, prints/imagens, PDF e .md…"></textarea>
+                <div id="sim-attachments-list" class="p-sim-att-strip" hidden></div>
+                <div class="p-sim-toolbar">
+                  <div class="p-sim-toolbar-actions">
+                    <button type="button" id="sim-paste-btn" class="p-btn p-btn-xs" title="Cola texto ou print/imagem direto da área de transferência">Colar</button>
+                    <button type="button" id="sim-copy-btn" class="p-btn p-btn-xs" title="Copia o texto do prompt para a área de transferência">Copiar</button>
+                    <button type="button" id="sim-attach-btn" class="p-btn p-btn-xs" title="Opcional: escolher arquivos do computador (imagens, PDF, .md, .txt)">Anexar arquivo</button>
+                    <button type="button" id="sim-clear-atts-btn" class="p-link-btn" style="font-size:11.5px;display:none">Limpar anexos</button>
+                    <input type="file" id="sim-file-input" multiple accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.md,.markdown,.txt" hidden />
+                  </div>
+                  <span id="sim-att-hint" class="p-subtle" style="font-size:11px">Arraste ou dê Ctrl+V · imagens, PDF, .md (até 4 · 2 MB/arq)</span>
+                </div>
+              </div>
             </div>
 
             <div id="sim-input-batch" hidden>
@@ -1929,6 +2741,19 @@
               <span id="sim-status-hint" class="p-subtle" style="font-size:12px">Estimativa pronta · 0 tokens gastos</span>
             </div>
 
+            <div id="sim-refiner-bar" class="p-row-between" style="flex-wrap:wrap;gap:8px;padding-top:2px;border-top:1px solid var(--border-subtle, var(--border))">
+              <div class="p-row" style="gap:8px;flex-wrap:wrap;align-items:center;min-width:0;flex:1">
+                <span class="p-subtle p-tip-lbl" style="font-size:12px;white-space:nowrap" data-tip="plan_sim_refiner_model" tabindex="0">Modelo da IA<span class="p-tip-i" aria-hidden="true">i</span></span>
+                <select id="sim-refiner-model-sel" class="p-select" style="min-width:190px;max-width:320px;height:30px;font-size:12px;padding-top:3px;padding-bottom:3px" aria-label="Modelo usado na análise profunda com IA"></select>
+                <select id="sim-refiner-effort-sel" class="p-select" style="min-width:132px;max-width:190px;height:30px;font-size:12px;padding-top:3px;padding-bottom:3px;display:none" aria-label="Esforço de raciocínio do modelo de IA"></select>
+                <button type="button" id="sim-refiner-refresh-btn" class="p-btn p-btn-xs" title="Atualizar lista de modelos disponíveis no provedor">↻ Modelos</button>
+              </div>
+              <div class="p-row" style="gap:8px;align-items:center">
+                <span id="sim-refiner-provider-badge" class="p-subtle" style="font-size:11.5px"></span>
+                <button type="button" id="sim-refiner-config-btn" class="p-link-btn" style="font-size:11.5px">Ajustes IA</button>
+              </div>
+            </div>
+
             <div id="sim-result-box" class="p-sub p-stack" hidden></div>
           </section>
         </div>
@@ -1970,11 +2795,11 @@
                 <table class="p-table">
                   <thead>
                     <tr>
-                      <th>Modelo</th>
-                      <th>Perfil</th>
-                      <th>Acerto de 1ª</th>
-                      <th>Cota por tarefa</th>
-                      <th>Rendimento / ciclo 5h</th>
+                      <th class="p-th-tip" data-tip="th_model" tabindex="0"><span class="p-th-tip-in">Modelo<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                      <th class="p-th-tip" data-tip="th_profile" tabindex="0"><span class="p-th-tip-in">Perfil<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                      <th class="p-th-tip" data-tip="th_first_pass" tabindex="0"><span class="p-th-tip-in">Acerto de 1ª<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                      <th class="p-th-tip" data-tip="th_quota_per_task" tabindex="0"><span class="p-th-tip-in">Cota por tarefa<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                      <th class="p-th-tip" data-tip="th_yield_5h" tabindex="0"><span class="p-th-tip-in">Rendimento / ciclo 5h<span class="p-tip-i" aria-hidden="true">i</span></span></th>
                     </tr>
                   </thead>
                   <tbody id="bandit-ranking-body" class="tabular"></tbody>
@@ -1983,19 +2808,59 @@
             </div>
           </section>
 
-          <section class="p-panel p-stack">
-            <div class="p-panel-head">
+          <section class="p-panel p-stack" id="pareto-panel">
+            <div class="p-panel-head" style="align-items:flex-start;gap:12px">
               <div>
-                <h3 class="p-panel-title-sm">Mapa de eficiência · Custo × Taxa de acerto</h3>
+                <h3 class="p-panel-title-sm p-tip-lbl" data-tip="planejar_pareto" tabindex="0">Mapa de eficiência · Custo × Taxa de acerto<span class="p-tip-i" aria-hidden="true">i</span></h3>
                 <p class="p-section-sub">Quanto mais para o canto superior esquerdo (menos cota, mais acerto), melhor o custo-benefício.</p>
               </div>
-              <div class="p-row" style="gap:12px;font-size:12px;color:var(--ink-2)">
-                <span><span style="color:var(--brand)">●</span> Agente único</span>
-                <span><span style="color:var(--warn)">◆</span> Com subagentes</span>
-                <span><span style="color:var(--pred)">▲</span> Vários agentes</span>
+              <div class="p-pareto-controls">
+                <div class="p-seg" role="group" aria-label="Métrica de custo no eixo horizontal" id="pareto-x-metric-seg">
+                  <button type="button" class="p-seg-btn active is-active" data-pareto-xmetric="quota">% Cota</button>
+                  <button type="button" class="p-seg-btn" data-pareto-xmetric="usd">US$</button>
+                </div>
+                <div class="p-seg" role="group" aria-label="Escala do eixo de acerto" id="pareto-yscale-seg">
+                  <button type="button" class="p-seg-btn active is-active" data-pareto-yscale="zoom">Zoom</button>
+                  <button type="button" class="p-seg-btn" data-pareto-yscale="full">0–100%</button>
+                </div>
               </div>
             </div>
-            <svg id="pareto-svg" viewBox="0 0 640 190" style="width:100%;height:190px;border-radius:12px;background:var(--surface-2);display:block" role="img" aria-label="Mapa de eficiência de custo por taxa de acerto"></svg>
+
+            <div class="p-pareto-toolbar">
+              <div class="p-pareto-legend" role="group" aria-label="Filtrar por modo de execução" id="pareto-legend">
+                <button type="button" class="p-pareto-chip is-active" data-pareto-kind="single" aria-pressed="true">
+                  <span style="color:var(--brand);font-size:12px;line-height:1">●</span>
+                  <span>Agente único</span>
+                  <span class="p-pareto-chip-cnt" data-pareto-cnt="single">0</span>
+                </button>
+                <button type="button" class="p-pareto-chip is-active" data-pareto-kind="subagents" aria-pressed="true">
+                  <span style="color:var(--warn);font-size:12px;line-height:1">◆</span>
+                  <span>Com subagentes</span>
+                  <span class="p-pareto-chip-cnt" data-pareto-cnt="subagents">0</span>
+                </button>
+                <button type="button" class="p-pareto-chip is-active" data-pareto-kind="multi" aria-pressed="true">
+                  <span style="color:var(--pred);font-size:11px;line-height:1">▲</span>
+                  <span>Vários agentes</span>
+                  <span class="p-pareto-chip-cnt" data-pareto-cnt="multi">0</span>
+                </button>
+              </div>
+              <div class="p-row" style="gap:12px;font-size:11.2px;color:var(--ink-3);flex-wrap:wrap">
+                <span class="p-row" style="gap:5px"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;border:2px solid var(--ok)"></span> Recomendado</span>
+                <span class="p-row" style="gap:5px"><span style="display:inline-block;width:14px;height:0;border-top:2px dashed var(--ok)"></span> Fronteira ideal</span>
+              </div>
+            </div>
+
+            <div class="p-pareto-stage" id="pareto-stage">
+              <svg id="pareto-svg" class="p-pareto-svg" viewBox="0 0 880 310" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Mapa interativo de eficiência de custo por taxa de acerto"></svg>
+              <div id="pareto-popover" class="p-pareto-popover" role="tooltip" aria-hidden="true"></div>
+            </div>
+
+            <div id="pareto-inspector" class="p-pareto-inspector" hidden></div>
+
+            <div class="p-pareto-foot">
+              <span>Tamanho do marcador = volume de amostras · Contorno tracejado = estimativa inicial</span>
+              <span>Passe o mouse ou clique em um ponto (ou linha da tabela acima) para comparar</span>
+            </div>
           </section>
         </div>
 
@@ -2045,9 +2910,27 @@
     `;
   }
 
-  function setSubTab(ctx, subKey) {
+  let _aiHistInFlight = null;
+
+  function _aiHistorySignature(data) {
+    const d = data || {};
+    const st = d.stats || {};
+    const items = Array.isArray(d.items) ? d.items : [];
+    return JSON.stringify([
+      Number(st.total || 0),
+      Number(st.ok_count || 0),
+      Number(st.calibrating_count || 0),
+      Number(st.calibrated_categories || 0),
+      Number(st.positive_count || 0),
+      Number(st.negative_count || 0),
+      items.map((it) => [it.id, it.status, it.user_rating || 0, it.created_at || '']),
+    ]);
+  }
+
+  function setSubTab(ctx, subKey, opts) {
     const root = ctx.root;
     if (!root) return;
+    const options = opts || {};
     const target = subKey === 'models' || subKey === 'runway' || subKey === 'ai_history' ? subKey : 'sim';
     ctx.state.planejarSub = target;
     root.querySelectorAll('[data-planejar-sub]').forEach((btn) => {
@@ -2060,39 +2943,74 @@
       panel.hidden = panel.getAttribute('data-planejar-panel') !== target;
     });
     if (target === 'ai_history') {
-      _loadAiHistory(ctx, root);
+      if (ctx.state._aiHistoryLoaded && ctx.state.aiHistory) {
+        _renderAiHistory(ctx, root);
+      }
+      if (!options.fromRender || !ctx.state._aiHistoryLoaded || ctx.state._aiHistoryDirty) {
+        if (!ctx.state._aiHistoryLoaded || ctx.state._aiHistoryDirty || options.force) {
+          _loadAiHistory(ctx, root, { force: Boolean(options.force) });
+        }
+      }
     }
   }
 
-  async function _loadAiHistory(ctx, root) {
+  async function _loadAiHistory(ctx, root, opts) {
+    const options = opts || {};
     const listEl = root.querySelector('#ai-hist-list');
     if (!ctx.transport || !ctx.transport.listAiAnalyses) return;
-    if (listEl && !ctx.state._aiHistoryLoaded) {
+    if (_aiHistInFlight && !options.force) return _aiHistInFlight;
+    if (listEl && !ctx.state._aiHistoryLoaded && !listEl.children.length) {
       listEl.innerHTML = '<div class="p-muted" style="font-size:12px">Carregando histórico de análises IA...</div>';
     }
-    try {
-      const data = await ctx.transport.listAiAnalyses(40);
-      ctx.state.aiHistory = data || { items: [], stats: {} };
-      ctx.state._aiHistoryLoaded = true;
-      _renderAiHistory(ctx, root);
-    } catch (_err) {
-      if (listEl) listEl.innerHTML = '<div class="p-muted" style="font-size:12px">Não foi possível carregar o histórico de análises IA.</div>';
+    const refreshBtn = options.buttonEl || null;
+    const origBtnText = refreshBtn ? refreshBtn.textContent : '';
+    if (refreshBtn) {
+      refreshBtn.disabled = true;
+      refreshBtn.classList.add('is-busy');
+      refreshBtn.textContent = 'Atualizando…';
     }
+    const job = (async () => {
+      try {
+        const data = await ctx.transport.listAiAnalyses(40);
+        ctx.state.aiHistory = data || { items: [], stats: {} };
+        ctx.state._aiHistoryLoaded = true;
+        ctx.state._aiHistoryDirty = false;
+        _renderAiHistory(ctx, root);
+      } catch (_err) {
+        if (listEl && !ctx.state._aiHistoryLoaded) {
+          listEl.innerHTML = '<div class="p-muted" style="font-size:12px">Não foi possível carregar o histórico de análises IA.</div>';
+        }
+      } finally {
+        if (refreshBtn) {
+          refreshBtn.disabled = false;
+          refreshBtn.classList.remove('is-busy');
+          refreshBtn.textContent = origBtnText || 'Atualizar';
+        }
+        if (_aiHistInFlight === job) _aiHistInFlight = null;
+      }
+    })();
+    _aiHistInFlight = job;
+    return job;
   }
 
-  function _renderAiHistory(ctx, root) {
+  function _renderAiHistory(ctx, root, forceRender) {
     const core = ns.core;
     const data = (ctx.state && ctx.state.aiHistory) || { items: [], stats: {} };
     const st = data.stats || {};
     const items = Array.isArray(data.items) ? data.items : [];
     const statsEl = root.querySelector('#ai-hist-stats');
     const listEl = root.querySelector('#ai-hist-list');
+    const sig = _aiHistorySignature(data);
+    if (!forceRender && listEl && listEl.children.length > 0 && ctx.state._aiHistoryRenderSig === sig) {
+      return;
+    }
+    ctx.state._aiHistoryRenderSig = sig;
     if (statsEl) {
       const okPct = st.total > 0 ? Math.round((Number(st.ok_count || 0) / Number(st.total)) * 100) : 0;
       statsEl.innerHTML = `
-        <div class="p-kpi"><span class="p-kpi-lbl">Análises registradas</span><strong class="p-kpi-val">${Number(st.total || 0)}</strong><span class="p-diag-kpi-hint">${Number(st.ok_count || 0)} concluídas (${okPct}%)</span></div>
-        <div class="p-kpi"><span class="p-kpi-lbl">Calibrando o estimador local</span><strong class="p-kpi-val" style="color:var(--ok)">${Number(st.calibrating_count || 0)}</strong><span class="p-diag-kpi-hint">${Number(st.calibrated_categories || 0)} categoria(s) ajustadas</span></div>
-        <div class="p-kpi"><span class="p-kpi-lbl">Suas avaliações</span><strong class="p-kpi-val">${Number(st.positive_count || 0)} úteis · ${Number(st.negative_count || 0)} imprecisas</strong><span class="p-diag-kpi-hint">Votos negativos são excluídos da calibração</span></div>
+        <div class="p-kpi" data-tip="plan_ai_total" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">Análises registradas<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">${Number(st.total || 0)}</strong><span class="p-diag-kpi-hint">${Number(st.ok_count || 0)} concluídas (${okPct}%)</span></div>
+        <div class="p-kpi" data-tip="plan_ai_calibrating" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">Calibrando o estimador local<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val" style="color:var(--ok)">${Number(st.calibrating_count || 0)}</strong><span class="p-diag-kpi-hint">${Number(st.calibrated_categories || 0)} categoria(s) ajustadas</span></div>
+        <div class="p-kpi" data-tip="plan_ai_votes" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">Suas avaliações<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">${Number(st.positive_count || 0)} úteis · ${Number(st.negative_count || 0)} imprecisas</strong><span class="p-diag-kpi-hint">Votos negativos são excluídos da calibração</span></div>
       `;
     }
     if (!listEl) return;
@@ -2134,6 +3052,68 @@
     }).join('');
   }
 
+  function _syncSimRefinerBar(ctx, root, globalState) {
+    const helper = ns.refinerUi;
+    const modSel = root.querySelector('#sim-refiner-model-sel');
+    const effSel = root.querySelector('#sim-refiner-effort-sel');
+    const provBadge = root.querySelector('#sim-refiner-provider-badge');
+    if (!modSel || !helper) return;
+
+    const settingsObj = (globalState && globalState.settings)
+      || (ctx && ctx.state && ctx.state.settings)
+      || {};
+    const ref = (settingsObj.predictor && settingsObj.predictor.llmRefiner) || {};
+    const prov = helper.normalizeProviderId(ref.provider);
+    const meta = (helper.PROVIDERS && helper.PROVIDERS[prov]) || { label: prov, defaultModel: '' };
+    const savedModel = String(ref.model || meta.defaultModel || '').trim();
+    const savedEffort = String(ref.reasoningEffort || 'auto').trim().toLowerCase();
+    const cachedInfos = (root._refinerModelsCache && Array.isArray(root._refinerModelsCache[prov]))
+      ? root._refinerModelsCache[prov]
+      : [];
+
+    if (provBadge) {
+      const enabledTag = ref.enabled ? meta.label : `${meta.label} (desativada)`;
+      provBadge.textContent = enabledTag;
+      provBadge.style.color = ref.enabled ? 'var(--ink-3)' : 'var(--warn)';
+    }
+
+    const sig = `${prov}|${savedModel}|${savedEffort}|${cachedInfos.length}|${cachedInfos[0] ? cachedInfos[0].id : ''}`;
+    if (modSel.dataset.renderSig !== sig && document.activeElement !== modSel && document.activeElement !== effSel) {
+      modSel.dataset.renderSig = sig;
+      modSel.innerHTML = helper.buildSelectOptions(cachedInfos, savedModel, { includePlaceholder: false, compact: true });
+      if (savedModel) modSel.value = savedModel;
+    }
+
+    if (effSel) {
+      const activeModel = String(modSel.value || savedModel || '').trim();
+      const cap = helper.detectEffortSupport(prov, activeModel, root._refinerModelInfoMap);
+      if (!cap.supports || !cap.levels.length) {
+        effSel.style.display = 'none';
+      } else {
+        const effVal = cap.levels.indexOf(savedEffort) >= 0 ? savedEffort : 'auto';
+        const effSig = `${activeModel}|${cap.levels.join(',')}|${effVal}`;
+        if (effSel.dataset.renderSig !== effSig && document.activeElement !== effSel) {
+          effSel.dataset.renderSig = effSig;
+          effSel.innerHTML = cap.levels.map((lvl) => {
+            const lbl = (helper.EFFORT_SHORT_LABELS && helper.EFFORT_SHORT_LABELS[lvl]) || lvl;
+            return `<option value="${ns.core.esc(lvl)}"${lvl === effVal ? ' selected' : ''}>${ns.core.esc(lbl)}</option>`;
+          }).join('');
+          effSel.value = effVal;
+        }
+        effSel.style.display = '';
+      }
+    }
+
+    // Auto-fetch live model list once if provider is ready and not cached yet
+    const autoKey = `${prov}|${String(ref.endpoint || '')}|${ref.hasApiKey ? '1' : '0'}`;
+    if (ctx && !cachedInfos.length && root._refinerAutoFetchedKey !== autoKey) {
+      if (prov === 'ollama' || ref.hasApiKey || ref.envKeyPresent) {
+        root._refinerAutoFetchedKey = autoKey;
+        helper.fetchModels(root, ctx, { silent: true, provider: prov });
+      }
+    }
+  }
+
   function _setSimMode(ctx, root, mode) {
     const m = mode === 'batch' || mode === 'concurrency' ? mode : 'single';
     ctx.state.simMode = m;
@@ -2148,6 +3128,188 @@
     if (elSingle) elSingle.hidden = m !== 'single';
     if (elBatch) elBatch.hidden = m !== 'batch';
     if (elConc) elConc.hidden = m !== 'concurrency';
+  }
+
+  const _SIM_MAX_ATTS = 4;
+  const _SIM_MAX_FILE_BYTES = 2 * 1024 * 1024;
+  const _SIM_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
+  const _SIM_MAX_TEXT_BYTES = 200 * 1024;
+  const _SIM_IMAGE_MIMES = { 'image/png': 1, 'image/jpeg': 1, 'image/webp': 1, 'image/gif': 1 };
+
+  function _fmtAttBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    return `${Math.max(1, Math.round(n / 1024))} KB`;
+  }
+
+  function _renderSimAttachments(ctx, root) {
+    const atts = Array.isArray(ctx.state.simAttachments) ? ctx.state.simAttachments : [];
+    const listEl = root.querySelector('#sim-attachments-list');
+    const clearBtn = root.querySelector('#sim-clear-atts-btn');
+    const hintEl = root.querySelector('#sim-att-hint');
+    if (clearBtn) clearBtn.style.display = atts.length ? '' : 'none';
+    if (hintEl) {
+      if (atts.length) {
+        const totalB = atts.reduce((acc, a) => acc + Number(a.sizeBytes || 0), 0);
+        hintEl.textContent = `${atts.length}/${_SIM_MAX_ATTS} anexo(s) · ${_fmtAttBytes(totalB)} de 4 MB`;
+      } else {
+        hintEl.textContent = 'Arraste ou dê Ctrl+V · imagens, PDF, .md (até 4 · 2 MB/arq)';
+      }
+    }
+    if (!listEl) return;
+    if (!atts.length) {
+      listEl.hidden = true;
+      listEl.innerHTML = '';
+      return;
+    }
+    listEl.hidden = false;
+    listEl.innerHTML = atts.map((a, idx) => {
+      let previewHtml = '<span class="p-sim-att-tag">TXT</span>';
+      if (a.kind === 'image' && a.previewUrl) {
+        previewHtml = `<img class="p-sim-att-thumb" src="${a.previewUrl}" alt="" />`;
+      } else if (a.kind === 'pdf') {
+        previewHtml = '<span class="p-sim-att-tag">PDF</span>';
+      } else if (/\.md$|\.markdown$/i.test(a.name || '')) {
+        previewHtml = '<span class="p-sim-att-tag">MD</span>';
+      }
+      return `
+        <span class="p-sim-att-chip" title="${core.esc(a.name)} (${_fmtAttBytes(a.sizeBytes)})">
+          ${previewHtml}
+          <span class="p-sim-att-meta">
+            <span class="p-sim-att-name">${core.esc(a.name)}</span>
+            <span class="p-sim-att-size">${_fmtAttBytes(a.sizeBytes)}</span>
+          </span>
+          <button type="button" class="p-sim-att-rm" data-sim-rm-att="${idx}" aria-label="Remover ${core.esc(a.name)}">&times;</button>
+        </span>
+      `;
+    }).join('');
+  }
+
+  function _readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result || ''));
+      fr.onerror = () => reject(new Error('Não foi possível ler o arquivo.'));
+      fr.readAsDataURL(file);
+    });
+  }
+
+  function _readFileAsText(file) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result || ''));
+      fr.onerror = () => reject(new Error('Não foi possível ler o arquivo de texto.'));
+      fr.readAsText(file);
+    });
+  }
+
+  async function _addSimFiles(ctx, root, fileList) {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return 0;
+    if (!Array.isArray(ctx.state.simAttachments)) ctx.state.simAttachments = [];
+    const atts = ctx.state.simAttachments;
+    let added = 0;
+    const errors = [];
+
+    for (let i = 0; i < files.length; i += 1) {
+      const f = files[i];
+      if (atts.length >= _SIM_MAX_ATTS) {
+        errors.push(`Limite de ${_SIM_MAX_ATTS} anexos atingido.`);
+        break;
+      }
+      const rawName = String(f.name || '').trim();
+      const mime = String(f.type || '').trim().toLowerCase();
+      const extFromMime = mime === 'image/png' ? 'png' : mime === 'image/jpeg' ? 'jpg' : mime === 'image/webp' ? 'webp' : mime === 'image/gif' ? 'gif' : mime === 'application/pdf' ? 'pdf' : 'txt';
+      const name = rawName || `colado-${atts.length + 1}.${extFromMime}`;
+      const lowName = name.toLowerCase();
+      let kind = '';
+      let normMime = mime;
+      if (_SIM_IMAGE_MIMES[mime]) {
+        kind = 'image';
+      } else if (mime === 'application/pdf' || lowName.endsWith('.pdf')) {
+        kind = 'pdf';
+        normMime = 'application/pdf';
+      } else if (mime === 'text/markdown' || mime === 'text/plain' || mime === 'text/x-markdown' || /\.(md|markdown|txt)$/i.test(lowName)) {
+        kind = 'text';
+        normMime = mime || (/\.txt$/i.test(lowName) ? 'text/plain' : 'text/markdown');
+      } else {
+        errors.push(`Formato não suportado: ${name} (use PNG/JPG/WebP/GIF, PDF, .md ou .txt).`);
+        continue;
+      }
+
+      const fSize = Number(f.size || 0);
+      const maxOne = kind === 'text' ? _SIM_MAX_TEXT_BYTES : _SIM_MAX_FILE_BYTES;
+      if (fSize > maxOne) {
+        errors.push(`${name} excede o limite de ${kind === 'text' ? '200 KB para texto/.md' : '2 MB por arquivo'}.`);
+        continue;
+      }
+      const curTotal = atts.reduce((acc, a) => acc + Number(a.sizeBytes || 0), 0);
+      if (curTotal + fSize > _SIM_MAX_TOTAL_BYTES) {
+        errors.push(`${name} ultrapassa o limite total de 4 MB.`);
+        continue;
+      }
+
+      try {
+        if (kind === 'text') {
+          const textContent = await _readFileAsText(f);
+          atts.push({
+            name,
+            mime: normMime,
+            kind,
+            sizeBytes: fSize || textContent.length,
+            textContent,
+            dataBase64: '',
+            previewUrl: '',
+          });
+        } else {
+          const dataUrl = await _readFileAsDataUrl(f);
+          const b64Idx = dataUrl.indexOf(';base64,');
+          const b64 = b64Idx >= 0 ? dataUrl.slice(b64Idx + 8) : '';
+          atts.push({
+            name,
+            mime: normMime,
+            kind,
+            sizeBytes: fSize || Math.round((b64.length * 3) / 4),
+            textContent: '',
+            dataBase64: b64,
+            previewUrl: kind === 'image' ? dataUrl : '',
+          });
+        }
+        added += 1;
+      } catch (err) {
+        errors.push(`${name}: ${String(err.message || err)}`);
+      }
+    }
+
+    _renderSimAttachments(ctx, root);
+    if (errors.length && ctx.showToast) {
+      ctx.showToast({ title: 'Alguns anexos foram ignorados', body: errors[0], tone: 'warn' });
+    }
+    return added;
+  }
+
+  function _copyTextWithFallback(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).catch(() => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      });
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    return Promise.resolve();
   }
 
   function _renderSimResult(ctx, root, data, mode) {
@@ -2168,7 +3330,7 @@
       }).join('');
       box.innerHTML = `
         <div class="p-row-between"><strong>Impacto de +${Number(data.hypothetical_chat_count || 0)} chat(s) em paralelo</strong><span class="p-pill p-pill-pred">Simulação</span></div>
-        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Pool</th><th>Autonomia atual</th><th>Autonomia projetada</th><th>Risco antes do reset</th></tr></thead><tbody class="tabular">${rows}</tbody></table></div>
+        <div class="p-table-wrap"><table class="p-table"><thead><tr>${core.thTip('Pool', 'th_pool')}${core.thTip('Autonomia atual', 'th_runway_now')}${core.thTip('Autonomia projetada', 'th_runway_proj')}${core.thTip('Risco antes do reset', 'th_breach_risk')}</tr></thead><tbody class="tabular">${rows}</tbody></table></div>
       `;
       return;
     }
@@ -2191,7 +3353,7 @@
       }).join('');
       box.innerHTML = `
         <div class="p-row-between"><strong>Lote de ${data.items.length} tarefa(s) · Total: ${core.fmtUsd(totals.usd_p50 || 0)}${totals.quota_5h_p50 != null ? ` (~${Number(totals.quota_5h_p50).toFixed(1)}% cota 5h)` : ''}</strong><span class="p-pill p-pill-ok">Pronto</span></div>
-        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Tarefa</th><th>Modelo sugerido</th><th>Custo est.</th><th>Impacto 5h</th></tr></thead><tbody class="tabular">${rows}</tbody></table></div>
+        <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Tarefa</th>${core.thTip('Modelo sugerido', 'th_model')}${core.thTip('Custo est.', 'th_cost_est')}${core.thTip('Impacto 5h', 'th_impact_5h')}</tr></thead><tbody class="tabular">${rows}</tbody></table></div>
       `;
       return;
     }
@@ -2292,7 +3454,13 @@
       `;
     }
 
-    box.innerHTML = `
+      const attSummary = Array.isArray(data.attachments_summary) ? data.attachments_summary : [];
+      const attTokens = Number(data.attachments_est_tokens || 0);
+      const attBadgeHtml = attSummary.length
+        ? `<span class="p-pill p-pill-neutral" style="margin-top:4px;display:inline-flex">+${attSummary.length} anexo(s) (~${attTokens >= 1000 ? `${(attTokens / 1000).toFixed(1)}k` : attTokens} tokens incluídos)</span>`
+        : '';
+
+      box.innerHTML = `
       ${aiAnalysisHtml}
       <div class="p-row-between">
         <div>
@@ -2301,27 +3469,28 @@
             Usar <span style="color:var(--brand-ink)">${core.esc(recName)}</span> na conta ${core.esc(activeAcc)} · ${safeToRun ? 'cabe com folga antes do reset' : 'considere aliviar ou trocar de conta'}
           </div>
           ${data.auto_summary ? `<div class="p-subtle" style="font-size:11.5px;margin-top:3px">${core.esc(data.auto_summary)}</div>` : ''}
+          ${attBadgeHtml}
         </div>
         <span class="p-pill ${safeToRun ? 'p-pill-ok' : 'p-pill-warn'}">${safeToRun ? 'Seguro para rodar' : 'Atenção de cota'}</span>
       </div>
       <div class="p-grid-3" style="gap:10px">
-        <div class="p-panel p-panel-compact">
-          <div class="p-subtle" style="font-size:12px">Custo esperado na cota 5h</div>
+        <div class="p-panel p-panel-compact" data-tip="plan_cost_5h" tabindex="0">
+          <div class="p-subtle p-tip-lbl" style="font-size:12px">Custo esperado na cota 5h<span class="p-tip-i" aria-hidden="true">i</span></div>
           <div class="tabular" style="font-size:18px;font-weight:600;margin-top:3px">${q50.toFixed(1)}% <span class="p-subtle" style="font-size:12px;font-weight:400">até ${q85.toFixed(1)}% se complicar</span></div>
         </div>
-        <div class="p-panel p-panel-compact">
-          <div class="p-subtle" style="font-size:12px">Cota depois de rodar</div>
+        <div class="p-panel p-panel-compact" data-tip="plan_after_quota" tabindex="0">
+          <div class="p-subtle p-tip-lbl" style="font-size:12px">Cota depois de rodar<span class="p-tip-i" aria-hidden="true">i</span></div>
           <div class="tabular" style="font-size:18px;font-weight:600;margin-top:3px">${afterQuota.toFixed(1)}% <span style="font-size:12px;font-weight:400;color:${safeToRun ? 'var(--ok)' : 'var(--warn)'}">${safeToRun ? 'folga confortável' : 'perto do limite'}</span></div>
         </div>
-        <div class="p-panel p-panel-compact">
-          <div class="p-subtle" style="font-size:12px">Chance de acertar de 1ª</div>
+        <div class="p-panel p-panel-compact" data-tip="plan_first_pass" tabindex="0">
+          <div class="p-subtle p-tip-lbl" style="font-size:12px">Chance de acertar de 1ª<span class="p-tip-i" aria-hidden="true">i</span></div>
           <div class="tabular" style="font-size:18px;font-weight:600;margin-top:3px;color:${fpPct >= 85 ? 'var(--ok)' : 'var(--warn)'}">${fpPct}%</div>
         </div>
       </div>
       ${rowsHtml ? `
         <div class="p-table-wrap">
           <table class="p-table">
-            <thead><tr><th>Modelo</th><th>Perfil</th><th>Custo típico</th><th>Se complicar</th><th>Acerto 1ª</th><th>Veredito</th></tr></thead>
+            <thead><tr>${core.thTip('Modelo', 'th_model')}${core.thTip('Perfil', 'th_profile')}${core.thTip('Custo típico', 'th_cost_typical')}${core.thTip('Se complicar', 'th_cost_p85')}${core.thTip('Acerto 1ª', 'th_first_pass')}${core.thTip('Veredito', 'th_verdict')}</tr></thead>
             <tbody class="tabular">${rowsHtml}</tbody>
           </table>
         </div>
@@ -2329,47 +3498,605 @@
     `;
   }
 
+  function _shortParetoLabel(item) {
+    let raw = String((item && item.model) || '').trim();
+    if (!raw) return 'Modelo';
+    const simplifyToken = (s) =>
+      String(s || '')
+        .replace(/^Gemini\s+4\s+/i, '')
+        .replace(/^Gemini\s+/i, 'Gem ')
+        .replace(/^Claude\s+/i, '')
+        .replace(/\bMedium\b/gi, 'Med')
+        .replace(/\bHydrogen\b/gi, 'Hydr')
+        .replace(/\bCarbon\b/gi, 'Carb')
+        .replace(/\bXhigh\b/gi, 'XHigh')
+        .replace(/\bSonnet\b/gi, 'Son')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (/^(Orquestrador|Enxame|Swarm)\s*\(/i.test(raw)) {
+      const inner = raw.replace(/^[^(]+\(/, '').replace(/\)\s*$/, '');
+      const parts = inner.split(/\s*(?:→|->|\+)\s*/).map(simplifyToken).filter(Boolean);
+      const prefix = /^Orquestrador/i.test(raw) ? 'Orq.' : 'Multi';
+      raw = parts.length ? `${prefix} ${parts.join('→')}` : prefix;
+    } else {
+      raw = simplifyToken(raw);
+    }
+    if (raw.length > 22) {
+      const cut = raw.slice(0, 21).replace(/\s+\S*$/, '');
+      raw = (cut.length >= 10 ? cut : raw.slice(0, 20)).trim() + '…';
+    }
+    return raw;
+  }
+
+  function _paretoKindMeta(kind) {
+    if (kind === 'subagents') return { label: 'Com subagentes', color: 'var(--warn)', symbol: '◆' };
+    if (kind === 'multi') return { label: 'Vários agentes', color: 'var(--pred)', symbol: '▲' };
+    return { label: 'Agente único', color: 'var(--brand)', symbol: '●' };
+  }
+
+  function _formatParetoCost(val, metric) {
+    const core = ns.core;
+    const n = Number(val || 0);
+    if (metric === 'quota') {
+      if (n <= 0) return '0%';
+      if (n >= 10) return `${n.toFixed(0)}%`;
+      if (n >= 1) return `${n.toFixed(1)}%`;
+      return `${n.toFixed(2)}%`;
+    }
+    return core.fmtUsd(n);
+  }
+
+  function _paretoCostVal(item, metric) {
+    if (!item) return 0;
+    return metric === 'quota' ? Number(item.quota_pct || 0) : Number(item.avg_cost_usd || 0);
+  }
+
+  function _paretoComparisonText(item, rec, metric) {
+    if (!item) return '';
+    if (item.recommended) {
+      return 'Melhor equilíbrio recomendado para este tipo de tarefa.';
+    }
+    if (!rec || rec.id === item.id) {
+      return item.isParetoOptimal ? 'Na fronteira ideal de custo-benefício.' : 'Abaixo da fronteira ideal.';
+    }
+    const cItem = _paretoCostVal(item, metric);
+    const cRec = _paretoCostVal(rec, metric);
+    const dAcc = Math.round(item.accuracy_pct - rec.accuracy_pct);
+    const accStr = dAcc === 0 ? 'mesmo acerto' : (dAcc > 0 ? `+${dAcc}pp de acerto` : `${dAcc}pp de acerto`);
+    let costStr = 'custo semelhante';
+    if (cRec > 0 && cItem > 0) {
+      const ratio = cItem / cRec;
+      if (ratio >= 1.15) costStr = `${ratio.toFixed(1)}× mais caro`;
+      else if (ratio <= 0.85) costStr = `${Math.round((1 - ratio) * 100)}% mais barato`;
+    }
+    return `vs. recomendado (${rec.model}): ${costStr} · ${accStr}.`;
+  }
+
+  function _paretoShapeSvg(kind, cx, cy, r, fill, isWarm) {
+    const stroke = isWarm ? fill : 'var(--surface)';
+    const sw = isWarm ? 1.8 : 1.5;
+    const fillOp = isWarm ? '0.42' : '0.94';
+    const dash = isWarm ? ' stroke-dasharray="2.6 2"' : '';
+    if (kind === 'subagents') {
+      const d = r * 1.18;
+      const pts = `${cx.toFixed(1)},${(cy - d).toFixed(1)} ${(cx + d).toFixed(1)},${cy.toFixed(1)} ${cx.toFixed(1)},${(cy + d).toFixed(1)} ${(cx - d).toFixed(1)},${cy.toFixed(1)}`;
+      return `<polygon class="p-pareto-shape" points="${pts}" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-width="${sw}"${dash} />`;
+    }
+    if (kind === 'multi') {
+      const h = r * 1.25;
+      const w = r * 1.18;
+      const pts = `${cx.toFixed(1)},${(cy - h).toFixed(1)} ${(cx + w).toFixed(1)},${(cy + h * 0.8).toFixed(1)} ${(cx - w).toFixed(1)},${(cy + h * 0.8).toFixed(1)}`;
+      return `<polygon class="p-pareto-shape" points="${pts}" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-width="${sw}"${dash} />`;
+    }
+    return `<circle class="p-pareto-shape" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-width="${sw}"${dash} />`;
+  }
+
+  function _boxOverlapArea(a, b) {
+    const ox = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+    const oy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+    return ox * oy;
+  }
+
+  function _placeParetoLabels(placedPoints, plotBox, fixedObstacles) {
+    const placedLabels = [];
+    const showPctInLabel = placedPoints.length <= 8;
+    // Prioritize recommended and Pareto-optimal points first
+    const order = placedPoints
+      .map((p, idx) => ({ p, idx }))
+      .sort((a, b) => {
+        if (a.p.recommended !== b.p.recommended) return a.p.recommended ? -1 : 1;
+        if (a.p.isParetoOptimal !== b.p.isParetoOptimal) return a.p.isParetoOptimal ? -1 : 1;
+        return (b.p.samples || 0) - (a.p.samples || 0);
+      });
+
+    const results = new Array(placedPoints.length);
+    const pointBoxes = placedPoints.map((p) => ({
+      id: p.id,
+      x: p.cx - p.r - 4,
+      y: p.cy - p.r - 4,
+      w: (p.r + 4) * 2,
+      h: (p.r + 4) * 2,
+    }));
+
+    order.forEach(({ p, idx }) => {
+      const text = showPctInLabel ? `${p.shortLabel} (${Math.round(p.accuracy_pct)}%)` : p.shortLabel;
+      const lw = Math.max(46, Math.round(text.length * 6.55 + 10));
+      const lh = 17;
+      const r = p.r;
+      const candidates = [
+        { tx: p.cx + r + 8, ty: p.cy + 4, anchor: 'start', bx: p.cx + r + 6, by: p.cy - 9, distPen: 0 },
+        { tx: p.cx - r - 8, ty: p.cy + 4, anchor: 'end', bx: p.cx - r - 6 - lw, by: p.cy - 9, distPen: 2 },
+        { tx: p.cx, ty: p.cy - r - 9, anchor: 'middle', bx: p.cx - lw / 2, by: p.cy - r - 22, distPen: 4 },
+        { tx: p.cx, ty: p.cy + r + 16, anchor: 'middle', bx: p.cx - lw / 2, by: p.cy + r + 3, distPen: 5 },
+        { tx: p.cx + r + 7, ty: p.cy - r - 6, anchor: 'start', bx: p.cx + r + 5, by: p.cy - r - 19, distPen: 6 },
+        { tx: p.cx + r + 7, ty: p.cy + r + 14, anchor: 'start', bx: p.cx + r + 5, by: p.cy + r + 1, distPen: 7 },
+        { tx: p.cx - r - 7, ty: p.cy - r - 6, anchor: 'end', bx: p.cx - r - 5 - lw, by: p.cy - r - 19, distPen: 8 },
+        { tx: p.cx - r - 7, ty: p.cy + r + 14, anchor: 'end', bx: p.cx - r - 5 - lw, by: p.cy + r + 1, distPen: 9 },
+        // Extended candidates (use leader line)
+        { tx: p.cx + r + 20, ty: p.cy - 22, anchor: 'start', bx: p.cx + r + 18, by: p.cy - 35, distPen: 26, leader: true },
+        { tx: p.cx + r + 20, ty: p.cy + 28, anchor: 'start', bx: p.cx + r + 18, by: p.cy + 15, distPen: 28, leader: true },
+        { tx: p.cx - r - 20, ty: p.cy - 22, anchor: 'end', bx: p.cx - r - 18 - lw, by: p.cy - 35, distPen: 30, leader: true },
+        { tx: p.cx - r - 20, ty: p.cy + 28, anchor: 'end', bx: p.cx - r - 18 - lw, by: p.cy + 15, distPen: 32, leader: true },
+        { tx: p.cx, ty: p.cy - r - 28, anchor: 'middle', bx: p.cx - lw / 2, by: p.cy - r - 41, distPen: 34, leader: true },
+        { tx: p.cx, ty: p.cy + r + 35, anchor: 'middle', bx: p.cx - lw / 2, by: p.cy + r + 22, distPen: 36, leader: true },
+      ];
+
+      let best = candidates[0];
+      let bestCost = Infinity;
+
+      candidates.forEach((c) => {
+        const box = { x: c.bx, y: c.by, w: lw, h: lh };
+        let cost = c.distPen;
+        // Bounds penalty
+        if (box.x < plotBox.x + 2) cost += (plotBox.x + 2 - box.x) * 45 + 900;
+        if (box.x + box.w > plotBox.x + plotBox.w - 2) cost += (box.x + box.w - (plotBox.x + plotBox.w - 2)) * 45 + 900;
+        if (box.y < plotBox.y + 2) cost += (plotBox.y + 2 - box.y) * 45 + 900;
+        if (box.y + box.h > plotBox.y + plotBox.h - 2) cost += (box.y + box.h - (plotBox.y + plotBox.h - 2)) * 45 + 900;
+        // Overlap with already placed labels
+        for (let i = 0; i < placedLabels.length; i++) {
+          const area = _boxOverlapArea(box, placedLabels[i]);
+          if (area > 0) cost += area * 14 + 450;
+        }
+        // Overlap with any marker
+        for (let i = 0; i < pointBoxes.length; i++) {
+          const area = _boxOverlapArea(box, pointBoxes[i]);
+          if (area > 0) cost += area * 10 + 300;
+        }
+        // Overlap with fixed badges (e.g. Zona ideal)
+        for (let i = 0; i < fixedObstacles.length; i++) {
+          const area = _boxOverlapArea(box, fixedObstacles[i]);
+          if (area > 0) cost += area * 6 + 180;
+        }
+        if (cost < bestCost) {
+          bestCost = cost;
+          best = c;
+        }
+      });
+
+      const finalBox = { x: best.bx, y: best.by, w: lw, h: lh };
+      placedLabels.push(finalBox);
+      results[idx] = {
+        text,
+        tx: best.tx,
+        ty: best.ty,
+        anchor: best.anchor,
+        box: finalBox,
+        leader: Boolean(best.leader),
+      };
+    });
+
+    return results;
+  }
+
+  function _updateParetoInspector(root) {
+    const core = ns.core;
+    const el = root.querySelector('#pareto-inspector');
+    if (!el) return;
+    const layout = _paretoState.lastLayout;
+    const selId = _paretoState.selectedId;
+    if (!selId || !layout || !layout.byId || !layout.byId[selId]) {
+      el.hidden = true;
+      el.innerHTML = '';
+      return;
+    }
+    const p = layout.byId[selId];
+    const km = _paretoKindMeta(p.armKind);
+    const comp = _paretoComparisonText(p, layout.recommended, layout.metric);
+    const costLabel = p.quota_pct > 0
+      ? `${_formatParetoCost(p.quota_pct, 'quota')} cota 5h · ${core.fmtUsd(p.avg_cost_usd)}`
+      : core.fmtUsd(p.avg_cost_usd);
+    const yieldTxt = p.tasks_per_cycle ? `~${p.tasks_per_cycle} tarefas/ciclo` : '';
+
+    el.hidden = false;
+    el.innerHTML = `
+      <div class="p-stack-xs" style="min-width:220px;flex:1">
+        <div class="p-row" style="gap:6px;flex-wrap:wrap">
+          <span style="color:${km.color};font-size:12px">${km.symbol}</span>
+          <strong>${core.esc(p.model)}</strong>
+          ${p.recommended ? '<span class="p-pill p-pill-ok">Recomendado</span>' : ''}
+          ${p.isParetoOptimal && !p.recommended ? '<span class="p-pill p-pill-brand">Fronteira ideal</span>' : ''}
+          ${p.isWarmStart ? '<span class="p-pill p-pill-neutral">Estimado</span>' : ''}
+          <span class="p-subtle tabular">${Math.round(p.accuracy_pct)}% acerto · ${core.esc(costLabel)}${yieldTxt ? ` · ${yieldTxt}` : ''}</span>
+        </div>
+        <div class="p-muted" style="font-size:11.5px">${core.esc(comp)}</div>
+      </div>
+      <div class="p-row" style="gap:6px;flex-shrink:0">
+        <button type="button" class="p-btn p-btn-primary p-btn-sm" data-pareto-sim="${core.esc(p.id)}">Testar no simulador</button>
+        <button type="button" class="p-btn p-btn-ghost p-btn-sm" data-pareto-clear="1">Limpar</button>
+      </div>
+    `;
+  }
+
+  function _applyParetoFocus(root, hoverId) {
+    const core = ns.core;
+    const svg = root.querySelector('#pareto-svg');
+    const pop = root.querySelector('#pareto-popover');
+    const stage = root.querySelector('#pareto-stage');
+    const layout = _paretoState.lastLayout;
+    if (!svg || !layout) return;
+
+    const focusId = hoverId || null;
+    const activeId = focusId || _paretoState.selectedId || null;
+    svg.classList.toggle('has-focus', Boolean(activeId));
+
+    svg.querySelectorAll('[data-pareto-id]').forEach((g) => {
+      const id = g.getAttribute('data-pareto-id');
+      g.classList.toggle('is-active', Boolean(focusId && id === focusId));
+      g.classList.toggle('is-selected', Boolean(_paretoState.selectedId && id === _paretoState.selectedId));
+    });
+    svg.querySelectorAll('[data-pareto-lbl-id]').forEach((g) => {
+      const id = g.getAttribute('data-pareto-lbl-id');
+      g.classList.toggle('is-active', Boolean(focusId && id === focusId));
+      g.classList.toggle('is-selected', Boolean(_paretoState.selectedId && id === _paretoState.selectedId));
+    });
+    root.querySelectorAll('#bandit-ranking-body tr[data-pareto-row]').forEach((tr) => {
+      const id = tr.getAttribute('data-pareto-row');
+      tr.classList.toggle('is-pareto-hl', Boolean(activeId && id === activeId));
+    });
+
+    const ch = svg.querySelector('#pareto-crosshair');
+    const targetPt = activeId && layout.byId ? layout.byId[activeId] : null;
+    if (ch) {
+      if (!targetPt) {
+        ch.style.display = 'none';
+      } else {
+        ch.style.display = '';
+        const hx = ch.querySelector('#pareto-ch-h');
+        const vx = ch.querySelector('#pareto-ch-v');
+        const yTag = ch.querySelector('#pareto-ch-y-lbl');
+        const xTag = ch.querySelector('#pareto-ch-x-lbl');
+        const yBg = ch.querySelector('#pareto-ch-y-bg');
+        const xBg = ch.querySelector('#pareto-ch-x-bg');
+        if (hx) {
+          hx.setAttribute('x1', layout.padL);
+          hx.setAttribute('x2', targetPt.cx.toFixed(1));
+          hx.setAttribute('y1', targetPt.cy.toFixed(1));
+          hx.setAttribute('y2', targetPt.cy.toFixed(1));
+        }
+        if (vx) {
+          vx.setAttribute('x1', targetPt.cx.toFixed(1));
+          vx.setAttribute('x2', targetPt.cx.toFixed(1));
+          vx.setAttribute('y1', targetPt.cy.toFixed(1));
+          vx.setAttribute('y2', (layout.padT + layout.plotH).toFixed(1));
+        }
+        const yTxt = `${Math.round(targetPt.accuracy_pct)}%`;
+        const xTxt = _formatParetoCost(targetPt.costVal, layout.metric);
+        if (yTag) {
+          yTag.setAttribute('x', (layout.padL - 8).toFixed(1));
+          yTag.setAttribute('y', (targetPt.cy + 3.5).toFixed(1));
+          yTag.textContent = yTxt;
+        }
+        if (yBg) {
+          yBg.setAttribute('x', (layout.padL - 44).toFixed(1));
+          yBg.setAttribute('y', (targetPt.cy - 9).toFixed(1));
+        }
+        const xClamped = Math.max(layout.padL + 26, Math.min(layout.padL + layout.plotW - 26, targetPt.cx));
+        if (xTag) {
+          xTag.setAttribute('x', xClamped.toFixed(1));
+          xTag.setAttribute('y', (layout.padT + layout.plotH + 17).toFixed(1));
+          xTag.textContent = xTxt;
+        }
+        if (xBg) {
+          xBg.setAttribute('x', (xClamped - 28).toFixed(1));
+          xBg.setAttribute('y', (layout.padT + layout.plotH + 5).toFixed(1));
+        }
+      }
+    }
+
+    if (pop && stage) {
+      const popPt = focusId && layout.byId ? layout.byId[focusId] : null;
+      if (!popPt) {
+        pop.classList.remove('is-open');
+        pop.setAttribute('aria-hidden', 'true');
+      } else {
+        const km = _paretoKindMeta(popPt.armKind);
+        const comp = _paretoComparisonText(popPt, layout.recommended, layout.metric);
+        const accRound = Math.round(popPt.accuracy_pct);
+        const accTone = popPt.samples === 0 ? 'var(--ink-2)' : (accRound >= 85 ? 'var(--ok)' : (accRound >= 75 ? 'var(--warn)' : 'var(--danger)'));
+        const costMain = popPt.quota_pct > 0 ? _formatParetoCost(popPt.quota_pct, 'quota') : '—';
+        const usdMain = popPt.avg_cost_usd > 0 ? core.fmtUsd(popPt.avg_cost_usd) : '—';
+        const yieldMain = popPt.tasks_per_cycle ? `~${popPt.tasks_per_cycle} / ciclo` : '—';
+        const samplesMain = popPt.samples > 0 ? `${popPt.samples} tarefas` : 'Estimativa inicial';
+
+        pop.innerHTML = `
+          <div class="p-row-between" style="gap:6px;align-items:flex-start">
+            <div style="min-width:0">
+              <div style="font-weight:700;font-size:12.5px;color:var(--ink);line-height:1.25">${core.esc(popPt.model)}</div>
+              <div class="p-subtle" style="font-size:11px;margin-top:2px"><span style="color:${km.color}">${km.symbol}</span> ${core.esc(km.label)} · ${core.esc(popPt.tierLabel)}</div>
+            </div>
+            ${popPt.recommended ? '<span class="p-pill p-pill-ok" style="flex-shrink:0">Recomendado</span>' : (popPt.isParetoOptimal ? '<span class="p-pill p-pill-brand" style="flex-shrink:0">Fronteira</span>' : '')}
+          </div>
+          <div class="p-pareto-pop-grid">
+            <div><span class="p-pareto-pop-k">Acerto de 1ª</span><span class="p-pareto-pop-v" style="color:${accTone}">${accRound}%${popPt.isWarmStart ? ' (est.)' : ''}</span></div>
+            <div><span class="p-pareto-pop-k">Cota 5h / tarefa</span><span class="p-pareto-pop-v">${core.esc(costMain)}</span></div>
+            <div><span class="p-pareto-pop-k">Equiv. USD</span><span class="p-pareto-pop-v">${core.esc(usdMain)}</span></div>
+            <div><span class="p-pareto-pop-k">Rendimento</span><span class="p-pareto-pop-v">${core.esc(yieldMain)}</span></div>
+          </div>
+          <div class="p-pareto-pop-delta">
+            <div>${core.esc(comp)}</div>
+            <div class="p-subtle" style="margin-top:3px;font-size:10.5px">Amostras: ${core.esc(samplesMain)} · Clique para fixar</div>
+          </div>
+        `;
+        pop.setAttribute('aria-hidden', 'false');
+        pop.classList.add('is-open');
+
+        // Position relative to stage using rendered SVG dimensions
+        const stageRect = stage.getBoundingClientRect();
+        const svgRect = svg.getBoundingClientRect();
+        const pxX = (svgRect.left - stageRect.left) + (popPt.cx / layout.vbW) * svgRect.width;
+        const pxY = (svgRect.top - stageRect.top) + (popPt.cy / layout.vbH) * svgRect.height;
+        const popW = pop.offsetWidth || 280;
+        const popH = pop.offsetHeight || 150;
+        let left = pxX + 16;
+        if (left + popW > stageRect.width - 10) {
+          left = pxX - popW - 16;
+        }
+        left = Math.max(10, Math.min(stageRect.width - popW - 10, left));
+        let top = pxY - popH / 2;
+        if (top < 8) top = 8;
+        if (top + popH > stageRect.height - 8) top = Math.max(8, stageRect.height - popH - 8);
+        pop.style.left = `${Math.round(left)}px`;
+        pop.style.top = `${Math.round(top)}px`;
+      }
+    }
+  }
+
   function _renderParetoSvg(root, points) {
     const core = ns.core;
     const svg = root.querySelector('#pareto-svg');
     if (!svg) return;
-    const list = Array.isArray(points) ? points.filter((p) => Number.isFinite(Number(p.avg_cost_usd)) && Number.isFinite(Number(p.accuracy_pct))) : [];
-    if (!list.length) {
-      svg.innerHTML = `<text x="320" y="98" text-anchor="middle" fill="var(--ink-3)" font-size="13">Sem amostras suficientes ainda para traçar o mapa.</text>`;
+    const rawList = Array.isArray(points)
+      ? points.filter((p) => Number.isFinite(Number(p.accuracy_pct)) && (Number.isFinite(Number(p.quota_pct)) || Number.isFinite(Number(p.avg_cost_usd))))
+      : [];
+    _paretoState.lastPoints = rawList;
+
+    // Update legend counts & chip states
+    const counts = { single: 0, subagents: 0, multi: 0 };
+    rawList.forEach((p) => {
+      const k = p.armKind || 'single';
+      counts[k] = (counts[k] || 0) + 1;
+    });
+    root.querySelectorAll('[data-pareto-cnt]').forEach((el) => {
+      const k = el.getAttribute('data-pareto-cnt');
+      el.textContent = String(counts[k] || 0);
+    });
+    root.querySelectorAll('[data-pareto-kind]').forEach((btn) => {
+      const k = btn.getAttribute('data-pareto-kind');
+      const on = Boolean(_paretoState.kinds[k]);
+      const empty = (counts[k] || 0) === 0;
+      btn.classList.toggle('is-active', on && !empty);
+      btn.classList.toggle('is-muted', !on || empty);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+
+    // Resolve X metric (prefer quota % when available)
+    const hasQuota = rawList.some((p) => Number(p.quota_pct || 0) > 0);
+    const hasUsd = rawList.some((p) => Number(p.avg_cost_usd || 0) > 0);
+    let metric = _paretoState.xMetric;
+    if (metric === 'auto') metric = hasQuota ? 'quota' : 'usd';
+    if (metric === 'quota' && !hasQuota && hasUsd) metric = 'usd';
+    if (metric === 'usd' && !hasUsd && hasQuota) metric = 'quota';
+
+    const xSeg = root.querySelector('#pareto-x-metric-seg');
+    if (xSeg) {
+      xSeg.hidden = !(hasQuota && hasUsd);
+      xSeg.querySelectorAll('[data-pareto-xmetric]').forEach((b) => {
+        const act = b.getAttribute('data-pareto-xmetric') === metric;
+        b.classList.toggle('active', act);
+        b.classList.toggle('is-active', act);
+      });
+    }
+    root.querySelectorAll('[data-pareto-yscale]').forEach((b) => {
+      const act = b.getAttribute('data-pareto-yscale') === _paretoState.yScale;
+      b.classList.toggle('active', act);
+      b.classList.toggle('is-active', act);
+    });
+
+    const visible = rawList.filter((p) => _paretoState.kinds[p.armKind || 'single']);
+
+    if (!rawList.length) {
+      _paretoState.lastLayout = null;
+      _updateParetoInspector(root);
+      svg.innerHTML = `<text x="440" y="158" text-anchor="middle" fill="var(--ink-3)" font-size="13.5">Sem amostras suficientes ainda para traçar o mapa.</text>`;
+      return;
+    }
+    if (!visible.length) {
+      _paretoState.lastLayout = null;
+      _updateParetoInspector(root);
+      svg.innerHTML = `<text x="440" y="158" text-anchor="middle" fill="var(--ink-3)" font-size="13.5">Nenhum modelo visível com os filtros selecionados na legenda.</text>`;
       return;
     }
 
-    const padL = 54, padR = 25, padT = 20, padB = 35;
-    const w = 640 - padL - padR;
-    const h = 190 - padT - padB;
-    const maxCost = Math.max(0.05, ...list.map((p) => Number(p.avg_cost_usd || 0)));
+    const vbW = 880, vbH = 310;
+    const padL = 62, padR = 28, padT = 26, padB = 46;
+    const plotW = vbW - padL - padR;
+    const plotH = vbH - padT - padB;
 
-    const dots = list.map((p) => {
-      const cost = Number(p.avg_cost_usd || 0);
+    const costs = visible.map((p) => Math.max(0, _paretoCostVal(p, metric)));
+    const accs = visible.map((p) => Math.max(0, Math.min(100, Number(p.accuracy_pct || 0))));
+
+    const rawMaxCost = Math.max(...costs, metric === 'quota' ? 0.5 : 0.05);
+    const xMin = 0;
+    const xMax = rawMaxCost * 1.12;
+
+    let yMin = 0;
+    let yMax = 100;
+    if (_paretoState.yScale === 'zoom') {
+      const minAcc = Math.min(...accs);
+      const maxAcc = Math.max(...accs);
+      yMin = Math.max(0, Math.floor((minAcc - 9) / 5) * 5);
+      yMax = Math.min(100, Math.ceil((maxAcc + 4) / 5) * 5);
+      if (yMax - yMin < 20) {
+        yMin = Math.max(0, yMax - 20);
+      }
+      if (yMax < 95 && maxAcc > 85) yMax = 100;
+    }
+
+    const xToPx = (v) => padL + 14 + (Math.max(0, v - xMin) / Math.max(1e-6, xMax - xMin)) * (plotW - 28);
+    const yToPx = (a) => padT + (1 - (Math.max(yMin, Math.min(yMax, a)) - yMin) / Math.max(1, yMax - yMin)) * plotH;
+
+    // Compute Pareto frontier (non-dominated points: lower cost + higher accuracy)
+    const enriched = visible.map((p) => {
+      const costVal = Math.max(0, _paretoCostVal(p, metric));
       const acc = Math.max(0, Math.min(100, Number(p.accuracy_pct || 0)));
-      const cx = padL + 10 + (cost / maxCost) * (w - 90);
-      const cy = padT + (1 - acc / 100) * (h - 10);
-      const label = `${String(p.model || '').slice(0, 18)} (${Math.round(acc)}%)`;
-      const fill = p.recommended ? 'var(--brand)' : 'var(--ok)';
+      const samples = Number(p.samples || 0);
+      const baseR = 6 + Math.min(4.2, Math.sqrt(samples) * 0.62) + (p.recommended ? 1.4 : 0);
+      return Object.assign({}, p, {
+        costVal,
+        accuracy_pct: acc,
+        shortLabel: _shortParetoLabel(p),
+        cx: xToPx(costVal),
+        cy: yToPx(acc),
+        r: baseR,
+        isParetoOptimal: false,
+      });
+    });
+
+    const sortedForPareto = enriched.slice().sort((a, b) => {
+      if (Math.abs(a.costVal - b.costVal) > 1e-6) return a.costVal - b.costVal;
+      return b.accuracy_pct - a.accuracy_pct;
+    });
+    const frontier = [];
+    let bestAccSoFar = -1;
+    sortedForPareto.forEach((p) => {
+      if (p.accuracy_pct > bestAccSoFar + 0.05) {
+        p.isParetoOptimal = true;
+        frontier.push(p);
+        bestAccSoFar = p.accuracy_pct;
+      }
+    });
+
+    // Dynamic Ideal Zone (upper-left quadrant)
+    const idealCostEdge = xMin + (xMax - xMin) * 0.44;
+    const idealAccFloor = Math.max(yMin + (yMax - yMin) * 0.45, Math.min(84, yMax - 12));
+    const idealX = padL + 4;
+    const idealY = padT + 4;
+    const idealW = Math.max(120, xToPx(idealCostEdge) - idealX);
+    const idealH = Math.max(46, Math.min(plotH * 0.56, yToPx(idealAccFloor) - idealY));
+    const idealBadgeObstacle = { x: idealX + 6, y: idealY + 4, w: 185, h: 20 };
+
+    // Label collision avoidance
+    const plotBox = { x: padL, y: padT, w: plotW, h: plotH };
+    const placedLabels = _placeParetoLabels(enriched, plotBox, [idealBadgeObstacle]);
+
+    // Axis ticks
+    const yTickCount = 4;
+    const yTicks = [];
+    for (let i = 0; i <= yTickCount; i++) {
+      const val = yMin + ((yMax - yMin) * i) / yTickCount;
+      yTicks.push({ val: Math.round(val), py: yToPx(val) });
+    }
+    const xTickCount = 4;
+    const xTicks = [];
+    for (let i = 0; i <= xTickCount; i++) {
+      const val = xMin + ((xMax - xMin) * i) / xTickCount;
+      xTicks.push({ val, px: xToPx(val), label: _formatParetoCost(val, metric) });
+    }
+
+    const gridSvg = yTicks.map((t, i) => `
+      <line x1="${padL}" y1="${t.py.toFixed(1)}" x2="${padL + plotW}" y2="${t.py.toFixed(1)}" stroke="currentColor" stroke-opacity="${i === 0 ? '0.18' : '0.08'}"${i === 0 ? '' : ' stroke-dasharray="4 4"'} />
+      <text x="${padL - 10}" y="${(t.py + 3.5).toFixed(1)}" text-anchor="end" fill="var(--ink-3)" font-size="11" class="tabular">${t.val}%</text>
+    `).join('') + xTicks.map((t, i) => `
+      ${i > 0 ? `<line x1="${t.px.toFixed(1)}" y1="${padT}" x2="${t.px.toFixed(1)}" y2="${padT + plotH}" stroke="currentColor" stroke-opacity="0.06" stroke-dasharray="3 4" />` : ''}
+      <text x="${t.px.toFixed(1)}" y="${padT + plotH + 17}" text-anchor="middle" fill="var(--ink-3)" font-size="11" class="tabular">${core.esc(t.label)}</text>
+    `).join('');
+
+    const frontierSvg = frontier.length >= 2
+      ? `<polyline points="${frontier.map((p) => `${p.cx.toFixed(1)},${p.cy.toFixed(1)}`).join(' ')}" fill="none" stroke="var(--ok)" stroke-width="1.8" stroke-dasharray="5 4" stroke-opacity="0.62" stroke-linecap="round" stroke-linejoin="round" />`
+      : '';
+
+    const labelsSvg = enriched.map((p, idx) => {
+      const lb = placedLabels[idx];
+      if (!lb) return '';
+      const lx1 = p.cx;
+      const ly1 = p.cy;
+      const lx2 = lb.anchor === 'start' ? lb.box.x : (lb.anchor === 'end' ? lb.box.x + lb.box.w : lb.box.x + lb.box.w / 2);
+      const ly2 = lb.box.y + lb.box.h / 2;
+      const leaderLine = lb.leader
+        ? `<line x1="${lx1.toFixed(1)}" y1="${ly1.toFixed(1)}" x2="${lx2.toFixed(1)}" y2="${ly2.toFixed(1)}" stroke="var(--ink-3)" stroke-opacity="0.38" stroke-width="1" stroke-dasharray="2 2" />`
+        : '';
       return `
-        <g>
-          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${p.recommended ? 7 : 5.5}" fill="${fill}" opacity="${p.recommended ? '1' : '0.82'}" />
-          <text x="${(cx + 10).toFixed(1)}" y="${(cy + 4).toFixed(1)}" fill="${p.recommended ? 'var(--ink)' : 'var(--ink-2)'}" font-size="12" font-weight="${p.recommended ? '600' : '400'}">${core.esc(label)}</text>
+        <g class="p-pareto-lbl-grp" data-pareto-lbl-id="${core.esc(p.id)}">
+          ${leaderLine}
+          <rect x="${(lb.box.x - 2).toFixed(1)}" y="${lb.box.y.toFixed(1)}" width="${(lb.box.w + 4).toFixed(1)}" height="${lb.box.h}" rx="4" fill="var(--surface-2)" fill-opacity="0.78" />
+          <text x="${lb.tx.toFixed(1)}" y="${lb.ty.toFixed(1)}" text-anchor="${lb.anchor}" fill="${p.recommended ? 'var(--ink)' : 'var(--ink-2)'}" font-size="11.5" font-weight="${p.recommended ? '600' : '450'}">${core.esc(lb.text)}</text>
         </g>
       `;
     }).join('');
 
+    const pointsSvg = enriched.map((p) => {
+      const km = _paretoKindMeta(p.armKind);
+      const recHalo = p.recommended
+        ? `<circle cx="${p.cx.toFixed(1)}" cy="${p.cy.toFixed(1)}" r="${(p.r + 5).toFixed(1)}" fill="var(--ok)" fill-opacity="0.16" stroke="var(--ok)" stroke-width="2" />`
+        : '';
+      const shape = _paretoShapeSvg(p.armKind, p.cx, p.cy, p.r, km.color, p.isWarmStart);
+      const ariaLbl = `${p.model}, acerto ${Math.round(p.accuracy_pct)}%, custo ${_formatParetoCost(p.costVal, metric)}`;
+      return `
+        <g class="p-pareto-pt" data-pareto-id="${core.esc(p.id)}" tabindex="0" role="button" aria-label="${core.esc(ariaLbl)}">
+          ${recHalo}
+          ${shape}
+          <circle cx="${p.cx.toFixed(1)}" cy="${p.cy.toFixed(1)}" r="${Math.max(15, p.r + 7).toFixed(1)}" fill="transparent" />
+        </g>
+      `;
+    }).join('');
+
+    const xAxisTitle = metric === 'quota'
+      ? 'Menor cota 5h por tarefa → Maior custo de cota'
+      : 'Menor custo equivalente (US$) → Maior custo';
+
     svg.innerHTML = `
-      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + h}" stroke="currentColor" stroke-opacity="0.16" />
-      <line x1="${padL}" y1="${padT + h}" x2="615" y2="${padT + h}" stroke="currentColor" stroke-opacity="0.16" />
-      <line x1="${padL}" y1="60" x2="615" y2="60" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="4 4" />
-      <line x1="${padL}" y1="108" x2="615" y2="108" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="4 4" />
-      <rect x="58" y="22" width="220" height="58" rx="10" fill="var(--ok-soft)" opacity="0.72" />
-      <text x="68" y="39" fill="var(--ok)" font-size="12" font-weight="600">Zona ideal (barato + confiável)</text>
-      <text x="58" y="177" fill="var(--ink-3)" font-size="12">Menor custo de cota → Maior custo</text>
-      <text x="14" y="92" fill="var(--ink-3)" font-size="12" transform="rotate(-90 16 92)">Acerto 1ª</text>
-      ${dots}
+      <rect x="${idealX.toFixed(1)}" y="${idealY.toFixed(1)}" width="${idealW.toFixed(1)}" height="${idealH.toFixed(1)}" rx="10" fill="var(--ok-soft)" opacity="0.62" stroke="var(--ok)" stroke-opacity="0.24" />
+      <text x="${(idealX + 10).toFixed(1)}" y="${(idealY + 16).toFixed(1)}" fill="var(--ok)" font-size="11" font-weight="600">Zona ideal (barato + confiável)</text>
+      ${gridSvg}
+      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="currentColor" stroke-opacity="0.2" />
+      <line x1="${padL}" y1="${padT + plotH}" x2="${padL + plotW}" y2="${padT + plotH}" stroke="currentColor" stroke-opacity="0.2" />
+      ${frontierSvg}
+      <g id="pareto-crosshair" style="display:none;pointer-events:none">
+        <line id="pareto-ch-h" stroke="var(--brand)" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 3" />
+        <line id="pareto-ch-v" stroke="var(--brand)" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 3" />
+        <rect id="pareto-ch-y-bg" width="38" height="18" rx="4" fill="var(--brand)" />
+        <text id="pareto-ch-y-lbl" text-anchor="end" fill="#fff" font-size="10.5" font-weight="600" class="tabular"></text>
+        <rect id="pareto-ch-x-bg" width="56" height="18" rx="4" fill="var(--brand)" />
+        <text id="pareto-ch-x-lbl" text-anchor="middle" fill="#fff" font-size="10.5" font-weight="600" class="tabular"></text>
+      </g>
+      ${labelsSvg}
+      ${pointsSvg}
+      <text x="${(padL + plotW / 2).toFixed(1)}" y="${vbH - 8}" text-anchor="middle" fill="var(--ink-3)" font-size="11.5">${core.esc(xAxisTitle)}</text>
+      <text x="16" y="${(padT + plotH / 2).toFixed(1)}" text-anchor="middle" fill="var(--ink-3)" font-size="11.5" transform="rotate(-90 16 ${(padT + plotH / 2).toFixed(1)})">Acerto de 1ª (%)</text>
     `;
+
+    const byId = {};
+    let recommended = null;
+    enriched.forEach((p) => {
+      byId[p.id] = p;
+      if (p.recommended) recommended = p;
+    });
+    if (_paretoState.selectedId && !byId[_paretoState.selectedId]) {
+      _paretoState.selectedId = null;
+    }
+    _paretoState.lastLayout = { vbW, vbH, padL, padT, plotW, plotH, metric, byId, recommended };
+    _updateParetoInspector(root);
+    _applyParetoFocus(root, _paretoState.hoveredId && byId[_paretoState.hoveredId] ? _paretoState.hoveredId : null);
   }
 
   function _renderModelsGuide(ctx, root, globalState) {
@@ -2498,19 +4225,24 @@
       const avgUsd = Number(r.unit_usd ?? r.avg_usd ?? 0);
       const samples = Number(r.direct_samples ?? r.arm_samples ?? r.task_count ?? r.samples ?? 0);
       const isOrch = r.arm_kind === 'orchestrator' || mid.indexOf('orch:') === 0;
+      const isSwarm = r.arm_kind === 'swarm' || mid.indexOf('swarm:') === 0;
+      const armKind = isSwarm ? 'multi' : (isOrch ? 'subagents' : 'single');
       let modelTitle = core.modelLabel(mid);
-      if (isOrch) {
-        const parts = mid.replace(/^orch:/i, '').split('+');
+      if (isOrch || isSwarm) {
+        const parts = mid.replace(/^(?:orch|swarm):/i, '').split('+');
         if (parts.length === 2) {
-          modelTitle = `Orquestrador (${core.modelLabel(parts[0])} → ${core.modelLabel(parts[1])})`;
+          modelTitle = `${isSwarm ? 'Vários agentes' : 'Orquestrador'} (${core.modelLabel(parts[0])} → ${core.modelLabel(parts[1])})`;
         } else if (r.display_label) {
           modelTitle = String(r.display_label).replace(/^Orchestrator/i, 'Orquestrador');
         }
       }
       return {
+        id: mid || `row-${idx}`,
+        model_id: mid,
+        armKind,
         model: modelTitle,
         tier: r.tier || 'T2',
-        tierLabel: isOrch ? 'Orquestrador' : copy.humanizeTier(r.tier || 'T2'),
+        tierLabel: isSwarm ? 'Vários agentes' : (isOrch ? 'Orquestrador' : copy.humanizeTier(r.tier || 'T2')),
         accuracy_pct: accuracyPct,
         avg_cost_usd: avgUsd,
         quota_pct: qPct,
@@ -2558,7 +4290,7 @@
             ? `~${r.tasks_per_cycle} tarefas · ${r.samples > 0 ? `${r.samples} amostras` : 'estimado'}`
             : (r.samples > 0 ? `${r.samples} amostras` : 'estimado');
           return `
-            <tr${r.samples === 0 ? ' style="opacity:0.72"' : ''}>
+            <tr data-pareto-row="${core.esc(r.id)}"${r.samples === 0 ? ' style="opacity:0.72"' : ''}>
               <td><strong>${core.esc(r.model)}</strong> ${r.recommended ? '<span class="p-pill p-pill-brand">Recomendado</span>' : ''}</td>
               <td class="p-muted">${core.esc(r.tierLabel)}</td>
               <td style="color:${accColor};font-weight:600">${core.esc(accText)}</td>
@@ -2570,6 +4302,8 @@
       }
     }
 
+    _paretoState.activeArchetypeKey = activeGuide ? activeGuide.key : '';
+    _paretoState.activeArchetypeLabel = activeGuide ? activeGuide.label : '';
     _renderParetoSvg(root, ranking);
   }
 
@@ -2696,10 +4430,17 @@
 
           // Weekly track shown for EVERY account (not only active)
           if (hasWk) {
-            const wkDays = isActive ? Number(rw.weekly_days_to_exhaust_p50 || 0) : 0;
+            const activeGemRw = predRunway.gemini || {};
+            const activeWinWk = core.getAccountQuotaWindows(globalState, activeId, 'gemini').winWeekly || {};
+            const actWkPct = activeWinWk.estimated_remaining_pct != null ? Number(activeWinWk.estimated_remaining_pct) : NaN;
+            const actWkDays = Number(activeGemRw.weekly_days_to_exhaust_p50 || 0);
+            const fbDays100 = (actWkDays > 0 && Number.isFinite(actWkPct) && actWkPct > 0) ? (actWkDays / (actWkPct / 100)) : 0;
+            const wkRwInfo = copy.humanizeWeeklyRunway
+              ? copy.humanizeWeeklyRunway(isActive ? rw : null, winWk, fbDays100)
+              : { text: '', tone: 'neutral' };
             const wkDur = wkPct <= 0
               ? 'Esgotada (0%)'
-              : (wkDays > 0 ? `Dura ~${wkDays.toFixed(1)}d (${Math.round(wkPct)}%)` : `${Math.round(wkPct)}% restante`);
+              : (wkRwInfo.text ? `${wkRwInfo.text} (${Math.round(wkPct)}%)` : `${Math.round(wkPct)}% restante`);
             const wkHours = isActive
               ? Number(rw.weekly_hours_to_reset)
               : (Number.isFinite(Number(winWk.reset_remaining_sec)) ? Number(winWk.reset_remaining_sec) / 3600 : NaN);
@@ -2843,12 +4584,112 @@
       const archBtn = ev.target.closest('[data-select-archetype]');
       if (archBtn) {
         ctx.state.selectedArchetype = archBtn.getAttribute('data-select-archetype') || '';
+        _paretoState.selectedId = null;
+        _paretoState.hoveredId = null;
         if (ctx.rerender) ctx.rerender();
         return;
       }
 
-      if (ev.target.closest('#ai-hist-refresh-btn')) {
-        _loadAiHistory(ctx, root);
+      // Pareto Efficiency Chart controls & point/row interactions
+      const pYScale = ev.target.closest('[data-pareto-yscale]');
+      if (pYScale) {
+        _paretoState.yScale = pYScale.getAttribute('data-pareto-yscale') || 'zoom';
+        _renderParetoSvg(root, _paretoState.lastPoints);
+        return;
+      }
+
+      const pXMetric = ev.target.closest('[data-pareto-xmetric]');
+      if (pXMetric) {
+        _paretoState.xMetric = pXMetric.getAttribute('data-pareto-xmetric') || 'quota';
+        _renderParetoSvg(root, _paretoState.lastPoints);
+        return;
+      }
+
+      const pKindBtn = ev.target.closest('[data-pareto-kind]');
+      if (pKindBtn) {
+        const k = pKindBtn.getAttribute('data-pareto-kind');
+        if (k && Object.prototype.hasOwnProperty.call(_paretoState.kinds, k)) {
+          _paretoState.kinds[k] = !_paretoState.kinds[k];
+          const anyOn = Object.keys(_paretoState.kinds).some((key) => _paretoState.kinds[key]);
+          if (!anyOn) {
+            _paretoState.kinds.single = true;
+            _paretoState.kinds.subagents = true;
+            _paretoState.kinds.multi = true;
+          }
+          _renderParetoSvg(root, _paretoState.lastPoints);
+        }
+        return;
+      }
+
+      const pClearBtn = ev.target.closest('[data-pareto-clear]');
+      if (pClearBtn) {
+        _paretoState.selectedId = null;
+        _updateParetoInspector(root);
+        _applyParetoFocus(root, _paretoState.hoveredId);
+        return;
+      }
+
+      const pSimBtn = ev.target.closest('[data-pareto-sim]');
+      if (pSimBtn) {
+        const sid = pSimBtn.getAttribute('data-pareto-sim');
+        const layout = _paretoState.lastLayout;
+        const pt = layout && layout.byId && layout.byId[sid];
+        setSubTab(ctx, 'sim');
+        const execSel = root.querySelector('#sim-exec-sel');
+        if (execSel && pt) {
+          const exVal = pt.armKind === 'multi' ? 'swarm' : (pt.armKind === 'subagents' ? 'subagents' : 'single');
+          execSel.value = exVal;
+        }
+        const catSel = root.querySelector('#sim-cat-sel');
+        if (catSel && _paretoState.activeArchetypeKey) {
+          const hasOpt = Array.from(catSel.options || []).some((o) => o.value === _paretoState.activeArchetypeKey);
+          if (hasOpt) catSel.value = _paretoState.activeArchetypeKey;
+        }
+        const promptEl = root.querySelector('#sim-prompt-text');
+        if (promptEl) {
+          promptEl.focus();
+          if (promptEl.scrollIntoView) promptEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        if (ctx.showToast && pt) {
+          ctx.showToast({
+            title: 'Simulador pronto para comparar',
+            body: `Execução ajustada para ${pt.model}. Cole sua tarefa para estimar o custo.`,
+            tone: 'info',
+          });
+        }
+        return;
+      }
+
+      const pPt = ev.target.closest('[data-pareto-id]');
+      if (pPt) {
+        const pid = pPt.getAttribute('data-pareto-id');
+        _paretoState.selectedId = _paretoState.selectedId === pid ? null : pid;
+        _updateParetoInspector(root);
+        _applyParetoFocus(root, _paretoState.hoveredId);
+        return;
+      }
+
+      const pRow = ev.target.closest('#bandit-ranking-body tr[data-pareto-row]');
+      if (pRow) {
+        const pid = pRow.getAttribute('data-pareto-row');
+        _paretoState.selectedId = _paretoState.selectedId === pid ? null : pid;
+        _updateParetoInspector(root);
+        _applyParetoFocus(root, _paretoState.hoveredId);
+        return;
+      }
+
+      if (ev.target && ev.target.closest('#pareto-svg') && !ev.target.closest('[data-pareto-id]')) {
+        if (_paretoState.selectedId) {
+          _paretoState.selectedId = null;
+          _updateParetoInspector(root);
+          _applyParetoFocus(root, null);
+        }
+        return;
+      }
+
+      const aiRefreshBtn = ev.target.closest('#ai-hist-refresh-btn');
+      if (aiRefreshBtn) {
+        _loadAiHistory(ctx, root, { force: true, buttonEl: aiRefreshBtn });
         return;
       }
 
@@ -2857,11 +4698,147 @@
         const aid = Number(rateBtn.getAttribute('data-ai-rate') || 0);
         const val = Number(rateBtn.getAttribute('data-ai-val') || 0);
         if (aid > 0) {
+          // 0ms optimistic rating update so list responds immediately without flicker
+          if (ctx.state.aiHistory && Array.isArray(ctx.state.aiHistory.items)) {
+            const targetItem = ctx.state.aiHistory.items.find((it) => Number(it.id) === aid);
+            if (targetItem) {
+              const prevVal = Number(targetItem.user_rating || 0);
+              targetItem.user_rating = val;
+              const stObj = ctx.state.aiHistory.stats || {};
+              if (prevVal === 1) stObj.positive_count = Math.max(0, Number(stObj.positive_count || 0) - 1);
+              if (prevVal === -1) stObj.negative_count = Math.max(0, Number(stObj.negative_count || 0) - 1);
+              if (val === 1) stObj.positive_count = Number(stObj.positive_count || 0) + 1;
+              if (val === -1) stObj.negative_count = Number(stObj.negative_count || 0) + 1;
+              ctx.state.aiHistory.stats = stObj;
+              _renderAiHistory(ctx, root, true);
+            }
+          }
           try {
             await ctx.transport.rateAiAnalysis(aid, val);
-            await _loadAiHistory(ctx, root);
-          } catch (_) {}
+            ctx.state._aiHistoryDirty = true;
+            _loadAiHistory(ctx, root, { force: true });
+          } catch (_) {
+            _loadAiHistory(ctx, root, { force: true });
+          }
         }
+        return;
+      }
+
+      const rmAttBtn = ev.target.closest('[data-sim-rm-att]');
+      if (rmAttBtn) {
+        const idx = Number(rmAttBtn.getAttribute('data-sim-rm-att'));
+        if (Array.isArray(ctx.state.simAttachments) && idx >= 0 && idx < ctx.state.simAttachments.length) {
+          ctx.state.simAttachments.splice(idx, 1);
+          _renderSimAttachments(ctx, root);
+        }
+        return;
+      }
+
+      if (ev.target.closest('#sim-clear-atts-btn')) {
+        ctx.state.simAttachments = [];
+        _renderSimAttachments(ctx, root);
+        return;
+      }
+
+      if (ev.target.closest('#sim-attach-btn')) {
+        const inp = root.querySelector('#sim-file-input');
+        if (inp) {
+          inp.value = '';
+          inp.click();
+        }
+        return;
+      }
+
+      if (ev.target.closest('#sim-copy-btn')) {
+        const btn = ev.target.closest('#sim-copy-btn');
+        const ta = root.querySelector('#sim-prompt-text');
+        const txt = String((ta && ta.value) || '').trim();
+        if (!txt) {
+          if (ctx.showToast) ctx.showToast({ title: 'Nada para copiar', body: 'Digite ou cole um prompt na caixa primeiro.', tone: 'info' });
+          return;
+        }
+        _copyTextWithFallback(txt).then(() => {
+          const prev = btn.textContent;
+          btn.textContent = 'Copiado!';
+          setTimeout(() => { btn.textContent = prev || 'Copiar'; }, 1500);
+        }).catch(() => {
+          if (ctx.showToast) ctx.showToast({ title: 'Não foi possível copiar', body: 'Selecione o texto e use Ctrl+C.', tone: 'warn' });
+        });
+        return;
+      }
+
+      if (ev.target.closest('#sim-paste-btn')) {
+        const ta = root.querySelector('#sim-prompt-text');
+        (async () => {
+          let handled = false;
+          if (navigator.clipboard && navigator.clipboard.read) {
+            try {
+              const items = await navigator.clipboard.read();
+              const pastedFiles = [];
+              let pastedText = '';
+              for (let i = 0; i < items.length; i += 1) {
+                const it = items[i];
+                const imgType = (it.types || []).find((t) => _SIM_IMAGE_MIMES[t]);
+                if (imgType) {
+                  const blob = await it.getType(imgType);
+                  const ext = imgType.split('/')[1] || 'png';
+                  pastedFiles.push(new File([blob], `print-${Date.now()}.${ext}`, { type: imgType }));
+                } else if (!pastedText && (it.types || []).includes('text/plain')) {
+                  const tBlob = await it.getType('text/plain');
+                  pastedText = await tBlob.text();
+                }
+              }
+              if (pastedFiles.length) {
+                await _addSimFiles(ctx, root, pastedFiles);
+                handled = true;
+              }
+              if (pastedText && ta) {
+                const cur = ta.value || '';
+                ta.value = cur ? `${cur}\n${pastedText}` : pastedText;
+                ta.focus();
+                handled = true;
+              }
+            } catch (_) {}
+          }
+          if (!handled && navigator.clipboard && navigator.clipboard.readText) {
+            try {
+              const t = await navigator.clipboard.readText();
+              if (t && ta) {
+                const cur = ta.value || '';
+                ta.value = cur ? `${cur}\n${t}` : t;
+                ta.focus();
+                handled = true;
+              }
+            } catch (_) {}
+          }
+          if (!handled) {
+            if (ta) ta.focus();
+            if (ctx.showToast) {
+              ctx.showToast({
+                title: 'Use Ctrl+V direto na caixa',
+                body: 'O navegador bloqueou a leitura direta; dê Ctrl+V na caixa para colar texto ou prints.',
+                tone: 'info',
+              });
+            }
+          }
+        })();
+        return;
+      }
+
+      if (ev.target.closest('#sim-refiner-refresh-btn')) {
+        const btn = ev.target.closest('#sim-refiner-refresh-btn');
+        if (ns.refinerUi && ns.refinerUi.fetchModels) {
+          ns.refinerUi.fetchModels(root, ctx, { listOnly: true, buttonEl: btn });
+        }
+        return;
+      }
+
+      if (ev.target.closest('#sim-refiner-config-btn')) {
+        if (ctx.switchTab) ctx.switchTab('ajustes');
+        setTimeout(() => {
+          const el = root.querySelector('#set-refiner-provider');
+          if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 80);
         return;
       }
 
@@ -2880,6 +4857,11 @@
         const complexity = (root.querySelector('#sim-complexity-sel') || {}).value || 'auto';
         const execMode = (root.querySelector('#sim-exec-sel') || {}).value || 'auto';
         const priorityProfile = (root.querySelector('#sim-priority-sel') || {}).value || 'auto';
+        const chosenRefModel = String((root.querySelector('#sim-refiner-model-sel') || {}).value || '').trim();
+        const chosenRefEffEl = root.querySelector('#sim-refiner-effort-sel');
+        const chosenRefEffort = (chosenRefEffEl && chosenRefEffEl.style.display !== 'none')
+          ? String(chosenRefEffEl.value || 'auto').trim().toLowerCase()
+          : '';
 
         if (!ctx.transport) return;
         const payload = {
@@ -2892,6 +4874,8 @@
           priority_profile: priorityProfile,
           use_llm_refiner: useAi,
         };
+        if (useAi && chosenRefModel) payload.refiner_model = chosenRefModel;
+        if (useAi && chosenRefEffort) payload.refiner_effort = chosenRefEffort;
         if (mode === 'batch') {
           payload.prompts = rawBatch.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
         } else if (mode === 'concurrency') {
@@ -2899,6 +4883,17 @@
           if (tier) payload.tier = tier;
         } else {
           payload.prompt_text = rawSingle;
+          const simAtts = Array.isArray(ctx.state.simAttachments) ? ctx.state.simAttachments : [];
+          if (simAtts.length) {
+            payload.attachments = simAtts.map((a) => ({
+              name: a.name,
+              mime: a.mime,
+              kind: a.kind,
+              size_bytes: a.sizeBytes,
+              data_base64: a.dataBase64 || '',
+              text_content: a.textContent || '',
+            }));
+          }
           const mo = {};
           if (complexity !== 'auto') {
             mo.complexity_scale = complexity === 'small' ? 'S' : complexity === 'large' ? 'L' : 'M';
@@ -2923,12 +4918,18 @@
               hint.textContent = 'Recalculado agora · 0 tokens gastos';
             } else if (refSt === 'ok') {
               const ms = Number(clsR.refiner_latency_ms || 0);
-              hint.textContent = `Refinado com IA (${clsR.refiner_model || 'LLM'}${ms > 0 ? ` · ${(ms / 1000).toFixed(1)}s` : ''})`;
+              const effMap = { minimal: 'mínimo', low: 'baixo', medium: 'médio', high: 'alto' };
+              const effKey = String(clsR.refiner_effort || '').toLowerCase();
+              const effTxt = effMap[effKey] ? ` · esforço ${effMap[effKey]}` : '';
+              hint.textContent = `Refinado com IA (${clsR.refiner_model || 'LLM'}${effTxt}${ms > 0 ? ` · ${(ms / 1000).toFixed(1)}s` : ''})`;
             } else if (refSt === 'disabled') {
               hint.textContent = 'IA desativada em Ajustes · estimativa local usada';
             } else {
               hint.textContent = `Fallback local · ${refErr || 'IA indisponível'}`;
             }
+          }
+          if (useAi) {
+            ctx.state._aiHistoryDirty = true;
           }
           _renderSimResult(ctx, root, res || {}, mode);
         } catch (err) {
@@ -2940,6 +4941,63 @@
     });
 
     root.addEventListener('change', async (ev) => {
+      if (ev.target && (ev.target.id === 'sim-refiner-model-sel' || ev.target.id === 'sim-refiner-effort-sel') && ctx.transport) {
+        const helper = ns.refinerUi;
+        const modSel = root.querySelector('#sim-refiner-model-sel');
+        const effSel = root.querySelector('#sim-refiner-effort-sel');
+        const nextModel = String((modSel && modSel.value) || '').trim();
+        if (!nextModel) return;
+        const curSettings = (ctx.state && ctx.state.settings) || {};
+        const curPred = curSettings.predictor || {};
+        const curRef = curPred.llmRefiner || {};
+        const prov = helper ? helper.normalizeProviderId(curRef.provider) : String(curRef.provider || 'ollama');
+        const cap = helper ? helper.detectEffortSupport(prov, nextModel, root._refinerModelInfoMap) : { supports: false, levels: [] };
+        let nextEffort = effSel && effSel.style.display !== 'none'
+          ? String(effSel.value || curRef.reasoningEffort || 'auto').trim().toLowerCase()
+          : String(curRef.reasoningEffort || 'auto').trim().toLowerCase();
+        if (!cap.supports || cap.levels.indexOf(nextEffort) < 0) nextEffort = 'auto';
+
+        const prevRef = Object.assign({}, curRef);
+        const nextRef = Object.assign({}, curRef, { model: nextModel, reasoningEffort: nextEffort });
+        if (!ctx.state.settings) ctx.state.settings = {};
+        ctx.state.settings.predictor = Object.assign({}, curPred, { llmRefiner: nextRef });
+        if (ctx.state.global && ctx.state.global.settings) {
+          ctx.state.global.settings.predictor = ctx.state.settings.predictor;
+        }
+        root._refinerDirty = false;
+        if (modSel) modSel.dataset.renderSig = '';
+        if (effSel) effSel.dataset.renderSig = '';
+        _syncSimRefinerBar(ctx, root, ctx.state);
+        if (ns.viewsAjustes && ns.viewsAjustes.render) {
+          ns.viewsAjustes.render(ctx, ctx.state);
+        }
+
+        try {
+          const res = await ctx.transport.updateSettings({
+            predictor: { llmRefiner: { model: nextModel, reasoningEffort: nextEffort } },
+          });
+          if (res && res.settings) {
+            ctx.state.settings = res.settings;
+            if (ctx.state.global) ctx.state.global.settings = res.settings;
+          }
+          if (ctx.showToast) {
+            const changedEff = ev.target.id === 'sim-refiner-effort-sel';
+            ctx.showToast({
+              title: changedEff ? 'Esforço da IA atualizado' : 'Modelo da IA atualizado',
+              body: `${nextModel}${cap.supports && nextEffort !== 'auto' ? ` · esforço ${nextEffort}` : ''} sincronizado em todas as telas.`,
+              tone: 'ok',
+            });
+          }
+        } catch (err) {
+          ctx.state.settings.predictor = Object.assign({}, curPred, { llmRefiner: prevRef });
+          _syncSimRefinerBar(ctx, root, ctx.state);
+          if (ctx.showToast) {
+            ctx.showToast({ title: 'Falha ao salvar modelo de IA', body: String((err && err.message) || err || 'Tente novamente.'), tone: 'danger' });
+          }
+        }
+        return;
+      }
+
       if (ev.target && (ev.target.id === 'models-priority-sel' || ev.target.id === 'sim-priority-sel') && ctx.transport) {
         const profile = ev.target.value || 'auto';
         const otherId = ev.target.id === 'sim-priority-sel' ? '#models-priority-sel' : '#sim-priority-sel';
@@ -2955,6 +5013,131 @@
             await ctx.refresh();
           }
         } catch (_) {}
+      }
+    });
+
+    // Hover / focus / keyboard sync between Pareto SVG and ranking table
+    root.addEventListener('mouseover', (ev) => {
+      const target = ev.target && ev.target.closest('[data-pareto-id], #bandit-ranking-body tr[data-pareto-row]');
+      if (!target) return;
+      const id = target.getAttribute('data-pareto-id') || target.getAttribute('data-pareto-row');
+      if (id && id !== _paretoState.hoveredId) {
+        _paretoState.hoveredId = id;
+        _applyParetoFocus(root, id);
+      }
+    });
+
+    root.addEventListener('mouseout', (ev) => {
+      const fromTarget = ev.target && ev.target.closest('[data-pareto-id], #bandit-ranking-body tr[data-pareto-row]');
+      if (!fromTarget) return;
+      const toTarget = ev.relatedTarget && ev.relatedTarget.closest && ev.relatedTarget.closest('[data-pareto-id], #bandit-ranking-body tr[data-pareto-row]');
+      const fromId = fromTarget.getAttribute('data-pareto-id') || fromTarget.getAttribute('data-pareto-row');
+      const toId = toTarget ? (toTarget.getAttribute('data-pareto-id') || toTarget.getAttribute('data-pareto-row')) : null;
+      if (fromId !== toId) {
+        _paretoState.hoveredId = toId || null;
+        _applyParetoFocus(root, _paretoState.hoveredId);
+      }
+    });
+
+    root.addEventListener('focusin', (ev) => {
+      const pt = ev.target && ev.target.closest('[data-pareto-id]');
+      if (!pt) return;
+      const id = pt.getAttribute('data-pareto-id');
+      if (id) {
+        _paretoState.hoveredId = id;
+        _applyParetoFocus(root, id);
+      }
+    });
+
+    root.addEventListener('focusout', (ev) => {
+      const pt = ev.target && ev.target.closest('[data-pareto-id]');
+      if (!pt) return;
+      const next = ev.relatedTarget && ev.relatedTarget.closest && ev.relatedTarget.closest('[data-pareto-id]');
+      if (!next) {
+        _paretoState.hoveredId = null;
+        _applyParetoFocus(root, null);
+      }
+    });
+
+    root.addEventListener('keydown', (ev) => {
+      const pt = ev.target && ev.target.closest('[data-pareto-id]');
+      if (pt && (ev.key === 'Enter' || ev.key === ' ')) {
+        ev.preventDefault();
+        const pid = pt.getAttribute('data-pareto-id');
+        _paretoState.selectedId = _paretoState.selectedId === pid ? null : pid;
+        _updateParetoInspector(root);
+        _applyParetoFocus(root, pid);
+        return;
+      }
+      if (ev.key === 'Escape' && (_paretoState.selectedId || _paretoState.hoveredId)) {
+        _paretoState.selectedId = null;
+        _paretoState.hoveredId = null;
+        _updateParetoInspector(root);
+        _applyParetoFocus(root, null);
+      }
+    });
+
+    root.addEventListener('change', (ev) => {
+      if (ev.target && ev.target.id === 'sim-file-input') {
+        _addSimFiles(ctx, root, ev.target.files);
+      }
+    });
+
+    root.addEventListener('paste', (ev) => {
+      const dz = ev.target && ev.target.closest && ev.target.closest('#sim-dropzone');
+      if (!dz) return;
+      const cd = ev.clipboardData;
+      if (!cd) return;
+      const files = [];
+      if (cd.items && cd.items.length) {
+        for (let i = 0; i < cd.items.length; i += 1) {
+          const item = cd.items[i];
+          if (item && item.kind === 'file') {
+            const f = item.getAsFile();
+            if (f) files.push(f);
+          }
+        }
+      } else if (cd.files && cd.files.length) {
+        for (let i = 0; i < cd.files.length; i += 1) files.push(cd.files[i]);
+      }
+      if (files.length) {
+        ev.preventDefault();
+        _addSimFiles(ctx, root, files);
+      }
+    });
+
+    let _dragDepth = 0;
+    root.addEventListener('dragenter', (ev) => {
+      const dz = ev.target && ev.target.closest && ev.target.closest('#sim-dropzone');
+      if (!dz) return;
+      ev.preventDefault();
+      _dragDepth += 1;
+      dz.classList.add('is-dragover');
+    });
+
+    root.addEventListener('dragover', (ev) => {
+      const dz = ev.target && ev.target.closest && ev.target.closest('#sim-dropzone');
+      if (!dz) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+      dz.classList.add('is-dragover');
+    });
+
+    root.addEventListener('dragleave', (ev) => {
+      const dz = ev.target && ev.target.closest && ev.target.closest('#sim-dropzone');
+      if (!dz) return;
+      _dragDepth = Math.max(0, _dragDepth - 1);
+      if (_dragDepth === 0) dz.classList.remove('is-dragover');
+    });
+
+    root.addEventListener('drop', (ev) => {
+      const dz = ev.target && ev.target.closest && ev.target.closest('#sim-dropzone');
+      if (!dz) return;
+      ev.preventDefault();
+      _dragDepth = 0;
+      dz.classList.remove('is-dragover');
+      if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+        _addSimFiles(ctx, root, ev.dataTransfer.files);
       }
     });
   }
@@ -2985,7 +5168,8 @@
         }
       });
     }
-    setSubTab(ctx, ctx.state.planejarSub || 'sim');
+    setSubTab(ctx, ctx.state.planejarSub || 'sim', { fromRender: true });
+    _syncSimRefinerBar(ctx, root, globalState || ctx.state || {});
     _renderModelsGuide(ctx, root, globalState || {});
     _renderRunway(root, globalState || {});
     const simRes = (ctx.state && ctx.state.lastSimResult) || {};
@@ -2995,7 +5179,16 @@
     }
   }
 
-  ns.viewsPlanejar = { template, bind, render, setSubTab };
+  function syncRefinerControls(root) {
+    if (!root) return;
+    const modSel = root.querySelector('#sim-refiner-model-sel');
+    const effSel = root.querySelector('#sim-refiner-effort-sel');
+    if (modSel) modSel.dataset.renderSig = '';
+    if (effSel) effSel.dataset.renderSig = '';
+    _syncSimRefinerBar(null, root, { settings: { predictor: { llmRefiner: { provider: (root.querySelector('#set-refiner-provider') || {}).value, model: (root.querySelector('#set-refiner-model') || {}).value, reasoningEffort: (root.querySelector('#set-refiner-effort') || {}).value, enabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked) } } } });
+  }
+
+  ns.viewsPlanejar = { template, bind, render, setSubTab, syncRefinerControls };
 })();
 
   /* ===== views_historico.js ===== */
@@ -3093,16 +5286,16 @@
       '    </div>' +
       '  </div>' +
       '  <div class="p-grid-3" id="hist-charts">' +
-      '    <div class="p-sub p-stack-sm">' +
-      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted">Cota 5h e horas ativas</span><strong id="hist-hours-total" class="tabular">—</strong></div>' +
+      '    <div class="p-sub p-stack-sm" data-tip="hist_chart_hours" tabindex="0">' +
+      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted p-tip-lbl">Cota 5h e horas ativas<span class="p-tip-i" aria-hidden="true">i</span></span><strong id="hist-hours-total" class="tabular">—</strong></div>' +
       '      <div id="hist-chart-hours"></div>' +
       '    </div>' +
-      '    <div class="p-sub p-stack-sm">' +
-      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted">Economia acumulada</span><strong id="hist-savings-total" class="tabular p-tone-ok">—</strong></div>' +
+      '    <div class="p-sub p-stack-sm" data-tip="hist_chart_savings" tabindex="0">' +
+      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted p-tip-lbl">Economia acumulada<span class="p-tip-i" aria-hidden="true">i</span></span><strong id="hist-savings-total" class="tabular p-tone-ok">—</strong></div>' +
       '      <div id="hist-chart-savings"></div>' +
       '    </div>' +
-      '    <div class="p-sub p-stack-sm">' +
-      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted">Mix de modelos e 1ª tentativa</span><strong id="hist-mix-total" class="tabular">—</strong></div>' +
+      '    <div class="p-sub p-stack-sm" data-tip="hist_chart_mix" tabindex="0">' +
+      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted p-tip-lbl">Mix de modelos e 1ª tentativa<span class="p-tip-i" aria-hidden="true">i</span></span><strong id="hist-mix-total" class="tabular">—</strong></div>' +
       '      <div id="hist-chart-mix"></div>' +
       '    </div>' +
       '  </div>' +
@@ -3127,7 +5320,7 @@
       '  <div id="hist-adj-insights-wrap" hidden>' +
       '    <details class="p-sub" id="hist-adj-details" style="padding:10px 12px">' +
       '      <summary class="p-row-between" style="cursor:pointer;user-select:none;font-size:12.5px;list-style:none">' +
-      '        <span class="p-row" style="gap:8px"><strong>Ajustes e erros mais comuns</strong><span class="p-subtle" id="hist-adj-summary-text"></span></span>' +
+      '        <span class="p-row" style="gap:8px"><strong class="p-tip-lbl" data-tip="hist_adj_patterns" tabindex="0">Ajustes e erros mais comuns<span class="p-tip-i" aria-hidden="true">i</span></strong><span class="p-subtle" id="hist-adj-summary-text"></span></span>' +
       '        <span class="p-row" id="hist-adj-cause-pills" style="gap:6px;flex-wrap:wrap"></span>' +
       '      </summary>' +
       '      <div id="hist-adj-body" class="p-stack-sm" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)"></div>' +
@@ -3151,7 +5344,7 @@
       '  </div>' +
       '  <div class="p-table-wrap">' +
       '    <table class="p-table">' +
-      '      <thead><tr><th>Data</th><th>Projeto / Chat</th><th>Tarefa</th><th>Modelo</th><th>Cota 5h / $</th><th>Resultado</th></tr></thead>' +
+      '      <thead><tr><th>Data</th><th>Projeto / Chat</th><th>Tarefa</th>' + core.thTip('Modelo', 'th_model') + core.thTip('Cota 5h / $', 'th_hist_cost') + core.thTip('Resultado', 'th_hist_result') + '</tr></thead>' +
       '      <tbody id="hist-tbody" class="tabular"></tbody>' +
       '    </table>' +
       '  </div>' +
@@ -3988,7 +6181,7 @@
       '    </div>' +
       '    <div class="p-table-wrap">' +
       '      <table class="p-table">' +
-      '        <thead><tr><th>Horário</th><th>Conta</th><th>Chat / Projeto</th><th>Pool / Ciclo</th><th>Origem</th><th>Antes → Agora</th><th>Acertividade</th><th>Ação</th></tr></thead>' +
+      '        <thead><tr><th>Horário</th><th>Conta</th><th>Chat / Projeto</th>' + core.thTip('Pool / Ciclo', 'th_cal_pool') + core.thTip('Origem', 'th_cal_source') + core.thTip('Antes → Agora', 'th_cal_before_after') + core.thTip('Acertividade', 'th_cal_accuracy') + '<th>Ação</th></tr></thead>' +
       '        <tbody id="contas-cal-tbody" class="tabular"></tbody>' +
       '      </table>' +
       '    </div>' +
@@ -4519,8 +6712,8 @@
       ' Atualizar análise</button>' +
       '  </div>' +
       '  <div class="p-kpi-grid" style="margin-top:10px">' +
-      '    <div class="p-kpi">' +
-      '      <span class="p-kpi-lbl">Desperdício de cota (30d)</span>' +
+      '    <div class="p-kpi" data-tip="diag_waste" tabindex="0">' +
+      '      <span class="p-kpi-lbl p-tip-lbl">Desperdício de cota (30d)<span class="p-tip-i" aria-hidden="true">i</span></span>' +
       '      <strong class="p-kpi-val" style="color:' + (wastePct >= 30 ? 'var(--warn)' : 'var(--ink)') + '">' +
       (wasteQuota > 0 ? core.fmtQuota(wasteQuota) : core.fmtUsd(wasteUsd)) +
       ' <span class="p-subtle" style="font-size:11px;font-weight:500">(' + wastePct.toFixed(0) + '% do uso)</span></strong>' +
@@ -4528,8 +6721,8 @@
       (totalQuota > 0 ? core.fmtQuota(totalQuota) : core.fmtUsd(totalUsd)) +
       ' · ' + core.fmtUsd(wasteUsd) + ' / ' + core.fmtUsd(totalUsd) + ' equiv.</span>' +
       '    </div>' +
-      '    <div class="p-kpi">' +
-      '      <span class="p-kpi-lbl">Saúde dos modelos</span>' +
+      '    <div class="p-kpi" data-tip="diag_model_health" tabindex="0">' +
+      '      <span class="p-kpi-lbl p-tip-lbl">Saúde dos modelos<span class="p-tip-i" aria-hidden="true">i</span></span>' +
       '      <strong class="p-kpi-val" style="color:' + (alertCount > 0 ? 'var(--warn)' : 'var(--ok)') + '">' +
       (alertCount > 0 ? alertCount + (alertCount === 1 ? ' alerta' : ' alertas') : 'Estável') +
       '</strong>' +
@@ -4537,8 +6730,8 @@
       (alertCount > 0 ? 'Ver detalhes em Saúde dos Modelos' : 'Latência, erros e calibração normais') +
       '</span>' +
       '    </div>' +
-      '    <div class="p-kpi">' +
-      '      <span class="p-kpi-lbl">Chat atual</span>' +
+      '    <div class="p-kpi" data-tip="diag_current_chat" tabindex="0">' +
+      '      <span class="p-kpi-lbl p-tip-lbl">Chat atual<span class="p-tip-i" aria-hidden="true">i</span></span>' +
       '      <strong class="p-kpi-val"><span class="p-pill p-pill-' + actInfo.tone + '">' + core.esc(actInfo.label) + '</span></strong>' +
       '      <span class="p-diag-kpi-hint">' +
       (curTok > 0 ? core.fmtK(curTok) + ' tokens ativos (meta ' + core.fmtK(act.safe_ceiling_tokens || 150000) + ')' : 'Selecione um chat ativo em Hoje') +
@@ -4640,9 +6833,9 @@
     const hasTax = Boolean(turn0.has_context_report && Number(turn0.turn0_fixed_tokens || 0) > 0);
     const turn0Html = hasTax
       ? '<div class="p-kpi-grid">' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">Custo fixo inicial</span><strong class="p-kpi-val">' + core.fmtK(turn0.turn0_fixed_tokens || 0) + '</strong><span class="p-diag-kpi-hint">' + Number(turn0.fixed_share_pct || 0).toFixed(0) + '% do contexto atual</span></div>' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">Ferramentas &amp; MCP</span><strong class="p-kpi-val">' + core.fmtK(turn0.mcp_tools_tokens || 0) + '</strong><span class="p-diag-kpi-hint">Schemas carregados no turno 0</span></div>' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">Regras, Skills &amp; Sistema</span><strong class="p-kpi-val">' + core.fmtK((turn0.rules_tokens || 0) + (turn0.system_tokens || 0)) + '</strong><span class="p-diag-kpi-hint">Instruções globais + skills</span></div>' +
+        '  <div class="p-kpi" data-tip="diag_turn0_fixed" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">Custo fixo inicial<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' + core.fmtK(turn0.turn0_fixed_tokens || 0) + '</strong><span class="p-diag-kpi-hint">' + Number(turn0.fixed_share_pct || 0).toFixed(0) + '% do contexto atual</span></div>' +
+        '  <div class="p-kpi" data-tip="diag_turn0_mcp" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">Ferramentas &amp; MCP<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' + core.fmtK(turn0.mcp_tools_tokens || 0) + '</strong><span class="p-diag-kpi-hint">Schemas carregados no turno 0</span></div>' +
+        '  <div class="p-kpi" data-tip="diag_turn0_rules" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">Regras, Skills &amp; Sistema<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' + core.fmtK((turn0.rules_tokens || 0) + (turn0.system_tokens || 0)) + '</strong><span class="p-diag-kpi-hint">Instruções globais + skills</span></div>' +
         '</div>' +
         (Number(turn0.est_period_tax_usd || 0) > 0
           ? '<p class="p-diag-explain" style="margin-top:8px">Impacto estimado desse peso fixo nos últimos 30 dias (' +
@@ -4656,7 +6849,7 @@
       : '<p class="p-muted">Abra ou selecione um chat ativo do Antigravity para medir o peso exato de Regras, Skills e MCP carregados antes da 1ª mensagem.</p>';
 
     const rotHtml = rotRows.length
-      ? '<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Modelo</th><th>Limite seguro</th><th>Erros/100 tools ≤150k</th><th>Erros/100 tools &gt;150k</th><th>Amostras</th></tr></thead><tbody>' +
+      ? '<div class="p-table-wrap"><table class="p-table"><thead><tr>' + core.thTip('Modelo', 'th_model') + core.thTip('Limite seguro', 'th_rot_limit') + core.thTip('Erros/100 tools ≤150k', 'th_rot_err_low') + core.thTip('Erros/100 tools &gt;150k', 'th_rot_err_high') + core.thTip('Amostras', 'th_rot_samples') + '</tr></thead><tbody>' +
         rotRows
           .sort((a, b) => b.samples - a.samples)
           .slice(0, 6)
@@ -4868,11 +7061,11 @@
 
     const kpis =
       '<div class="p-kpi-grid">' +
-      '  <div class="p-kpi"><span class="p-kpi-lbl">Entregas com commit</span><strong class="p-kpi-val">' +
+      '  <div class="p-kpi" data-tip="diag_commit_rate" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">Entregas com commit<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' +
       Number(space.commit_rate_pct || 0).toFixed(0) +
       '%</strong><span class="p-diag-kpi-hint">' +
       Number(space.committed_tasks || 0) + ' de ' + Number(space.total_tasks || 0) + ' tarefas viraram commit</span></div>' +
-      '  <div class="p-kpi"><span class="p-kpi-lbl">Cota por commit</span><strong class="p-kpi-val">' +
+      '  <div class="p-kpi" data-tip="diag_quota_commit" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">Cota por commit<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' +
       (Number(space.committed_tasks || 0) > 0
         ? (Number(space.cost_per_commit_quota_pct_5h || 0) > 0
             ? core.fmtQuota(space.cost_per_commit_quota_pct_5h)
@@ -4881,7 +7074,7 @@
       '</strong><span class="p-diag-kpi-hint">' +
       (Number(space.committed_tasks || 0) > 0 ? core.fmtUsd(space.cost_per_commit_usd || 0) + ' equiv. · ' : '') +
       'média ' + Math.round(Number(space.avg_task_duration_sec || 0)) + 's/tarefa</span></div>' +
-      '  <div class="p-kpi"><span class="p-kpi-lbl">Fadiga na sessão atual</span><strong class="p-kpi-val">' +
+      '  <div class="p-kpi" data-tip="diag_fatigue" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">Fadiga na sessão atual<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' +
       core.esc(fatigueLabel) +
       '</strong><span class="p-diag-kpi-hint">Baseado em duração e taxa recente de erros</span></div>' +
       '</div>';
@@ -4889,11 +7082,11 @@
     const isHistBase = String(ope.source || '') === 'historical_baseline';
     const opeHtml = Number(ope.samples || 0) > 0
       ? '<div class="p-kpi-grid">' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">' + (isHistBase ? 'Uso de modelos econômicos' : 'Aderência ao Pulse') + '</span><strong class="p-kpi-val">' + Number(ope.adherence_pct || 0).toFixed(0) + '%</strong><span class="p-diag-kpi-hint">' + Number(ope.samples) + ' tarefas analisadas</span></div>' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">' + (isHistBase ? 'Cota se tudo fosse T1' : 'Cota observada') + '</span><strong class="p-kpi-val">' +
+        '  <div class="p-kpi" data-tip="diag_adherence" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">' + (isHistBase ? 'Uso de modelos econômicos' : 'Aderência ao Pulse') + '<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' + Number(ope.adherence_pct || 0).toFixed(0) + '%</strong><span class="p-diag-kpi-hint">' + Number(ope.samples) + ' tarefas analisadas</span></div>' +
+        '  <div class="p-kpi" data-tip="diag_observed_quota" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">' + (isHistBase ? 'Cota se tudo fosse T1' : 'Cota observada') + '<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' +
         (Number(ope.observed_quota_pct_5h || 0) > 0 ? core.fmtQuota(ope.observed_quota_pct_5h) : core.fmtUsd(ope.observed_usd || 0)) +
         '</strong><span class="p-diag-kpi-hint">' + core.fmtUsd(ope.observed_usd || 0) + ' equiv.</span></div>' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">' + (isHistBase ? 'Cota economizada' : 'Economia potencial') + '</span><strong class="p-kpi-val" style="color:var(--ok)">' +
+        '  <div class="p-kpi" data-tip="diag_potential_savings" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">' + (isHistBase ? 'Cota economizada' : 'Economia potencial') + '<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val" style="color:var(--ok)">' +
         (Number(ope.est_savings_quota_pct_5h || 0) > 0 ? core.fmtQuota(ope.est_savings_quota_pct_5h) : core.fmtUsd(ope.est_savings_usd || 0)) +
         '</strong><span class="p-diag-kpi-hint">' + core.fmtUsd(ope.est_savings_usd || 0) + (isHistBase ? ' economizados vs baseline' : ' seguindo 100% o roteador') + '</span></div>' +
         '</div>'
@@ -5142,7 +7335,7 @@
       '      </div>' +
       '    </section>' +
       '  </div>' +
-      '  <section class="p-panel p-stack-lg">' +
+      '  <section class="p-panel p-stack-lg" id="ajustes-alerts-panel">' +
       '    <div class="p-panel-head">' +
       '      <div><h2 class="p-panel-title">Alertas e notificações</h2><p class="p-section-sub">Sincronizado entre Dashboard, Side Panel e Popup HUD.</p></div>' +
       '      <div class="p-row-actions">' +
@@ -5184,8 +7377,9 @@
       '    </div>' +
       '    <div class="p-grid-2" style="gap:10px">' +
       '      <label class="p-field"><span>Provedor</span><select class="p-select" id="set-refiner-provider" aria-label="Provedor"><option value="ollama">Ollama (Local)</option><option value="gemini_api">Gemini API (Google)</option><option value="openrouter">OpenRouter</option><option value="anthropic">Claude (Anthropic)</option><option value="groq">Groq</option><option value="xai">Grok (xAI)</option><option value="huggingface">Hugging Face</option><option value="openai_compatible">OpenAI-compatible</option></select></label>' +
-      '      <label class="p-field"><span>Modelo</span><div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" style="flex:1" placeholder="qwen2.5:1.5b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div></label>' +
+      '      <label class="p-field"><span>Modelo</span><div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" list="set-refiner-models-list" style="flex:1" placeholder="qwen2.5:1.5b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-list-refiner-models" title="Buscar lista de modelos disponíveis no provedor">Listar</button><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div><datalist id="set-refiner-models-list"></datalist><select class="p-select" id="set-refiner-model-select" aria-label="Selecionar modelo disponível" style="display:none;margin-top:6px;width:100%"></select><div id="set-refiner-models-hint" class="p-subtle" style="font-size:11px;margin-top:3px;display:none"></div></label>' +
       '      <label class="p-field" id="set-refiner-endpoint-wrap"><span>Endereço (Ollama / OpenAI-compatible)</span><input class="p-input" id="set-refiner-endpoint" placeholder="127.0.0.1:11434" aria-label="Endereço" /></label>' +
+      '      <label class="p-field" id="set-refiner-effort-wrap" style="display:none"><span>Esforço de raciocínio</span><select class="p-select" id="set-refiner-effort" aria-label="Esforço de raciocínio"></select><div id="set-refiner-effort-hint" class="p-subtle" style="font-size:11px;margin-top:3px">Define o quanto o modelo raciocina antes de classificar. Mínimo/Baixo é mais rápido; Alto é mais profundo.</div></label>' +
       '      <div class="p-field" id="set-refiner-apikey-wrap" style="grid-column:1 / -1;display:none">' +
       '        <div class="p-row-between" style="margin-bottom:4px">' +
       '          <span id="set-refiner-apikey-label">API Key (Gemini API)</span>' +
@@ -5235,7 +7429,7 @@
       label: 'Gemini API',
       needsEndpoint: false,
       needsKey: true,
-      defaultModel: 'gemini-2.5-flash',
+      defaultModel: 'gemini-3.5-flash-lite',
       endpointPlaceholder: '',
       envVar: 'GEMINI_API_KEY',
       keyPlaceholder: 'Cole sua chave Gemini API (ex: AIza...)'
@@ -5319,6 +7513,216 @@
     return cur === 'qwen2.5:3b' || cur.indexOf('qwen2.5:') === 0;
   }
 
+  var EFFORT_LABELS = {
+    auto: 'Automático (padrão do provedor)',
+    minimal: 'Mínimo (mais rápido / econômico)',
+    low: 'Baixo',
+    medium: 'Médio',
+    high: 'Alto (análise mais profunda)'
+  };
+
+  var EFFORT_SHORT_LABELS = {
+    auto: 'Esforço: Auto',
+    minimal: 'Esforço: Mínimo',
+    low: 'Esforço: Baixo',
+    medium: 'Esforço: Médio',
+    high: 'Esforço: Alto'
+  };
+
+  function _detectClientEffortSupport(providerId, modelId, infoMap) {
+    var mid = String(modelId || '').trim();
+    var info = infoMap && mid && infoMap[mid];
+    if (info && typeof info.supports_effort === 'boolean') {
+      return {
+        supports: info.supports_effort,
+        levels: Array.isArray(info.effort_levels) && info.effort_levels.length ? info.effort_levels : ['auto', 'minimal', 'low', 'medium', 'high']
+      };
+    }
+    var prov = _normalizeProviderId(providerId);
+    var low = mid.toLowerCase();
+    var full = ['auto', 'minimal', 'low', 'medium', 'high'];
+    var pro = ['auto', 'low', 'medium', 'high'];
+    if (!low) return { supports: false, levels: [] };
+    if (prov === 'gemini_api') {
+      if (low.indexOf('gemini-3') === 0 || low.indexOf('gemini-4') === 0 || low.indexOf('gemini-2.5') === 0 || low.indexOf('gemma-4') === 0 || low === 'gemini-flash-latest' || low === 'gemini-flash-lite-latest' || low === 'gemini-pro-latest') {
+        return { supports: true, levels: (low.indexOf('-pro') >= 0 && low.indexOf('flash') < 0) ? pro : full };
+      }
+      return { supports: false, levels: [] };
+    }
+    if (prov === 'anthropic') {
+      if (/claude-(3[.-]7|sonnet-4|opus-4|haiku-4-5|4)/.test(low)) return { supports: true, levels: full };
+      return { supports: false, levels: [] };
+    }
+    if (prov === 'openrouter') {
+      if (/(gemini-2\.5|gemini-3|gemini-4|claude-3\.7|claude-sonnet-4|claude-opus-4|claude-haiku-4\.5|deepseek-r1|qwen3|qwq|\/o1|\/o3|\/o4|gpt-5|gpt-oss|grok-3-mini|grok-4)/.test(low)) {
+        return { supports: true, levels: full };
+      }
+      return { supports: false, levels: [] };
+    }
+    if (prov === 'xai') {
+      if (low.indexOf('grok-3-mini') >= 0) return { supports: true, levels: ['auto', 'low', 'high'] };
+      if (low.indexOf('grok-4') >= 0 && low.indexOf('fast') < 0) return { supports: true, levels: pro };
+      return { supports: false, levels: [] };
+    }
+    if (prov === 'groq') {
+      if (/(qwen3|qwen-qwq|deepseek-r1|gpt-oss)/.test(low)) return { supports: true, levels: full };
+      return { supports: false, levels: [] };
+    }
+    if (prov === 'ollama') {
+      if (/(qwen3|deepseek-r1|qwq|gpt-oss|gemma4|gemma-4|magistral|cogito|phi4-reasoning)/.test(low)) return { supports: true, levels: full };
+      return { supports: false, levels: [] };
+    }
+    if (prov === 'openai_compatible' || prov === 'huggingface') {
+      if (/(^|[\/:-])(o1|o3|o4|gpt-5|gpt-oss|deepseek-r1|qwen3|qwq)/.test(low)) return { supports: true, levels: full };
+      return { supports: false, levels: [] };
+    }
+    return { supports: false, levels: [] };
+  }
+
+  function _syncRefinerEffortUI(root, preferredVal) {
+    var wrap = root.querySelector('#set-refiner-effort-wrap');
+    var sel = root.querySelector('#set-refiner-effort');
+    if (!wrap || !sel) return;
+    var prov = _normalizeProviderId((root.querySelector('#set-refiner-provider') || {}).value);
+    var modelVal = String((root.querySelector('#set-refiner-model') || {}).value || '').trim();
+    var cap = _detectClientEffortSupport(prov, modelVal, root._refinerModelInfoMap);
+    if (!cap.supports || !cap.levels.length) {
+      wrap.style.display = 'none';
+      return;
+    }
+    var cur = String(preferredVal != null ? preferredVal : (sel.value || 'auto')).trim().toLowerCase();
+    if (cap.levels.indexOf(cur) < 0) cur = 'auto';
+    sel.innerHTML = cap.levels.map(function (lvl) {
+      var lbl = EFFORT_LABELS[lvl] || lvl;
+      return '<option value="' + core.esc(lvl) + '"' + (lvl === cur ? ' selected' : '') + '>' + core.esc(lbl) + '</option>';
+    }).join('');
+    sel.value = cur;
+    wrap.style.display = '';
+  }
+
+  function _buildRefinerSelectOptions(infos, curVal, opts) {
+    var options = opts || {};
+    var list = Array.isArray(infos) ? infos.filter(function (x) { return x && x.id; }) : [];
+    var cur = String(curVal || '').trim();
+    var hasCur = !cur || list.some(function (it) { return it.id === cur; });
+    var freeItems = list.filter(function (x) { return Boolean(x.free_tier); });
+    var paidItems = list.filter(function (x) { return !x.free_tier; });
+    var optHtml = function (it) {
+      var suffix = it.free_pool && !options.compact ? ('  [' + it.free_pool + ']') : (it.free_tier && options.compact ? ' (grátis)' : '');
+      return '<option value="' + core.esc(it.id) + '"' + (it.id === cur ? ' selected' : '') + '>' + core.esc(it.id + suffix) + '</option>';
+    };
+    var bodyOpts = '';
+    if (!hasCur && cur) {
+      bodyOpts += '<option value="' + core.esc(cur) + '" selected>' + core.esc(cur + (list.length ? ' (atual)' : '')) + '</option>';
+    }
+    if (freeItems.length && paidItems.length) {
+      bodyOpts +=
+        '<optgroup label="Tier gratuito (' + freeItems.length + ')">' + freeItems.map(optHtml).join('') + '</optgroup>' +
+        '<optgroup label="Outros / Pago (' + paidItems.length + ')">' + paidItems.map(optHtml).join('') + '</optgroup>';
+    } else if (freeItems.length) {
+      bodyOpts += '<optgroup label="Tier gratuito (' + freeItems.length + ')">' + freeItems.map(optHtml).join('') + '</optgroup>';
+    } else {
+      bodyOpts += list.map(optHtml).join('');
+    }
+    if (options.includePlaceholder) {
+      var freeHeader = freeItems.length ? (' · ' + freeItems.length + ' grátis') : '';
+      return '<option value="">Selecionar modelo (' + list.length + ' disponíveis' + freeHeader + ')…</option>' + bodyOpts;
+    }
+    return bodyOpts || '<option value="">Sem modelo configurado</option>';
+  }
+
+  function _populateRefinerModelsUI(root, models, providerId, modelInfos) {
+    var infos = Array.isArray(modelInfos) && modelInfos.length
+      ? modelInfos.filter(function (x) { return x && x.id; })
+      : (Array.isArray(models) ? models.filter(Boolean).map(function (m) { return { id: m, free_tier: false, free_pool: '' }; }) : []);
+    var dl = root.querySelector('#set-refiner-models-list');
+    var sel = root.querySelector('#set-refiner-model-select');
+    var hintEl = root.querySelector('#set-refiner-models-hint');
+    var modelEl = root.querySelector('#set-refiner-model');
+    var curVal = String((modelEl && modelEl.value) || '').trim();
+    var infoById = {};
+    infos.forEach(function (it) { infoById[it.id] = it; });
+    root._refinerModelInfoMap = infoById;
+
+    if (dl) {
+      dl.innerHTML = infos.map(function (it) {
+        return '<option value="' + core.esc(it.id) + '">' + core.esc(it.free_pool || '') + '</option>';
+      }).join('');
+    }
+    if (sel) {
+      if (infos.length) {
+        var freeItems = infos.filter(function (x) { return Boolean(x.free_tier); });
+        sel.innerHTML = _buildRefinerSelectOptions(infos, curVal, { includePlaceholder: true, compact: false });
+        sel.style.display = '';
+        if (hintEl) {
+          var curInfo = infoById[curVal];
+          hintEl.style.display = '';
+          if (curInfo && curInfo.free_pool) {
+            hintEl.textContent = (curInfo.free_tier ? 'Tier gratuito: ' : 'Cota/tier: ') + curInfo.free_pool + ' · ' + infos.length + ' modelo(s) na lista.';
+          } else {
+            hintEl.textContent = infos.length + ' modelo(s) carregado(s)' + (freeItems.length ? (' (' + freeItems.length + ' com tier gratuito no topo)') : '') + ' — selecione acima ou digite.';
+          }
+        }
+      } else {
+        sel.innerHTML = '';
+        sel.style.display = 'none';
+        if (hintEl) {
+          hintEl.style.display = 'none';
+          hintEl.textContent = '';
+        }
+      }
+    }
+    root._refinerModelsCache = root._refinerModelsCache || {};
+    if (providerId && infos.length) {
+      root._refinerModelsCache[providerId] = infos;
+    }
+    _syncRefinerEffortUI(root, null);
+    if (ns.viewsPlanejar && ns.viewsPlanejar.syncRefinerControls) {
+      ns.viewsPlanejar.syncRefinerControls(root);
+    }
+  }
+
+  function _fetchRefinerModels(root, ctx, opts) {
+    var options = opts || {};
+    if (!ctx.transport || !ctx.transport.testLlmRefiner) return Promise.resolve(null);
+    var savedRef = (ctx.state && ctx.state.settings && ctx.state.settings.predictor && ctx.state.settings.predictor.llmRefiner) || {};
+    var provDom = (root.querySelector('#set-refiner-provider') || {}).value;
+    var prov = _normalizeProviderId(options.provider || (root._refinerDirty ? provDom : (savedRef.provider || provDom)));
+    var typedKey = String((root.querySelector('#set-refiner-apikey') || {}).value || '').trim();
+    var reqPayload = {
+      provider: prov,
+      endpoint: (root._refinerDirty ? ((root.querySelector('#set-refiner-endpoint') || {}).value || '') : (savedRef.endpoint || (root.querySelector('#set-refiner-endpoint') || {}).value || '')),
+      model: (root._refinerDirty ? ((root.querySelector('#set-refiner-model') || {}).value || '') : (savedRef.model || (root.querySelector('#set-refiner-model') || {}).value || '')),
+      api_key_env_var: (root.querySelector('#set-refiner-apikey-env') || {}).value || savedRef.apiKeyEnvVar || (REFINER_PROVIDERS[prov] && REFINER_PROVIDERS[prov].envVar) || 'GEMINI_API_KEY'
+    };
+    if (typedKey) reqPayload.api_key = typedKey;
+    var btn = options.buttonEl || null;
+    var origLabel = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; if (!options.keepButtonLabel) btn.textContent = 'Buscando…'; }
+    return ctx.transport.testLlmRefiner(reqPayload).then(function (res) {
+      if (btn) { btn.disabled = false; btn.textContent = origLabel; }
+      var models = res && Array.isArray(res.models) ? res.models : [];
+      var infos = res && Array.isArray(res.model_infos) ? res.model_infos : [];
+      if (models.length || infos.length) {
+        _populateRefinerModelsUI(root, models, prov, infos);
+      }
+      if (!options.silent && ctx.showToast) {
+        ctx.showToast({
+          title: res && res.ok ? (options.listOnly ? (models.length + ' modelo(s) encontrados') : 'Conexão OK') : 'Sem resposta',
+          body: (res && (res.message || res.error)) || 'Verificação concluída.',
+          tone: res && res.ok ? 'ok' : 'warn'
+        });
+      }
+      return res;
+    }).catch(function () {
+      if (btn) { btn.disabled = false; btn.textContent = origLabel; }
+      if (!options.silent && ctx.showToast) {
+        ctx.showToast({ title: 'Falha ao consultar provedor', body: 'Verifique o provedor, endereço e chave configurada.', tone: 'danger' });
+      }
+      return null;
+    });
+  }
+
   function _syncRefinerProviderUI(root, refinerState, userChanged) {
     var provEl = root.querySelector('#set-refiner-provider');
     var prov = _normalizeProviderId(provEl && provEl.value);
@@ -5392,6 +7796,7 @@
         apiKeyStatus.textContent = 'Cole sua API key acima e clique em Salvar IA. Ela fica oculta e protegida localmente.';
       }
     }
+    _syncRefinerEffortUI(root, userChanged ? 'auto' : null);
   }
 
   function _collectSettingsPayload(root, ctx) {
@@ -5405,6 +7810,7 @@
       provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
       endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
       model: (root.querySelector('#set-refiner-model') || {}).value || '',
+      reasoningEffort: (root.querySelector('#set-refiner-effort') || {}).value || 'auto',
       apiKeyEnvVar: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
     });
     delete refinerPatch.hasApiKey;
@@ -5449,20 +7855,39 @@
 
   function bind(ctx) {
     var root = ctx.root;
-    var saveHandler = function (title) {
+    var saveHandler = function (title, btnEl) {
       var payload = _collectSettingsPayload(root, ctx);
       if (ctx.applyTheme) ctx.applyTheme(payload.themeMode);
       if (!ctx.transport || !ctx.transport.updateSettings) return;
-      ctx.transport.updateSettings(payload).then(function () {
+      var origLabel = btnEl ? btnEl.textContent : '';
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.classList.add('is-busy');
+        btnEl.textContent = 'Salvando…';
+      }
+      ctx.transport.updateSettings(payload).then(function (res) {
         root._generalDirty = false;
         root._alertsDirty = false;
         root._refinerDirty = false;
+        if (res && res.settings && typeof res.settings === 'object') {
+          ctx.state.settings = res.settings;
+          if (ctx.state.global && typeof ctx.state.global === 'object') {
+            ctx.state.global.settings = res.settings;
+          }
+        }
         var keyEl = root.querySelector('#set-refiner-apikey');
         if (keyEl) keyEl.value = '';
+        if (ctx.rerender) ctx.rerender();
         if (ctx.showToast) ctx.showToast({ title: title, body: 'Aplicadas no Dashboard, Side Panel e Popup.', tone: 'ok' });
-        ctx.refresh();
+        if (ctx.transport.mode !== 'http' && ctx.refresh) ctx.refresh();
       }).catch(function () {
         if (ctx.showToast) ctx.showToast({ title: 'Erro ao salvar preferências', body: 'Tente novamente em instantes.', tone: 'danger' });
+      }).finally(function () {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.classList.remove('is-busy');
+          btnEl.textContent = origLabel;
+        }
       });
     };
 
@@ -5476,7 +7901,7 @@
     };
     markDirty('_generalDirty', ['#set-themeMode', '#set-lambdaProfile', '#set-autoLaunchPopup', '#set-globalHotkey', '#set-inlineFooterMode']);
     markDirty('_alertsDirty', ['#set-notif-quota', '#set-notif-ctx', '#set-notif-overkill', '#set-notif-anomaly', '#set-notif-stale', '#set-pred-runway', '#set-pred-surplus', '#set-pred-compact', '#set-pred-rework', '#set-pred-drift', '#set-pred-rotation', '#set-soundPreset']);
-    markDirty('_refinerDirty', ['#set-refiner-provider', '#set-refiner-model', '#set-refiner-endpoint', '#set-refiner-apikey', '#set-refiner-apikey-env']);
+    markDirty('_refinerDirty', ['#set-refiner-provider', '#set-refiner-model', '#set-refiner-effort', '#set-refiner-endpoint', '#set-refiner-apikey', '#set-refiner-apikey-env']);
 
     var provSel = root.querySelector('#set-refiner-provider');
     if (provSel) {
@@ -5484,6 +7909,54 @@
         root._refinerDirty = true;
         var curRef = (ctx.state && ctx.state.settings && ctx.state.settings.predictor && ctx.state.settings.predictor.llmRefiner) || {};
         _syncRefinerProviderUI(root, curRef, true);
+        var nextProv = _normalizeProviderId(provSel.value);
+        var cached = (root._refinerModelsCache && root._refinerModelsCache[nextProv]) || [];
+        _populateRefinerModelsUI(root, null, nextProv, cached);
+        if (nextProv === 'ollama' && !cached.length) {
+          _fetchRefinerModels(root, ctx, { silent: true });
+        }
+      });
+    }
+
+    var modelSel = root.querySelector('#set-refiner-model-select');
+    if (modelSel) {
+      modelSel.addEventListener('change', function () {
+        if (!modelSel.value) return;
+        var modelEl = root.querySelector('#set-refiner-model');
+        if (modelEl) {
+          modelEl.value = modelSel.value;
+          root._refinerDirty = true;
+        }
+        var hintEl = root.querySelector('#set-refiner-models-hint');
+        var info = root._refinerModelInfoMap && root._refinerModelInfoMap[modelSel.value];
+        if (hintEl && info && info.free_pool) {
+          hintEl.style.display = '';
+          hintEl.textContent = (info.free_tier ? 'Tier gratuito: ' : 'Cota/tier: ') + info.free_pool;
+        }
+        _syncRefinerEffortUI(root, null);
+      });
+    }
+
+    var modelInputEl = root.querySelector('#set-refiner-model');
+    if (modelInputEl) {
+      modelInputEl.addEventListener('input', function () {
+        _syncRefinerEffortUI(root, null);
+      });
+      modelInputEl.addEventListener('change', function () {
+        _syncRefinerEffortUI(root, null);
+      });
+    }
+
+    var apiKeyEl = root.querySelector('#set-refiner-apikey');
+    if (apiKeyEl) {
+      var _keyTimer = null;
+      apiKeyEl.addEventListener('change', function () {
+        var val = String(apiKeyEl.value || '').trim();
+        if (val.length < 12) return;
+        if (_keyTimer) clearTimeout(_keyTimer);
+        _keyTimer = setTimeout(function () {
+          _fetchRefinerModels(root, ctx, { silent: true });
+        }, 250);
       });
     }
 
@@ -5504,11 +7977,11 @@
     }
 
     var saveBtn = root.querySelector('#set-save-btn');
-    if (saveBtn) saveBtn.addEventListener('click', function () { saveHandler('Preferências salvas'); });
+    if (saveBtn) saveBtn.addEventListener('click', function () { saveHandler('Preferências salvas', saveBtn); });
     var saveAlertsBtn = root.querySelector('#set-save-alerts-btn');
-    if (saveAlertsBtn) saveAlertsBtn.addEventListener('click', function () { saveHandler('Alertas salvos'); });
+    if (saveAlertsBtn) saveAlertsBtn.addEventListener('click', function () { saveHandler('Alertas salvos', saveAlertsBtn); });
     var saveRefinerBtn = root.querySelector('#set-save-refiner-btn');
-    if (saveRefinerBtn) saveRefinerBtn.addEventListener('click', function () { saveHandler('Configuração de IA salva'); });
+    if (saveRefinerBtn) saveRefinerBtn.addEventListener('click', function () { saveHandler('Configuração de IA salva', saveRefinerBtn); });
     var refinerToggle = root.querySelector('#set-refiner-enabled');
     if (refinerToggle) refinerToggle.addEventListener('change', function () { saveHandler(refinerToggle.checked ? 'Análise com IA ativada' : 'Análise com IA desativada'); });
 
@@ -5543,25 +8016,17 @@
       });
     }
 
+    var listRefinerBtn = root.querySelector('#set-list-refiner-models');
+    if (listRefinerBtn) {
+      listRefinerBtn.addEventListener('click', function () {
+        _fetchRefinerModels(root, ctx, { listOnly: true, buttonEl: listRefinerBtn });
+      });
+    }
+
     var testRefiner = root.querySelector('#set-test-refiner');
     if (testRefiner) {
       testRefiner.addEventListener('click', function () {
-        if (!ctx.transport || !ctx.transport.testLlmRefiner) return;
-        var typedKey = String((root.querySelector('#set-refiner-apikey') || {}).value || '').trim();
-        var reqPayload = {
-          provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
-          endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
-          model: (root.querySelector('#set-refiner-model') || {}).value || '',
-          api_key_env_var: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
-        };
-        if (typedKey) {
-          reqPayload.api_key = typedKey;
-        }
-        ctx.transport.testLlmRefiner(reqPayload).then(function (res) {
-          if (ctx.showToast) ctx.showToast({ title: res && res.ok ? 'Conexão OK' : 'Sem resposta', body: (res && (res.message || res.error)) || 'Teste concluído.', tone: res && res.ok ? 'ok' : 'warn' });
-        }).catch(function () {
-          if (ctx.showToast) ctx.showToast({ title: 'Falha ao testar conexão de IA', body: 'Verifique o provedor, modelo e chave configurada.', tone: 'danger' });
-        });
+        _fetchRefinerModels(root, ctx, { listOnly: false, buttonEl: testRefiner });
       });
     }
   }
@@ -5609,8 +8074,26 @@
       setVal('set-refiner-endpoint', refiner.endpoint || '');
       setVal('set-refiner-model', refiner.model || '');
       setVal('set-refiner-apikey-env', refiner.apiKeyEnvVar || (REFINER_PROVIDERS[normProv] && REFINER_PROVIDERS[normProv].envVar) || 'GEMINI_API_KEY');
+      var selMod = root.querySelector('#set-refiner-model-select');
+      if (selMod && selMod.options && selMod.options.length > 1) {
+        var curMod = String(refiner.model || '').trim();
+        var hasOpt = Array.prototype.some.call(selMod.options, function (o) { return o.value === curMod; });
+        selMod.value = hasOpt ? curMod : '';
+      }
+      _syncRefinerEffortUI(root, refiner.reasoningEffort || 'auto');
     }
     _syncRefinerProviderUI(root, refiner, false);
+    if (!root._refinerDirty) {
+      _syncRefinerEffortUI(root, refiner.reasoningEffort || 'auto');
+    }
+    var activeProv = _normalizeProviderId((root.querySelector('#set-refiner-provider') || {}).value);
+    var autoKey = activeProv + '|' + String(refiner.endpoint || '') + '|' + (refiner.hasApiKey ? '1' : '0');
+    if (root._refinerAutoFetchedKey !== autoKey) {
+      if (activeProv === 'ollama' || refiner.hasApiKey || refiner.envKeyPresent) {
+        root._refinerAutoFetchedKey = autoKey;
+        _fetchRefinerModels(root, ctx, { silent: true });
+      }
+    }
 
     var ttlBadge = root.querySelector('#matrix-ttl-badge');
     if (ttlBadge && state.model_matrix_health) {
@@ -5635,6 +8118,16 @@
         : '<div class="p-muted" style="font-size:12px">Catálogo padrão ativo.</div>';
     }
   }
+
+  ns.refinerUi = {
+    PROVIDERS: REFINER_PROVIDERS,
+    EFFORT_LABELS: EFFORT_LABELS,
+    EFFORT_SHORT_LABELS: EFFORT_SHORT_LABELS,
+    normalizeProviderId: _normalizeProviderId,
+    detectEffortSupport: _detectClientEffortSupport,
+    buildSelectOptions: _buildRefinerSelectOptions,
+    fetchModels: _fetchRefinerModels
+  };
 
   ns.viewsAjustes = { template: template, bind: bind, render: render };
 })();
@@ -5709,7 +8202,10 @@
               <h3 class="p-panel-title-sm">Alertas</h3>
               <p class="p-section-sub">Avisos do momento e alertas antecipados</p>
             </div>
-            <button type="button" class="p-btn p-btn-xs" data-close-overlay="alerts-drawer-backdrop" aria-label="Fechar alertas">Fechar</button>
+            <div class="p-row" style="gap:6px">
+              <button type="button" id="alerts-settings-btn" class="p-btn p-btn-ghost p-btn-xs" title="Abrir configurações de alertas e notificações">${(ns.icons && ns.icons.svg('sliders', { size: 13 })) || ''} Config. alertas</button>
+              <button type="button" class="p-btn p-btn-xs" data-close-overlay="alerts-drawer-backdrop" aria-label="Fechar alertas">Fechar</button>
+            </div>
           </div>
 
           <div class="p-row-between">
@@ -5726,9 +8222,12 @@
 
           <div id="alerts-drawer-list" class="p-notif-list"></div>
 
-          <div class="p-modal-foot" style="margin-top:0">
-            <button type="button" id="alerts-mark-all-btn" class="p-btn p-btn-sm">Marcar tudo como lido</button>
-            <button type="button" id="alerts-clear-hist-btn" class="p-btn p-btn-sm" hidden>Limpar histórico</button>
+          <div class="p-modal-foot" style="margin-top:0;justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <div class="p-row" style="gap:8px">
+              <button type="button" id="alerts-mark-all-btn" class="p-btn p-btn-sm">Marcar lidos</button>
+              <button type="button" id="alerts-dismiss-all-btn" class="p-btn p-btn-warn p-btn-sm">Dispensar todos</button>
+              <button type="button" id="alerts-clear-hist-btn" class="p-btn p-btn-sm" hidden>Limpar histórico</button>
+            </div>
           </div>
         </aside>
       </div>
@@ -5771,11 +8270,11 @@
             </div>
 
             <div class="p-field" id="qcal-reset-box">
-              <div class="p-row-between" style="align-items:center;margin-bottom:4px">
+              <div class="p-row-between" style="align-items:center;margin-bottom:6px">
                 <span>Quando reseta (opcional)</span>
-                <div class="p-seg" role="tablist" style="transform:scale(0.92);transform-origin:right center">
-                  <button type="button" class="active is-active" data-qcal-mode="dur">Tempo restante</button>
-                  <button type="button" data-qcal-mode="dt">Data e hora</button>
+                <div class="p-seg" role="tablist" aria-label="Modo de entrada do reset">
+                  <button type="button" class="p-seg-btn active is-active" data-qcal-mode="dur">Tempo restante</button>
+                  <button type="button" class="p-seg-btn" data-qcal-mode="dt">Data e hora</button>
                 </div>
               </div>
 
@@ -5792,12 +8291,12 @@
                   <span class="p-subtle" style="font-size:11px">Minutos</span>
                   <input id="qcal-mins" type="number" min="0" max="59" step="1" class="p-input tabular" placeholder="0" />
                 </label>
-                <button type="button" id="qcal-clear-reset" class="p-btn p-btn-ghost p-btn-sm" title="Limpar horário de reset">Limpar</button>
+                <button type="button" id="qcal-clear-reset" class="p-btn p-btn-sm" style="height:36px" title="Limpar horário de reset">Limpar</button>
               </div>
 
               <div id="qcal-dt-row" class="p-row" style="gap:8px;align-items:center" hidden>
                 <input id="qcal-reset-dt" type="datetime-local" class="p-input tabular" style="flex:1" />
-                <button type="button" id="qcal-clear-reset-dt" class="p-btn p-btn-ghost p-btn-sm" title="Limpar horário de reset">Limpar</button>
+                <button type="button" id="qcal-clear-reset-dt" class="p-btn p-btn-sm" style="height:36px" title="Limpar horário de reset">Limpar</button>
               </div>
 
               <input id="qcal-reset-text" type="hidden" />
@@ -6134,6 +8633,7 @@
     const listEl = root.querySelector('#alerts-drawer-list');
     const clearBtn = root.querySelector('#alerts-clear-hist-btn');
     const markAllBtn = root.querySelector('#alerts-mark-all-btn');
+    const dismissAllBtn = root.querySelector('#alerts-dismiss-all-btn');
     if (!listEl) return;
 
     const tab = (ctx.state && ctx.state.notifTab) || 'active';
@@ -6162,7 +8662,8 @@
     });
 
     if (clearBtn) clearBtn.hidden = tab !== 'history' || !items.length;
-    if (markAllBtn) markAllBtn.hidden = tab !== 'active' || !items.length;
+    if (markAllBtn) markAllBtn.hidden = tab !== 'active' || !items.length || parsed.unreadCount === 0;
+    if (dismissAllBtn) dismissAllBtn.hidden = tab !== 'active' || !items.length;
 
     if (!filtered.length) {
       listEl.innerHTML = `<div class="p-empty">${tab === 'history' ? 'Nenhum alerta no histórico.' : 'Nenhum alerta ativo neste filtro.'}</div>`;
@@ -6253,6 +8754,23 @@
         return;
       }
 
+      if (ev.target.closest('#alerts-settings-btn')) {
+        _close(root, 'alerts-drawer-backdrop');
+        if (ctx.switchTab) ctx.switchTab('ajustes');
+        setTimeout(() => {
+          const panel = root.querySelector('#ajustes-alerts-panel');
+          if (panel) {
+            if (typeof panel.scrollIntoView === 'function') {
+              panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+            panel.classList.remove('p-panel-flash');
+            void panel.offsetWidth;
+            panel.classList.add('p-panel-flash');
+          }
+        }, 60);
+        return;
+      }
+
       const openChatBtn = ev.target.closest('[data-notif-open-chat]');
       if (openChatBtn) {
         const cid = openChatBtn.getAttribute('data-notif-open-chat') || '';
@@ -6260,7 +8778,7 @@
           ctx.state.selectedChatId = cid;
           ctx.state.chatPinned = true;
         }
-        _close(root, 'alerts-drawer');
+        _close(root, 'alerts-drawer-backdrop');
         if (ctx.switchTab) ctx.switchTab('hoje');
         if (ctx.refresh) ctx.refresh();
         return;
@@ -6268,7 +8786,7 @@
 
       const openCalBtn = ev.target.closest('[data-notif-open-cal]');
       if (openCalBtn) {
-        _close(root, 'alerts-drawer');
+        _close(root, 'alerts-drawer-backdrop');
         if (ctx.openCalModal) ctx.openCalModal();
         return;
       }
@@ -6276,40 +8794,120 @@
       const openTabBtn = ev.target.closest('[data-notif-open-tab]');
       if (openTabBtn) {
         const t = openTabBtn.getAttribute('data-notif-open-tab') || 'hoje';
-        _close(root, 'alerts-drawer');
+        _close(root, 'alerts-drawer-backdrop');
         if (ctx.switchTab) ctx.switchTab(t);
         return;
       }
+
+      const applyOptimisticNotif = (action, id, ids) => {
+        const st = ctx.state;
+        if (!st || !st.notifications) return;
+        const idSet = new Set((ids || []).map((x) => String(x)));
+        if (id) idSet.add(String(id));
+        const raw = st.notifications;
+
+        const mutateArrays = (activeArr, histArr) => {
+          let nextActive = Array.isArray(activeArr) ? activeArr.slice() : [];
+          let nextHist = Array.isArray(histArr) ? histArr.slice() : [];
+          if (action === 'dismiss' && id) {
+            const idx = nextActive.findIndex((n) => String(n.id || n.notification_id || '') === String(id));
+            if (idx >= 0) {
+              const moved = Object.assign({}, nextActive[idx], { dismissed: true, read: true, status: 'dismissed' });
+              nextActive.splice(idx, 1);
+              if (!nextHist.some((h) => String(h.id || h.notification_id || '') === String(id))) {
+                nextHist.unshift(moved);
+              }
+            }
+          } else if (action === 'mark_read' && id) {
+            nextActive = nextActive.map((n) => (String(n.id || n.notification_id || '') === String(id) ? Object.assign({}, n, { read: true, status: 'read' }) : n));
+          } else if (action === 'restore' && id) {
+            const idx = nextHist.findIndex((n) => String(n.id || n.notification_id || '') === String(id));
+            if (idx >= 0) {
+              const moved = Object.assign({}, nextHist[idx], { dismissed: false, status: 'active' });
+              nextHist.splice(idx, 1);
+              nextActive.unshift(moved);
+            }
+          } else if (action === 'mark_all_read') {
+            nextActive = nextActive.map((n) => Object.assign({}, n, { read: true, status: 'read' }));
+          } else if (action === 'dismiss_all') {
+            nextActive.forEach((n) => {
+              const nid = String(n.id || n.notification_id || '');
+              if (nid && !nextHist.some((h) => String(h.id || h.notification_id || '') === nid)) {
+                nextHist.unshift(Object.assign({}, n, { dismissed: true, read: true, status: 'dismissed' }));
+              }
+            });
+            nextActive = [];
+          } else if (action === 'clear_history') {
+            nextHist = [];
+          }
+          return { nextActive, nextHist };
+        };
+
+        if (Array.isArray(raw)) {
+          const active = raw.filter((n) => n && !n.dismissed);
+          const hist = raw.filter((n) => n && n.dismissed);
+          const res = mutateArrays(active, hist);
+          st.notifications = res.nextActive.concat(res.nextHist);
+        } else if (typeof raw === 'object') {
+          const activeKey = Array.isArray(raw.items) ? 'items' : 'active';
+          const res = mutateArrays(raw[activeKey] || [], raw.history || []);
+          raw[activeKey] = res.nextActive;
+          raw.history = res.nextHist;
+          raw.unread_count = res.nextActive.filter((n) => n && !n.read).length;
+        }
+        renderNotifications(ctx, st);
+        if (ctx.updateHeaderBadges) ctx.updateHeaderBadges();
+      };
 
       const actBtn = ev.target.closest('[data-notif-act]');
       if (actBtn && ctx.transport) {
         const action = actBtn.getAttribute('data-notif-act');
         const id = actBtn.getAttribute('data-notif-id');
-        try {
-          await ctx.transport.notifAction({ action, id });
-          if (ctx.refresh) await ctx.refresh();
-        } catch (_) {}
+        applyOptimisticNotif(action, id, null);
+        ctx.transport.notifAction({ action, id }).then(() => {
+          if (ctx.transport.mode !== 'http' && ctx.refresh) ctx.refresh();
+        }).catch(() => {
+          if (ctx.refresh) ctx.refresh();
+        });
         return;
       }
 
       if (ev.target.closest('#alerts-mark-all-btn') && ctx.transport) {
-        try {
-          const allNotifs = (ctx.state && Array.isArray(ctx.state.notifications)) ? ctx.state.notifications : [];
-          const activeIds = allNotifs
-            .filter((n) => (n.status || 'active') === 'active')
-            .map((n) => String(n.id || n.notif_id || ''))
-            .filter(Boolean);
-          await ctx.transport.notifAction({ action: 'mark_all_read', ids: activeIds });
-          if (ctx.refresh) await ctx.refresh();
-        } catch (_) {}
+        const parsed = ns.core.getNotificationLists(ctx.state);
+        const activeIds = parsed.active
+          .map((n) => String(n.id || n.notification_id || n.notif_id || ''))
+          .filter(Boolean);
+        applyOptimisticNotif('mark_all_read', null, activeIds);
+        ctx.transport.notifAction({ action: 'mark_all_read', ids: activeIds }).then(() => {
+          if (ctx.transport.mode !== 'http' && ctx.refresh) ctx.refresh();
+        }).catch(() => {
+          if (ctx.refresh) ctx.refresh();
+        });
+        return;
+      }
+
+      if (ev.target.closest('#alerts-dismiss-all-btn') && ctx.transport) {
+        const parsed = ns.core.getNotificationLists(ctx.state);
+        const activeIds = parsed.active
+          .map((n) => String(n.id || n.notification_id || n.notif_id || ''))
+          .filter(Boolean);
+        applyOptimisticNotif('dismiss_all', null, activeIds);
+        showToast(ctx, { title: 'Alertas dispensados', body: 'Todos os alertas ativos foram movidos para o histórico.', tone: 'ok' });
+        ctx.transport.notifAction({ action: 'dismiss_all', ids: activeIds }).then(() => {
+          if (ctx.transport.mode !== 'http' && ctx.refresh) ctx.refresh();
+        }).catch(() => {
+          if (ctx.refresh) ctx.refresh();
+        });
         return;
       }
 
       if (ev.target.closest('#alerts-clear-hist-btn') && ctx.transport) {
-        try {
-          await ctx.transport.notifAction({ action: 'clear_history' });
-          if (ctx.refresh) await ctx.refresh();
-        } catch (_) {}
+        applyOptimisticNotif('clear_history', null, null);
+        ctx.transport.notifAction({ action: 'clear_history' }).then(() => {
+          if (ctx.transport.mode !== 'http' && ctx.refresh) ctx.refresh();
+        }).catch(() => {
+          if (ctx.refresh) ctx.refresh();
+        });
         return;
       }
 
@@ -6338,6 +8936,7 @@
       }
 
       if (ev.target.closest('#qcal-save-btn') || ev.target.closest('#qcal-reset-only-btn')) {
+        const clickedBtn = ev.target.closest('#qcal-reset-only-btn') || ev.target.closest('#qcal-save-btn');
         const resetOnly = Boolean(ev.target.closest('#qcal-reset-only-btn'));
         const accountId = (root.querySelector('#qcal-account-id') || {}).value || '';
         const pool = (root.querySelector('#qcal-pool') || {}).value || 'gemini';
@@ -6359,13 +8958,25 @@
           Object.assign(payload, parsedReset);
         }
         if (!ctx.transport) return;
+        const origLabel = clickedBtn ? clickedBtn.textContent : '';
+        if (clickedBtn) {
+          clickedBtn.disabled = true;
+          clickedBtn.classList.add('is-busy');
+          clickedBtn.textContent = 'Salvando…';
+        }
         try {
           await ctx.transport.calibrateQuota(payload);
           _close(root, 'quick-cal-backdrop');
           showToast(ctx, { title: resetOnly ? 'Reset atualizado' : 'Cota calibrada', body: 'Estimativas e autonomia recalculadas imediatamente.', tone: 'ok' });
-          if (ctx.refresh) await ctx.refresh();
+          if (ctx.transport.mode !== 'http' && ctx.refresh) ctx.refresh();
         } catch (err) {
           showToast(ctx, { title: 'Erro ao calibrar', body: String(err.message || err), tone: 'danger' });
+        } finally {
+          if (clickedBtn) {
+            clickedBtn.disabled = false;
+            clickedBtn.classList.remove('is-busy');
+            clickedBtn.textContent = origLabel;
+          }
         }
         return;
       }
@@ -6632,11 +9243,8 @@
       }
     }
 
-    function rerender() {
+    function updateHeaderBadges() {
       var state = ctx.state || {};
-      var settings = state.settings || {};
-      applyTheme(settings.themeMode || settings.theme_mode || 'auto');
-
       var accEl = rootEl.querySelector('#hdr-active-account');
       if (accEl) {
         accEl.textContent = core.accountLabel(state, state.active_account_id);
@@ -6647,6 +9255,13 @@
         alertCnt.textContent = String(notifs.unreadCount);
         alertCnt.classList.toggle('is-zero', notifs.unreadCount === 0);
       }
+    }
+
+    function rerender() {
+      var state = ctx.state || {};
+      var settings = state.settings || {};
+      applyTheme(settings.themeMode || settings.theme_mode || 'auto');
+      updateHeaderBadges();
       TABS.forEach(function (t) {
         if (t.view && t.view.render) t.view.render(ctx, state, state.chatState || state.latest_chat);
       });
@@ -6703,7 +9318,12 @@
           diagnostics: prev.diagnostics || null,
           _diagFetched: Boolean(prev._diagFetched),
           account_schedule: prev.account_schedule || null,
-          _schedLoaded: Boolean(prev._schedLoaded)
+          _schedLoaded: Boolean(prev._schedLoaded),
+          aiHistory: prev.aiHistory || null,
+          _aiHistoryLoaded: Boolean(prev._aiHistoryLoaded),
+          _aiHistoryDirty: Boolean(prev._aiHistoryDirty),
+          _aiHistoryRenderSig: prev._aiHistoryRenderSig || '',
+          lastSimResult: prev.lastSimResult || null
         });
         if (!prefsMigrated && !opts.initialTab && !savedTab) {
           prefsMigrated = true;
@@ -6744,6 +9364,7 @@
 
     ctx.switchTab = switchTab;
     ctx.rerender = rerender;
+    ctx.updateHeaderBadges = updateHeaderBadges;
     ctx.refresh = refresh;
     ctx.openCalModal = function (accIdOrOpts) {
       if (!overlays || !overlays.openCalModal) return;
@@ -6895,12 +9516,17 @@
         applyTheme(pref);
       }
     };
+    var syncDebounceTimer = null;
     var onSyncEvent = function (ev) {
       if (transport.mode === 'http' && ev && ev.reason === 'plugin_reload') {
         waitForSidecarAndReload();
         return;
       }
-      refresh();
+      if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+      syncDebounceTimer = setTimeout(function () {
+        syncDebounceTimer = null;
+        refresh();
+      }, 140);
     };
     window.addEventListener('focus', function () {
       if (surface === 'aux') {
@@ -6986,6 +9612,9 @@
     })();
 
     applyTheme('auto');
+    if (core && typeof core.initTooltips === 'function') {
+      core.initTooltips();
+    }
     if (typeof window.requestAnimationFrame === 'function') {
       window.requestAnimationFrame(updateNavIndicator);
     } else {

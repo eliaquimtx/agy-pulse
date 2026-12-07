@@ -101,8 +101,8 @@
       ' Atualizar análise</button>' +
       '  </div>' +
       '  <div class="p-kpi-grid" style="margin-top:10px">' +
-      '    <div class="p-kpi">' +
-      '      <span class="p-kpi-lbl">Desperdício de cota (30d)</span>' +
+      '    <div class="p-kpi" data-tip="diag_waste" tabindex="0">' +
+      '      <span class="p-kpi-lbl p-tip-lbl">Desperdício de cota (30d)<span class="p-tip-i" aria-hidden="true">i</span></span>' +
       '      <strong class="p-kpi-val" style="color:' + (wastePct >= 30 ? 'var(--warn)' : 'var(--ink)') + '">' +
       (wasteQuota > 0 ? core.fmtQuota(wasteQuota) : core.fmtUsd(wasteUsd)) +
       ' <span class="p-subtle" style="font-size:11px;font-weight:500">(' + wastePct.toFixed(0) + '% do uso)</span></strong>' +
@@ -110,8 +110,8 @@
       (totalQuota > 0 ? core.fmtQuota(totalQuota) : core.fmtUsd(totalUsd)) +
       ' · ' + core.fmtUsd(wasteUsd) + ' / ' + core.fmtUsd(totalUsd) + ' equiv.</span>' +
       '    </div>' +
-      '    <div class="p-kpi">' +
-      '      <span class="p-kpi-lbl">Saúde dos modelos</span>' +
+      '    <div class="p-kpi" data-tip="diag_model_health" tabindex="0">' +
+      '      <span class="p-kpi-lbl p-tip-lbl">Saúde dos modelos<span class="p-tip-i" aria-hidden="true">i</span></span>' +
       '      <strong class="p-kpi-val" style="color:' + (alertCount > 0 ? 'var(--warn)' : 'var(--ok)') + '">' +
       (alertCount > 0 ? alertCount + (alertCount === 1 ? ' alerta' : ' alertas') : 'Estável') +
       '</strong>' +
@@ -119,8 +119,8 @@
       (alertCount > 0 ? 'Ver detalhes em Saúde dos Modelos' : 'Latência, erros e calibração normais') +
       '</span>' +
       '    </div>' +
-      '    <div class="p-kpi">' +
-      '      <span class="p-kpi-lbl">Chat atual</span>' +
+      '    <div class="p-kpi" data-tip="diag_current_chat" tabindex="0">' +
+      '      <span class="p-kpi-lbl p-tip-lbl">Chat atual<span class="p-tip-i" aria-hidden="true">i</span></span>' +
       '      <strong class="p-kpi-val"><span class="p-pill p-pill-' + actInfo.tone + '">' + core.esc(actInfo.label) + '</span></strong>' +
       '      <span class="p-diag-kpi-hint">' +
       (curTok > 0 ? core.fmtK(curTok) + ' tokens ativos (meta ' + core.fmtK(act.safe_ceiling_tokens || 150000) + ')' : 'Selecione um chat ativo em Hoje') +
@@ -222,9 +222,9 @@
     const hasTax = Boolean(turn0.has_context_report && Number(turn0.turn0_fixed_tokens || 0) > 0);
     const turn0Html = hasTax
       ? '<div class="p-kpi-grid">' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">Custo fixo inicial</span><strong class="p-kpi-val">' + core.fmtK(turn0.turn0_fixed_tokens || 0) + '</strong><span class="p-diag-kpi-hint">' + Number(turn0.fixed_share_pct || 0).toFixed(0) + '% do contexto atual</span></div>' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">Ferramentas &amp; MCP</span><strong class="p-kpi-val">' + core.fmtK(turn0.mcp_tools_tokens || 0) + '</strong><span class="p-diag-kpi-hint">Schemas carregados no turno 0</span></div>' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">Regras, Skills &amp; Sistema</span><strong class="p-kpi-val">' + core.fmtK((turn0.rules_tokens || 0) + (turn0.system_tokens || 0)) + '</strong><span class="p-diag-kpi-hint">Instruções globais + skills</span></div>' +
+        '  <div class="p-kpi" data-tip="diag_turn0_fixed" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">Custo fixo inicial<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' + core.fmtK(turn0.turn0_fixed_tokens || 0) + '</strong><span class="p-diag-kpi-hint">' + Number(turn0.fixed_share_pct || 0).toFixed(0) + '% do contexto atual</span></div>' +
+        '  <div class="p-kpi" data-tip="diag_turn0_mcp" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">Ferramentas &amp; MCP<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' + core.fmtK(turn0.mcp_tools_tokens || 0) + '</strong><span class="p-diag-kpi-hint">Schemas carregados no turno 0</span></div>' +
+        '  <div class="p-kpi" data-tip="diag_turn0_rules" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">Regras, Skills &amp; Sistema<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' + core.fmtK((turn0.rules_tokens || 0) + (turn0.system_tokens || 0)) + '</strong><span class="p-diag-kpi-hint">Instruções globais + skills</span></div>' +
         '</div>' +
         (Number(turn0.est_period_tax_usd || 0) > 0
           ? '<p class="p-diag-explain" style="margin-top:8px">Impacto estimado desse peso fixo nos últimos 30 dias (' +
@@ -238,7 +238,7 @@
       : '<p class="p-muted">Abra ou selecione um chat ativo do Antigravity para medir o peso exato de Regras, Skills e MCP carregados antes da 1ª mensagem.</p>';
 
     const rotHtml = rotRows.length
-      ? '<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Modelo</th><th>Limite seguro</th><th>Erros/100 tools ≤150k</th><th>Erros/100 tools &gt;150k</th><th>Amostras</th></tr></thead><tbody>' +
+      ? '<div class="p-table-wrap"><table class="p-table"><thead><tr>' + core.thTip('Modelo', 'th_model') + core.thTip('Limite seguro', 'th_rot_limit') + core.thTip('Erros/100 tools ≤150k', 'th_rot_err_low') + core.thTip('Erros/100 tools &gt;150k', 'th_rot_err_high') + core.thTip('Amostras', 'th_rot_samples') + '</tr></thead><tbody>' +
         rotRows
           .sort((a, b) => b.samples - a.samples)
           .slice(0, 6)
@@ -450,11 +450,11 @@
 
     const kpis =
       '<div class="p-kpi-grid">' +
-      '  <div class="p-kpi"><span class="p-kpi-lbl">Entregas com commit</span><strong class="p-kpi-val">' +
+      '  <div class="p-kpi" data-tip="diag_commit_rate" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">Entregas com commit<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' +
       Number(space.commit_rate_pct || 0).toFixed(0) +
       '%</strong><span class="p-diag-kpi-hint">' +
       Number(space.committed_tasks || 0) + ' de ' + Number(space.total_tasks || 0) + ' tarefas viraram commit</span></div>' +
-      '  <div class="p-kpi"><span class="p-kpi-lbl">Cota por commit</span><strong class="p-kpi-val">' +
+      '  <div class="p-kpi" data-tip="diag_quota_commit" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">Cota por commit<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' +
       (Number(space.committed_tasks || 0) > 0
         ? (Number(space.cost_per_commit_quota_pct_5h || 0) > 0
             ? core.fmtQuota(space.cost_per_commit_quota_pct_5h)
@@ -463,7 +463,7 @@
       '</strong><span class="p-diag-kpi-hint">' +
       (Number(space.committed_tasks || 0) > 0 ? core.fmtUsd(space.cost_per_commit_usd || 0) + ' equiv. · ' : '') +
       'média ' + Math.round(Number(space.avg_task_duration_sec || 0)) + 's/tarefa</span></div>' +
-      '  <div class="p-kpi"><span class="p-kpi-lbl">Fadiga na sessão atual</span><strong class="p-kpi-val">' +
+      '  <div class="p-kpi" data-tip="diag_fatigue" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">Fadiga na sessão atual<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' +
       core.esc(fatigueLabel) +
       '</strong><span class="p-diag-kpi-hint">Baseado em duração e taxa recente de erros</span></div>' +
       '</div>';
@@ -471,11 +471,11 @@
     const isHistBase = String(ope.source || '') === 'historical_baseline';
     const opeHtml = Number(ope.samples || 0) > 0
       ? '<div class="p-kpi-grid">' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">' + (isHistBase ? 'Uso de modelos econômicos' : 'Aderência ao Pulse') + '</span><strong class="p-kpi-val">' + Number(ope.adherence_pct || 0).toFixed(0) + '%</strong><span class="p-diag-kpi-hint">' + Number(ope.samples) + ' tarefas analisadas</span></div>' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">' + (isHistBase ? 'Cota se tudo fosse T1' : 'Cota observada') + '</span><strong class="p-kpi-val">' +
+        '  <div class="p-kpi" data-tip="diag_adherence" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">' + (isHistBase ? 'Uso de modelos econômicos' : 'Aderência ao Pulse') + '<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' + Number(ope.adherence_pct || 0).toFixed(0) + '%</strong><span class="p-diag-kpi-hint">' + Number(ope.samples) + ' tarefas analisadas</span></div>' +
+        '  <div class="p-kpi" data-tip="diag_observed_quota" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">' + (isHistBase ? 'Cota se tudo fosse T1' : 'Cota observada') + '<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val">' +
         (Number(ope.observed_quota_pct_5h || 0) > 0 ? core.fmtQuota(ope.observed_quota_pct_5h) : core.fmtUsd(ope.observed_usd || 0)) +
         '</strong><span class="p-diag-kpi-hint">' + core.fmtUsd(ope.observed_usd || 0) + ' equiv.</span></div>' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">' + (isHistBase ? 'Cota economizada' : 'Economia potencial') + '</span><strong class="p-kpi-val" style="color:var(--ok)">' +
+        '  <div class="p-kpi" data-tip="diag_potential_savings" tabindex="0"><span class="p-kpi-lbl p-tip-lbl">' + (isHistBase ? 'Cota economizada' : 'Economia potencial') + '<span class="p-tip-i" aria-hidden="true">i</span></span><strong class="p-kpi-val" style="color:var(--ok)">' +
         (Number(ope.est_savings_quota_pct_5h || 0) > 0 ? core.fmtQuota(ope.est_savings_quota_pct_5h) : core.fmtUsd(ope.est_savings_usd || 0)) +
         '</strong><span class="p-diag-kpi-hint">' + core.fmtUsd(ope.est_savings_usd || 0) + (isHistBase ? ' economizados vs baseline' : ' seguindo 100% o roteador') + '</span></div>' +
         '</div>'

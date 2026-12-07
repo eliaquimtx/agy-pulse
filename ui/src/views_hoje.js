@@ -65,23 +65,23 @@
 
         <!-- 4 KPIs ESSENCIAIS -->
         <section id="hoje-kpi-grid" class="p-grid-4" aria-label="Resumo geral">
-          <div class="p-panel p-panel-compact">
-            <div class="p-subtle" style="font-size:12px">Horas ativas (30d)</div>
+          <div class="p-panel p-panel-compact" data-tip="kpi_active_hours" tabindex="0">
+            <div class="p-subtle p-tip-lbl" style="font-size:12px">Horas ativas (30d)<span class="p-tip-i" aria-hidden="true">i</span></div>
             <div id="kpi-active-hours" class="p-kpi-val tabular">—</div>
             <div id="kpi-active-sub" class="p-muted" style="font-size:12px;margin-top:2px">Sem contar pausas &gt; 10 min</div>
           </div>
-          <div class="p-panel p-panel-compact">
-            <div class="p-subtle" style="font-size:12px">Economia acumulada</div>
+          <div class="p-panel p-panel-compact" data-tip="kpi_savings" tabindex="0">
+            <div class="p-subtle p-tip-lbl" style="font-size:12px">Economia acumulada<span class="p-tip-i" aria-hidden="true">i</span></div>
             <div id="kpi-savings" class="p-kpi-val tabular p-tone-ok">—</div>
             <div id="kpi-savings-sub" class="p-muted tabular" style="font-size:12px;margin-top:2px">Ciclos de 5h poupados</div>
           </div>
-          <div class="p-panel p-panel-compact">
-            <div class="p-subtle" style="font-size:12px">Reaproveitamento de cache</div>
+          <div class="p-panel p-panel-compact" data-tip="kpi_cache" tabindex="0">
+            <div class="p-subtle p-tip-lbl" style="font-size:12px">Reaproveitamento de cache<span class="p-tip-i" aria-hidden="true">i</span></div>
             <div id="kpi-cache" class="p-kpi-val tabular">—</div>
             <div id="kpi-cache-sub" class="p-muted" style="font-size:12px;margin-top:2px">Respostas mais rápidas e baratas</div>
           </div>
-          <div class="p-panel p-panel-compact">
-            <div class="p-subtle" style="font-size:12px">Acerto de primeira</div>
+          <div class="p-panel p-panel-compact" data-tip="kpi_first_pass" tabindex="0">
+            <div class="p-subtle p-tip-lbl" style="font-size:12px">Acerto de primeira<span class="p-tip-i" aria-hidden="true">i</span></div>
             <div id="kpi-first-pass" class="p-kpi-val tabular">—</div>
             <div id="kpi-first-pass-sub" class="p-muted tabular" style="font-size:12px;margin-top:2px">Tarefas sem retrabalho</div>
           </div>
@@ -98,9 +98,9 @@
 
         <!-- CHAT ATUAL + ÚLTIMAS TAREFAS (2 painéis lado a lado como no mockup) -->
         <div id="hoje-chat" class="p-grid-2">
-          <section class="p-panel p-stack">
+          <section class="p-panel p-stack" data-tip="chat_context">
             <div class="p-row-between">
-              <h3 class="p-panel-title-sm">Chat atual · Memória de contexto</h3>
+              <h3 class="p-panel-title-sm p-tip-lbl">Chat atual · Memória de contexto<span class="p-tip-i" aria-hidden="true">i</span></h3>
               <span id="chat-ctx-pill" class="p-pill p-pill-neutral tabular">—</span>
             </div>
 
@@ -121,16 +121,16 @@
             </div>
 
             <div class="p-grid-3" style="gap:10px">
-              <div class="p-sub" style="padding:10px 12px">
-                <div class="p-subtle" style="font-size:12px">Compactações</div>
+              <div class="p-sub" style="padding:10px 12px" data-tip="chat_compactions" tabindex="0">
+                <div class="p-subtle p-tip-lbl" style="font-size:12px">Compactações<span class="p-tip-i" aria-hidden="true">i</span></div>
                 <div id="chat-kpi-compactions" class="tabular" style="font-size:16px;font-weight:600;margin-top:2px">0</div>
               </div>
-              <div class="p-sub" style="padding:10px 12px">
-                <div class="p-subtle" style="font-size:12px">Cache</div>
+              <div class="p-sub" style="padding:10px 12px" data-tip="chat_cache" tabindex="0">
+                <div class="p-subtle p-tip-lbl" style="font-size:12px">Cache<span class="p-tip-i" aria-hidden="true">i</span></div>
                 <div id="chat-kpi-cache" class="tabular" style="font-size:16px;font-weight:600;margin-top:2px">—</div>
               </div>
-              <div class="p-sub" style="padding:10px 12px">
-                <div class="p-subtle" style="font-size:12px">Economia</div>
+              <div class="p-sub" style="padding:10px 12px" data-tip="chat_savings" tabindex="0">
+                <div class="p-subtle p-tip-lbl" style="font-size:12px">Economia<span class="p-tip-i" aria-hidden="true">i</span></div>
                 <div id="chat-kpi-cost" class="tabular p-tone-ok" style="font-size:16px;font-weight:600;margin-top:2px">$0.00</div>
               </div>
             </div>
@@ -139,7 +139,7 @@
           <section class="p-panel p-stack">
             <div class="p-row-between">
               <h3 class="p-panel-title-sm">Últimas tarefas deste chat</h3>
-              <span class="p-subtle" style="font-size:12px">Impacto na cota 5h</span>
+              <span class="p-subtle p-tip-lbl" style="font-size:12px" data-tip="chat_recent_impact" tabindex="0">Impacto na cota 5h<span class="p-tip-i" aria-hidden="true">i</span></span>
             </div>
             <div id="chat-task-list" class="p-stack-sm"></div>
           </section>
@@ -316,6 +316,106 @@
         pinBtn.setAttribute('aria-pressed', ctx.state.chatPinned ? 'true' : 'false');
         pinBtn.classList.toggle('p-btn-soft', ctx.state.chatPinned);
         pinBtn.textContent = ctx.state.chatPinned ? 'Fixado' : 'Fixar';
+        return;
+      }
+
+      const copyCompactBtn = ev.target.closest('[data-copy-handoff]');
+      if (copyCompactBtn) {
+        const text = '/compact';
+        let copied = false;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          try {
+            await navigator.clipboard.writeText(text);
+            copied = true;
+          } catch (_) {
+            copied = false;
+          }
+        }
+        if (!copied) {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            copied = document.execCommand('copy');
+            document.body.removeChild(ta);
+          } catch (_) {
+            copied = false;
+          }
+        }
+        if (copied) {
+          const origHtml = copyCompactBtn.innerHTML;
+          copyCompactBtn.classList.add('p-btn-soft');
+          copyCompactBtn.innerHTML = `${(ns.icons && ns.icons.svg('check', { size: 13 })) || ''} Copiado!`;
+          setTimeout(() => {
+            if (copyCompactBtn && copyCompactBtn.isConnected) {
+              copyCompactBtn.classList.remove('p-btn-soft');
+              copyCompactBtn.innerHTML = origHtml;
+            }
+          }, 1500);
+          if (ctx.showToast) {
+            ctx.showToast({
+              title: 'Comando /compact copiado',
+              body: 'Cole no campo do chat do Antigravity para resumir a conversa e economizar cota.',
+              tone: 'ok',
+            });
+          }
+        } else if (ctx.showToast) {
+          ctx.showToast({
+            title: 'Não foi possível copiar automaticamente',
+            body: 'Digite /compact diretamente no chat do Antigravity.',
+            tone: 'warn',
+          });
+        }
+        return;
+      }
+
+      const snoozeBtn = ev.target.closest('[data-snooze-chat]');
+      if (snoozeBtn && ctx.transport && ctx.transport.snoozeChat) {
+        const convId = String(snoozeBtn.getAttribute('data-snooze-chat') || '').trim();
+        if (!convId) return;
+        const currentlySnoozed = snoozeBtn.getAttribute('data-snoozed') === '1';
+        const nextSnooze = !currentlySnoozed;
+        const prevMap = Object.assign({}, (ctx.state && ctx.state.settings && ctx.state.settings.snoozedConversations) || {});
+        const nextMap = Object.assign({}, prevMap);
+        const optimisticUntil = nextSnooze ? new Date(Date.now() + 4 * 3600 * 1000).toISOString() : '';
+        if (nextSnooze) {
+          nextMap[convId] = optimisticUntil;
+        } else {
+          delete nextMap[convId];
+        }
+        if (!ctx.state.settings) ctx.state.settings = {};
+        ctx.state.settings.snoozedConversations = nextMap;
+        snoozeBtn.disabled = true;
+        snoozeBtn.classList.add('is-busy');
+        _renderV2ChatControls(ctx, root, ctx.state && ctx.state.chatState ? ctx.state.chatState : { conversation_id: convId });
+        try {
+          const res = await ctx.transport.snoozeChat({ conversation_id: convId, snooze: nextSnooze, hours: 4 });
+          if (res && res.until_iso && nextSnooze) {
+            ctx.state.settings.snoozedConversations[convId] = res.until_iso;
+          }
+          if (ctx.showToast) {
+            ctx.showToast(
+              nextSnooze
+                ? { title: 'Avisos de modelo silenciados por 4h', body: 'Este chat não exibirá sugestões de troca de modelo nas próximas 4 horas.', tone: 'ok' }
+                : { title: 'Avisos de modelo reativados', body: 'Voltará a receber sugestões automáticas de modelo neste chat.', tone: 'ok' }
+            );
+          }
+          if (ctx.rerender) ctx.rerender();
+        } catch (err) {
+          ctx.state.settings.snoozedConversations = prevMap;
+          if (ctx.rerender) ctx.rerender();
+          if (ctx.showToast) {
+            ctx.showToast({ title: 'Erro ao atualizar preferência', body: String((err && err.message) || err || 'Tente novamente.'), tone: 'danger' });
+          }
+        } finally {
+          snoozeBtn.disabled = false;
+          snoozeBtn.classList.remove('is-busy');
+        }
+        return;
       }
     });
 
@@ -436,6 +536,16 @@
     }
 
     const defaultColors = ['var(--brand)', 'var(--ok)', 'var(--ink-3)'];
+    const activeWinsRef = core.getAccountQuotaWindows(globalState, activeId, pool);
+    const activeRwRef = predRunway[pool] || null;
+    const activeWkPctRef = activeWinsRef.winWeekly && activeWinsRef.winWeekly.estimated_remaining_pct != null
+      ? Number(activeWinsRef.winWeekly.estimated_remaining_pct)
+      : NaN;
+    const activeWkDaysRef = activeRwRef ? Number(activeRwRef.weekly_days_to_exhaust_p50 || 0) : 0;
+    const fallbackWeeklyDaysPer100 = (activeWkDaysRef > 0 && Number.isFinite(activeWkPctRef) && activeWkPctRef > 0)
+      ? (activeWkDaysRef / (activeWkPctRef / 100))
+      : 0;
+
     grid.innerHTML = accounts.map((acc, idx) => {
       const accId = acc.id || acc.account_id || '';
       const accName = acc.label || acc.display_name || acc.name || accId || 'Conta';
@@ -451,6 +561,9 @@
       const resetW = copy.humanizeReset(winW);
       const rwObj = isActive ? (predRunway[pool] || null) : null;
       const rwInfo = copy.humanizeRunway(rwObj, win5h);
+      const wkRwInfo = copy.humanizeWeeklyRunway
+        ? copy.humanizeWeeklyRunway(rwObj, winW, fallbackWeeklyDaysPer100)
+        : { text: '', tone: 'neutral' };
       const blockedByWeekly = Boolean(win5h.blocked_by_weekly);
       const raw5hPct = win5h.raw_estimated_remaining_pct != null ? Number(win5h.raw_estimated_remaining_pct) : pct5h;
       const tone5h = blockedByWeekly ? 'danger' : (rwInfo.tone === 'danger' ? 'danger' : rwInfo.tone === 'warn' ? 'warn' : _toneClass(pct5h));
@@ -460,6 +573,7 @@
         : reset5h.text;
       const w5Fill = tone5h === 'danger' ? 'var(--danger)' : tone5h === 'warn' ? 'var(--warn)' : 'var(--ok)';
       const wkFill = Number.isFinite(pctW) && pctW <= 0 ? 'var(--danger)' : (isActive ? 'var(--brand)' : 'var(--ok)');
+      const wkRwColor = wkRwInfo.tone === 'danger' ? 'var(--danger)' : (wkRwInfo.tone === 'warn' ? 'var(--warn)' : 'var(--ink-2)');
 
       return `
         <article class="p-acc ${isActive ? 'is-active' : ''}">
@@ -511,6 +625,7 @@
                 <div class="p-bar p-bar-sm">
                   <div class="p-bar-fill" style="width:${Number.isFinite(pctW) ? Math.max(0, Math.min(100, pctW)) : 0}%;background:${wkFill}"></div>
                 </div>
+                ${wkRwInfo.text ? `<div class="tabular" style="font-size:11.5px;color:${wkRwColor};margin-top:2px">${core.esc(wkRwInfo.text)}</div>` : ''}
               </button>
             </div>
           </div>
@@ -821,51 +936,65 @@
     }
   }
 
+  function _getChatSnoozeUntil(ctx, convId) {
+    if (!convId) return null;
+    const map = (ctx && ctx.state && ctx.state.settings && ctx.state.settings.snoozedConversations)
+      || (ctx && ctx.state && ctx.state.global && ctx.state.global.settings && ctx.state.global.settings.snoozedConversations)
+      || null;
+    if (!map || typeof map !== 'object') return null;
+    const raw = map[convId];
+    if (!raw) return null;
+    const dt = new Date(String(raw));
+    if (Number.isNaN(dt.getTime()) || dt.getTime() <= Date.now()) return null;
+    return dt;
+  }
+
   function _renderV2ChatControls(ctx, root, chatState) {
     const view = root.querySelector('[data-view="hoje"]');
     if (!view) return;
     let bar = view.querySelector('#v2-chat-consultant');
     if (!bar) {
-      bar = document.createElement('div');
+      bar = document.createElement('section');
       bar.id = 'v2-chat-consultant';
-      bar.className = 'p-card p-row-between';
-      bar.style.marginTop = '12px';
+      bar.className = 'p-panel p-panel-compact p-row-between';
+      bar.setAttribute('aria-label', 'Ações rápidas do chat atual');
       view.appendChild(bar);
     }
-    const convId = (chatState && (chatState.conversation_id || chatState.chat_id)) || '';
-    let turn0 = Number((chatState && chatState.turn0_tokens) || 0);
-    const cr = chatState && chatState.contextReport && !chatState.contextReport.error ? chatState.contextReport : null;
+    const core = ns.core;
+    const activeChat = (chatState && chatState.conversation_id ? chatState : null)
+      || (ctx && ctx.state && ctx.state.global && (ctx.state.global.latest_chat || ctx.state.global.active_chat))
+      || {};
+    const convId = String(activeChat.conversation_id || activeChat.chat_id || activeChat.id || '').trim();
+    let turn0 = Number(activeChat.turn0_tokens || 0);
+    const cr = activeChat.contextReport && !activeChat.contextReport.error ? activeChat.contextReport : null;
     if (!turn0 && cr && Array.isArray(cr.categories)) {
       const fixedKeys = { system_prompt: 1, system_tools: 1, rules: 1, skills: 1, subagents: 1, plugins: 1, mcp_tools: 1 };
       turn0 = cr.categories.reduce((acc, c) => acc + (fixedKeys[c.key] ? Number(c.tokens || 0) : 0), 0);
     }
-    bar.innerHTML =
-      '<div class="p-row" style="gap:8px;flex-wrap:wrap">' +
-      '<span class="p-pill p-pill-neutral">Peso Turn-0: ' + ns.core.fmtK(turn0) + '</span>' +
-      '<button type="button" class="p-btn p-btn-xs" data-copy-handoff="1">' + ((ns.icons && ns.icons.svg('copy', { size: 13 })) || '') + ' Copiar Handoff (/compact)</button>' +
-      '</div>' +
-      '<button type="button" class="p-btn p-btn-xs" data-snooze-chat="' + ns.core.esc(convId) + '">Manter modelo neste chat</button>';
-    const copyBtn = bar.querySelector('[data-copy-handoff]');
-    if (copyBtn) {
-      copyBtn.addEventListener('click', () => {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText('/compact').catch(() => {});
-        }
-        if (ctx.showToast) ctx.showToast('Comando /compact copiado', 'ok');
-      });
-    }
-    const snoozeBtn = bar.querySelector('[data-snooze-chat]');
-    if (snoozeBtn) {
-      snoozeBtn.addEventListener('click', () => {
-        if (ctx.transport && ctx.transport.snoozeChat) {
-          ctx.transport.snoozeChat({ conversation_id: convId, snooze: true, hours: 4 }).then(() => {
-            if (ctx.showToast) ctx.showToast('Modelo mantido neste chat por 4h', 'ok');
-          }).catch(() => {
-            if (ctx.showToast) ctx.showToast('Erro ao silenciar recomendação', 'danger');
-          });
-        }
-      });
-    }
+    const turn0Label = turn0 > 0 ? core.fmtK(turn0) : '—';
+    const turn0Tone = turn0 >= 50000 ? 'p-pill-warn' : 'p-pill-neutral';
+    const snoozeUntil = _getChatSnoozeUntil(ctx, convId);
+    const isSnoozed = Boolean(snoozeUntil);
+    const untilClock = snoozeUntil
+      ? snoozeUntil.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+      : '';
+    const snoozeLabel = isSnoozed
+      ? `Avisos silenciados até ${untilClock} · Reativar`
+      : 'Silenciar avisos de modelo (4h)';
+    const sig = `${convId}|${turn0Label}|${turn0Tone}|${isSnoozed ? untilClock : '0'}`;
+    if (bar.dataset.renderSig === sig) return;
+    bar.dataset.renderSig = sig;
+
+    const copyIcon = (ns.icons && ns.icons.svg('copy', { size: 13 })) || '';
+    const tipI = '<span class="p-tip-i" aria-hidden="true">i</span>';
+    bar.innerHTML = `
+      <div class="p-row" style="gap:8px;flex-wrap:wrap;align-items:center">
+        <span class="p-subtle" style="font-size:12px;font-weight:600">Este chat</span>
+        <span class="p-pill ${turn0Tone} p-tip-lbl tabular" data-tip="chat_turn0" tabindex="0">Contexto fixo inicial: ${core.esc(turn0Label)}${tipI}</span>
+        <button type="button" class="p-btn p-btn-xs" data-copy-handoff="1" data-tip="chat_copy_compact">${copyIcon} Copiar /compact</button>
+      </div>
+      <button type="button" class="p-btn p-btn-xs ${isSnoozed ? 'p-btn-soft' : ''}" data-snooze-chat="${core.esc(convId)}" data-snoozed="${isSnoozed ? '1' : '0'}" data-tip="chat_snooze_model" aria-pressed="${isSnoozed ? 'true' : 'false'}" ${convId ? '' : 'disabled'}>${core.esc(snoozeLabel)}</button>
+    `;
   }
 
   function render(ctx, globalState, chatState) {

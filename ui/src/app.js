@@ -199,11 +199,8 @@
       }
     }
 
-    function rerender() {
+    function updateHeaderBadges() {
       var state = ctx.state || {};
-      var settings = state.settings || {};
-      applyTheme(settings.themeMode || settings.theme_mode || 'auto');
-
       var accEl = rootEl.querySelector('#hdr-active-account');
       if (accEl) {
         accEl.textContent = core.accountLabel(state, state.active_account_id);
@@ -214,6 +211,13 @@
         alertCnt.textContent = String(notifs.unreadCount);
         alertCnt.classList.toggle('is-zero', notifs.unreadCount === 0);
       }
+    }
+
+    function rerender() {
+      var state = ctx.state || {};
+      var settings = state.settings || {};
+      applyTheme(settings.themeMode || settings.theme_mode || 'auto');
+      updateHeaderBadges();
       TABS.forEach(function (t) {
         if (t.view && t.view.render) t.view.render(ctx, state, state.chatState || state.latest_chat);
       });
@@ -270,7 +274,12 @@
           diagnostics: prev.diagnostics || null,
           _diagFetched: Boolean(prev._diagFetched),
           account_schedule: prev.account_schedule || null,
-          _schedLoaded: Boolean(prev._schedLoaded)
+          _schedLoaded: Boolean(prev._schedLoaded),
+          aiHistory: prev.aiHistory || null,
+          _aiHistoryLoaded: Boolean(prev._aiHistoryLoaded),
+          _aiHistoryDirty: Boolean(prev._aiHistoryDirty),
+          _aiHistoryRenderSig: prev._aiHistoryRenderSig || '',
+          lastSimResult: prev.lastSimResult || null
         });
         if (!prefsMigrated && !opts.initialTab && !savedTab) {
           prefsMigrated = true;
@@ -311,6 +320,7 @@
 
     ctx.switchTab = switchTab;
     ctx.rerender = rerender;
+    ctx.updateHeaderBadges = updateHeaderBadges;
     ctx.refresh = refresh;
     ctx.openCalModal = function (accIdOrOpts) {
       if (!overlays || !overlays.openCalModal) return;
@@ -462,12 +472,17 @@
         applyTheme(pref);
       }
     };
+    var syncDebounceTimer = null;
     var onSyncEvent = function (ev) {
       if (transport.mode === 'http' && ev && ev.reason === 'plugin_reload') {
         waitForSidecarAndReload();
         return;
       }
-      refresh();
+      if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
+      syncDebounceTimer = setTimeout(function () {
+        syncDebounceTimer = null;
+        refresh();
+      }, 140);
     };
     window.addEventListener('focus', function () {
       if (surface === 'aux') {
@@ -553,6 +568,9 @@
     })();
 
     applyTheme('auto');
+    if (core && typeof core.initTooltips === 'function') {
+      core.initTooltips();
+    }
     if (typeof window.requestAnimationFrame === 'function') {
       window.requestAnimationFrame(updateNavIndicator);
     } else {

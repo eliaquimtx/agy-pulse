@@ -208,17 +208,159 @@ async function getContextReport(conversationId, workspaceUri) {
   return parsed;
 }
 
-// --- core/queries.py bridge ---------------------------------------------------
+// --- core/queries.py persistent warm worker pool ------------------------------
+
+const MAX_WORKERS_PER_ENV = 3;
+const queryWorkerPools = new Map();
+let nextWorkerReqId = 1;
+
+function _envPoolKey(envOverrides = {}) {
+  const keys = Object.keys(envOverrides || {}).sort();
+  if (!keys.length) return 'default';
+  return keys.map((k) => `${k}=${String(envOverrides[k] ?? '')}`).join('\u0000');
+}
+
+function _spawnQueryWorker(py, envOverrides) {
+  const env = { ...process.env, ...envOverrides, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' };
+  const child = spawn(py.cmd, [...py.pre, QUERIES_SCRIPT, 'worker'], {
+    env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  const w = {
+    child,
+    busy: false,
+    dead: false,
+    buf: '',
+    stderr: '',
+    current: null,
+  };
+  const failCurrent = (err) => {
+    const cur = w.current;
+    w.current = null;
+    w.busy = false;
+    if (cur) {
+      if (cur.timer) clearTimeout(cur.timer);
+      cur.reject(err);
+    }
+  };
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    w.buf += chunk;
+    let nl;
+    while ((nl = w.buf.indexOf('\n')) !== -1) {
+      const line = w.buf.slice(0, nl).trim();
+      w.buf = w.buf.slice(nl + 1);
+      if (!line) continue;
+      const cur = w.current;
+      if (!cur) continue;
+      w.current = null;
+      w.busy = false;
+      if (cur.timer) clearTimeout(cur.timer);
+      try {
+        const msg = JSON.parse(line);
+        if (msg && msg.ok) {
+          cur.resolve(msg.result);
+        } else {
+          cur.reject(new Error((msg && msg.error) || 'Worker query error'));
+        }
+      } catch (parseErr) {
+        cur.reject(parseErr);
+      }
+      if (cur.onDone) cur.onDone();
+    }
+  });
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk) => {
+    w.stderr = (w.stderr + chunk).slice(-2000);
+  });
+  const markDead = (reason) => {
+    if (w.dead) return;
+    w.dead = true;
+    failCurrent(new Error(reason || w.stderr.trim() || 'Query worker exited'));
+  };
+  child.on('error', (err) => markDead(err.message));
+  child.on('exit', () => markDead('Query worker exited'));
+  return w;
+}
+
+function shutdownQueryWorkers(envOverrides = null) {
+  const targetKey = envOverrides ? _envPoolKey(envOverrides) : null;
+  for (const [k, pool] of queryWorkerPools.entries()) {
+    if (targetKey && k !== targetKey) continue;
+    for (const w of pool.workers) {
+      w.dead = true;
+      try { w.child.stdin.end(); } catch { /* ignore */ }
+      try { w.child.kill(); } catch { /* ignore */ }
+    }
+    pool.workers.length = 0;
+    while (pool.queue.length) {
+      const item = pool.queue.shift();
+      if (item && item.reject) item.reject(new Error('Query worker pool shut down'));
+    }
+    queryWorkerPools.delete(k);
+  }
+}
+
+process.on('exit', () => shutdownQueryWorkers());
 
 async function runQuery(cmdName, payload = {}, envOverrides = {}) {
-  const { cmd, pre } = await findSystemPython();
-  const env = { ...process.env, ...envOverrides };
-  const stdout = await runExec(cmd, [...pre, QUERIES_SCRIPT, cmdName, '-'], {
-    timeout: 25000,
-    env,
-    stdinText: JSON.stringify(payload || {}),
+  const py = await findSystemPython();
+  const key = _envPoolKey(envOverrides);
+  let pool = queryWorkerPools.get(key);
+  if (!pool) {
+    pool = { workers: [], queue: [] };
+    queryWorkerPools.set(key, pool);
+  }
+
+  const dispatchNext = () => {
+    pool.workers = pool.workers.filter((w) => !w.dead && w.child.exitCode === null);
+    while (pool.queue.length > 0) {
+      let worker = pool.workers.find((w) => !w.busy && !w.dead);
+      if (!worker && pool.workers.length < MAX_WORKERS_PER_ENV) {
+        worker = _spawnQueryWorker(py, envOverrides);
+        pool.workers.push(worker);
+      }
+      if (!worker) break;
+      const task = pool.queue.shift();
+      worker.busy = true;
+      const reqId = nextWorkerReqId++;
+      const timer = setTimeout(() => {
+        if (worker.current && worker.current.id === reqId) {
+          worker.dead = true;
+          try { worker.child.kill(); } catch { /* ignore */ }
+          const cur = worker.current;
+          worker.current = null;
+          worker.busy = false;
+          cur.reject(new Error(`Query timeout: ${task.cmdName}`));
+          dispatchNext();
+        }
+      }, 25000);
+      if (typeof timer.unref === 'function') timer.unref();
+      worker.current = {
+        id: reqId,
+        resolve: task.resolve,
+        reject: task.reject,
+        timer,
+        onDone: dispatchNext,
+      };
+      try {
+        worker.child.stdin.write(`${JSON.stringify({ id: reqId, cmd: task.cmdName, payload: task.payload || {} })}\n`);
+      } catch (writeErr) {
+        clearTimeout(timer);
+        worker.current = null;
+        worker.busy = false;
+        worker.dead = true;
+        try { worker.child.kill(); } catch { /* ignore */ }
+        task.reject(writeErr);
+      }
+    }
+  };
+
+  return new Promise((resolvePromise, rejectPromise) => {
+    pool.queue.push({ cmdName, payload, resolve: resolvePromise, reject: rejectPromise });
+    dispatchNext();
   });
-  return JSON.parse(stdout);
 }
 
 // --- Popup process manager ----------------------------------------------------
@@ -270,14 +412,17 @@ async function startModelRefresh(_projectId = '') {
 
 // --- HTTP helpers -------------------------------------------------------------
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   return new Promise((resolvePromise, reject) => {
     let raw = '';
+    let receivedBytes = 0;
     req.on('data', (chunk) => {
-      raw += chunk;
-      if (raw.length > 2 * 1024 * 1024) {
+      receivedBytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk));
+      if (receivedBytes > maxBytes) {
         reject(new Error('Request body too large'));
+        return;
       }
+      raw += chunk;
     });
     req.on('end', () => {
       if (!raw.trim()) {
@@ -740,7 +885,7 @@ export async function startLoopbackServer(options = {}) {
         return;
       }
       if (method === 'POST' && pathname === '/api/predict/simulate') {
-        sendJson(res, 200, await handlers.predictSimulate(await readJsonBody(req)));
+        sendJson(res, 200, await handlers.predictSimulate(await readJsonBody(req, 8 * 1024 * 1024)));
         return;
       }
       if (method === 'POST' && pathname === '/api/predict/test-refiner') {
@@ -896,6 +1041,7 @@ export async function startLoopbackServer(options = {}) {
         }
         popupChild = null;
       }
+      shutdownQueryWorkers(envOverrides);
       await new Promise((resolvePromise) => server.close(() => resolvePromise()));
     },
   };

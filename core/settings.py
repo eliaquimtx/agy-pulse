@@ -256,6 +256,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
             "provider": "ollama",
             "endpoint": "http://127.0.0.1:11434",
             "model": "qwen2.5:3b",
+            "reasoningEffort": "auto",
             "apiKeyEnvVar": "GEMINI_API_KEY",
             "timeoutSec": 15.0,
         },
@@ -324,6 +325,13 @@ def save_settings(
     current = load_settings(target)
     safe_patch = _prepare_patch_secrets(patch)
     current = _deep_merge_dict(current, safe_patch)
+    # Remove cleared entries (empty/None) from snoozedConversations map
+    if isinstance(current.get("snoozedConversations"), dict):
+        current["snoozedConversations"] = {
+            str(k): v
+            for k, v in current["snoozedConversations"].items()  # type: ignore[union-attr]
+            if v
+        }
     # Guarantee no plaintext apiKey ever remains in current
     pred_cur = current.get("predictor")
     if isinstance(pred_cur, dict) and isinstance(pred_cur.get("llmRefiner"), dict):

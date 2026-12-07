@@ -92,16 +92,16 @@
       '    </div>' +
       '  </div>' +
       '  <div class="p-grid-3" id="hist-charts">' +
-      '    <div class="p-sub p-stack-sm">' +
-      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted">Cota 5h e horas ativas</span><strong id="hist-hours-total" class="tabular">—</strong></div>' +
+      '    <div class="p-sub p-stack-sm" data-tip="hist_chart_hours" tabindex="0">' +
+      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted p-tip-lbl">Cota 5h e horas ativas<span class="p-tip-i" aria-hidden="true">i</span></span><strong id="hist-hours-total" class="tabular">—</strong></div>' +
       '      <div id="hist-chart-hours"></div>' +
       '    </div>' +
-      '    <div class="p-sub p-stack-sm">' +
-      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted">Economia acumulada</span><strong id="hist-savings-total" class="tabular p-tone-ok">—</strong></div>' +
+      '    <div class="p-sub p-stack-sm" data-tip="hist_chart_savings" tabindex="0">' +
+      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted p-tip-lbl">Economia acumulada<span class="p-tip-i" aria-hidden="true">i</span></span><strong id="hist-savings-total" class="tabular p-tone-ok">—</strong></div>' +
       '      <div id="hist-chart-savings"></div>' +
       '    </div>' +
-      '    <div class="p-sub p-stack-sm">' +
-      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted">Mix de modelos e 1ª tentativa</span><strong id="hist-mix-total" class="tabular">—</strong></div>' +
+      '    <div class="p-sub p-stack-sm" data-tip="hist_chart_mix" tabindex="0">' +
+      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted p-tip-lbl">Mix de modelos e 1ª tentativa<span class="p-tip-i" aria-hidden="true">i</span></span><strong id="hist-mix-total" class="tabular">—</strong></div>' +
       '      <div id="hist-chart-mix"></div>' +
       '    </div>' +
       '  </div>' +
@@ -126,7 +126,7 @@
       '  <div id="hist-adj-insights-wrap" hidden>' +
       '    <details class="p-sub" id="hist-adj-details" style="padding:10px 12px">' +
       '      <summary class="p-row-between" style="cursor:pointer;user-select:none;font-size:12.5px;list-style:none">' +
-      '        <span class="p-row" style="gap:8px"><strong>Ajustes e erros mais comuns</strong><span class="p-subtle" id="hist-adj-summary-text"></span></span>' +
+      '        <span class="p-row" style="gap:8px"><strong class="p-tip-lbl" data-tip="hist_adj_patterns" tabindex="0">Ajustes e erros mais comuns<span class="p-tip-i" aria-hidden="true">i</span></strong><span class="p-subtle" id="hist-adj-summary-text"></span></span>' +
       '        <span class="p-row" id="hist-adj-cause-pills" style="gap:6px;flex-wrap:wrap"></span>' +
       '      </summary>' +
       '      <div id="hist-adj-body" class="p-stack-sm" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)"></div>' +
@@ -150,7 +150,7 @@
       '  </div>' +
       '  <div class="p-table-wrap">' +
       '    <table class="p-table">' +
-      '      <thead><tr><th>Data</th><th>Projeto / Chat</th><th>Tarefa</th><th>Modelo</th><th>Cota 5h / $</th><th>Resultado</th></tr></thead>' +
+      '      <thead><tr><th>Data</th><th>Projeto / Chat</th><th>Tarefa</th>' + core.thTip('Modelo', 'th_model') + core.thTip('Cota 5h / $', 'th_hist_cost') + core.thTip('Resultado', 'th_hist_result') + '</tr></thead>' +
       '      <tbody id="hist-tbody" class="tabular"></tbody>' +
       '    </table>' +
       '  </div>' +

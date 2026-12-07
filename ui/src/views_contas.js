@@ -60,7 +60,7 @@
       '    </div>' +
       '    <div class="p-table-wrap">' +
       '      <table class="p-table">' +
-      '        <thead><tr><th>Horário</th><th>Conta</th><th>Chat / Projeto</th><th>Pool / Ciclo</th><th>Origem</th><th>Antes → Agora</th><th>Acertividade</th><th>Ação</th></tr></thead>' +
+      '        <thead><tr><th>Horário</th><th>Conta</th><th>Chat / Projeto</th>' + core.thTip('Pool / Ciclo', 'th_cal_pool') + core.thTip('Origem', 'th_cal_source') + core.thTip('Antes → Agora', 'th_cal_before_after') + core.thTip('Acertividade', 'th_cal_accuracy') + '<th>Ação</th></tr></thead>' +
       '        <tbody id="contas-cal-tbody" class="tabular"></tbody>' +
       '      </table>' +
       '    </div>' +

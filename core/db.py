@@ -6,7 +6,7 @@ from pathlib import Path
 
 from core.paths import get_db_path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _MIGRATION_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -70,6 +70,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     subagent_count INTEGER NOT NULL DEFAULT 0,
     subagent_usd_equivalent REAL NOT NULL DEFAULT 0.0,
     user_correction_flag INTEGER NOT NULL DEFAULT 0,
+    semantic_correction_flag INTEGER NOT NULL DEFAULT 0,
+    edited_files_json TEXT NOT NULL DEFAULT '{}',
     top_heavy_tools_json TEXT NOT NULL DEFAULT '[]',
     baseline_model_id TEXT NOT NULL DEFAULT 'gemini-4-neon-high',
     savings_usd_vs_baseline REAL NOT NULL DEFAULT 0.0,
@@ -260,6 +262,7 @@ def _ensure_predictive_tables(conn: sqlite3.Connection) -> None:
             prompt_hash TEXT NOT NULL DEFAULT '',
             conversation_id TEXT NOT NULL DEFAULT '',
             task_seq INTEGER NOT NULL DEFAULT 0,
+            turn_fingerprint TEXT NOT NULL DEFAULT '',
             account_id TEXT NOT NULL DEFAULT 'acc-1',
             project_name TEXT NOT NULL DEFAULT '',
             repo_name TEXT NOT NULL DEFAULT '',
@@ -289,6 +292,21 @@ def _ensure_predictive_tables(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_pred_runs_conv_seq ON prediction_runs(conversation_id, task_seq);
         CREATE INDEX IF NOT EXISTS idx_pred_runs_created ON prediction_runs(created_at);
         CREATE INDEX IF NOT EXISTS idx_pred_runs_resolved ON prediction_runs(resolved_at);
+
+        CREATE TABLE IF NOT EXISTS policy_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL,
+            conversation_id TEXT NOT NULL DEFAULT '',
+            task_seq INTEGER NOT NULL DEFAULT 0,
+            scope_key TEXT NOT NULL DEFAULT '',
+            chosen_model_id TEXT NOT NULL DEFAULT '',
+            recommended_model_id TEXT NOT NULL DEFAULT '',
+            propensity_chosen REAL NOT NULL DEFAULT 1.0,
+            propensity_rec REAL NOT NULL DEFAULT 1.0,
+            score_rec REAL NOT NULL DEFAULT 0.0,
+            reward_actual REAL
+        );
+        CREATE INDEX IF NOT EXISTS idx_policy_logs_ts ON policy_logs(ts);
 
         CREATE TABLE IF NOT EXISTS task_refined_labels (
             conversation_id TEXT NOT NULL,
@@ -370,6 +388,10 @@ def init_db(db_path: Path | None = None) -> int:
             conn.execute("ALTER TABLE tasks ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'single'")
         if "orchestrator_profile" not in task_cols:
             conn.execute("ALTER TABLE tasks ADD COLUMN orchestrator_profile TEXT NOT NULL DEFAULT ''")
+        if "semantic_correction_flag" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN semantic_correction_flag INTEGER NOT NULL DEFAULT 0")
+        if "edited_files_json" not in task_cols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN edited_files_json TEXT NOT NULL DEFAULT '{}'")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_exec_mode ON tasks(execution_mode)")
 
         existing_tables = {
@@ -475,6 +497,21 @@ def init_db(db_path: Path | None = None) -> int:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_steps_checklist ON steps_rollup(conversation_id, checklist_step_id)")
 
         _ensure_predictive_tables(conn)
+
+        pred_cols = {
+            str(r["name"])
+            for r in conn.execute("PRAGMA table_info(prediction_runs)").fetchall()
+        }
+        if "turn_fingerprint" not in pred_cols:
+            conn.execute("ALTER TABLE prediction_runs ADD COLUMN turn_fingerprint TEXT NOT NULL DEFAULT ''")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_pred_conv_fp ON prediction_runs(conversation_id, turn_fingerprint)")
+
+        if current_version < 2:
+            from core import migration_v2
+
+            target_path = db_path if db_path is not None else get_db_path()
+            migration_v2.run_migration_v2(target_path, conn=conn, create_backup=True)
+            current_version = 2
 
         acc_count = conn.execute("SELECT COUNT(*) AS c FROM accounts").fetchone()["c"]
         if acc_count == 0:

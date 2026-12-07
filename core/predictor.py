@@ -1315,10 +1315,10 @@ def _compute_active_plans_burndown(
         by_conv.setdefault(cid, []).append(sr)
 
     # Cache historical per-category step cost (quota 5h %)
-    cat_pct_cache: dict[tuple[str, str], tuple[float, float]] = {}
+    cat_pct_cache: dict[tuple[str, str, str], tuple[float, float]] = {}
 
-    def _step_quota_pct(cat: str, pool: str) -> tuple[float, float]:
-        key = (cat, pool)
+    def _step_quota_pct(cat: str, pool: str, model_id: str = "") -> tuple[float, float]:
+        key = (cat, pool, model_id)
         if key in cat_pct_cache:
             return cat_pct_cache[key]
         hist = _category_historical_stats(conn, cat)
@@ -1330,8 +1330,8 @@ def _compute_active_plans_burndown(
             cold, cached, out_t, _ = _CATEGORY_TOKEN_PRIORS.get(cat, _CATEGORY_TOKEN_PRIORS["backend_logic"])
             step_u50 = max(0.25, (cold * 0.45 * 2.5 + cached * 0.6 * 0.5 + out_t * 0.5 * 10.0) / 1_000_000.0)
             step_u85 = step_u50 * 1.45
-        q50 = quota.estimate_task_quota_deltas(conn, account_id, pool, step_u50)
-        q85 = quota.estimate_task_quota_deltas(conn, account_id, pool, step_u85)
+        q50 = quota.estimate_task_quota_deltas(conn, account_id, pool, step_u50, model_id=model_id or None)
+        q85 = quota.estimate_task_quota_deltas(conn, account_id, pool, step_u85, model_id=model_id or None)
         p50 = max(1.2, _safe_float(q50.get("pct_5h"), 1.5))
         p85 = max(p50 * 1.25, _safe_float(q85.get("pct_5h"), p50 * 1.4))
         cat_pct_cache[key] = (p50, p85)
@@ -1369,7 +1369,7 @@ def _compute_active_plans_burndown(
 
         for idx, sr in enumerate(rows, start=1):
             cat = str(sr["step_category"] or "").strip() or taxonomy.classify_step_category(str(sr["title"] or ""))
-            sp50, sp85 = _step_quota_pct(cat, pool)
+            sp50, sp85 = _step_quota_pct(cat, pool, mid)
             sig = max(0.0, (sp85 - sp50) / _Z_85)
             cum_p50 += sp50
             plan_var += sig * sig

@@ -347,7 +347,7 @@ class TestPhaseCCompositeArmsAndPareto(unittest.TestCase):
         self.assertIn("orchestrator", kinds)
         # Verify cross-pool warm-start arm was injected for comparison
         ids = {p["model_id"] for p in pts}
-        self.assertIn("orch:claude-opus-5.5+gemini-4-hydrogen-low", ids)
+        self.assertIn("orch:claude-opus-5.5-high+gemini-4-hydrogen-low", ids)
         self.assertTrue(any(p["is_pareto_optimal"] for p in pts))
 
         guide = bandit.build_hierarchical_guide(self.conn, matrix=matrix)

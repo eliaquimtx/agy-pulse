@@ -982,3 +982,54 @@ def test_chat_behavior_forecast_passes_estimated_rec_unit_usd_to_breakeven(tmp_p
         conn.close()
 
 
+def test_active_plans_burndown_passes_model_id_to_quota_estimator(tmp_path: Path) -> None:
+    conn = _make_conn(tmp_path)
+    now_dt = datetime.now(timezone.utc)
+    now_iso = _iso(now_dt)
+    try:
+        conn.execute(
+            "INSERT INTO sessions(conversation_id, account_id, project_name, repo_name, chat_title, last_active_at) "
+            "VALUES ('c-plan', 'acc-1', 'Proj', 'Repo', 'Plano Burndown', ?)",
+            (now_iso,),
+        )
+        conn.execute(
+            """
+            INSERT INTO tasks(
+                conversation_id, task_seq, account_id, model_id, tier, task_archetype,
+                task_category, usd_equivalent, started_at, ended_at
+            ) VALUES (
+                'c-plan', 1, 'acc-1', 'gemini-4-neon-high', 'T1', 'code_edit',
+                'backend_logic', 0.40, ?, ?
+            )
+            """,
+            (now_iso, now_iso),
+        )
+        conn.execute(
+            """
+            INSERT INTO checklist_steps(
+                conversation_id, root_task_seq, step_order, title, normalized_title,
+                step_category, status, first_seen_at, last_updated_at
+            ) VALUES (
+                'c-plan', 1, 1, 'Implementar cache WAL', 'implementar cache wal',
+                'backend_logic', 'in_progress', ?, ?
+            )
+            """,
+            (now_iso, now_iso),
+        )
+        conn.commit()
+        seen_model_ids: list[object] = []
+        orig_est = predictor.quota.estimate_task_quota_deltas
+
+        def _spy_est(*args, **kwargs):
+            seen_model_ids.append(kwargs.get("model_id"))
+            return orig_est(*args, **kwargs)
+
+        with mock.patch.object(predictor.quota, "estimate_task_quota_deltas", side_effect=_spy_est):
+            out = predictor._compute_active_plans_burndown(conn, "acc-1", {}, now_dt)
+        assert len(out["active_plans"]) == 1
+        assert "gemini-4-neon-high" in seen_model_ids
+    finally:
+        conn.close()
+
+
+

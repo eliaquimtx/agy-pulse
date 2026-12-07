@@ -114,17 +114,26 @@ class TestNotificationsAndPopupModes(unittest.TestCase):
         self.assertEqual(quota.classify_quota_origin("auto_stop_hook")[0], "inferred")
 
         with tempfile.TemporaryDirectory() as tmp:
+            from datetime import datetime, timedelta, timezone
+
+            now = datetime.now(timezone.utc)
+            t0 = (now - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t1 = (now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t2 = (now - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            t3 = (now - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
             db_path = Path(tmp) / "t.db"
             db.init_db(db_path)
             conn = db.connect(db_path)
             try:
-                quota.record_snapshot(conn, "acc-1", "gemini", "5h", 1.0, "manual", ts="2026-12-06T08:00:00Z")
+                quota.record_snapshot(conn, "acc-1", "gemini", "5h", 1.0, "manual", ts=t0)
                 conn.execute(
                     "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, model_id, tier, task_archetype, usd_equivalent) "
-                    "VALUES ('c-del', 1, 'acc-1', '2026-12-06T08:10:00Z', '2026-12-06T08:15:00Z', 'gemini-4-neon-low', 'T2', 'code_edit', 5.0)"
+                    "VALUES ('c-del', 1, 'acc-1', ?, ?, 'gemini-4-neon-low', 'T2', 'code_edit', 5.0)",
+                    (t1, t2),
                 )
                 conn.commit()
-                s2 = quota.record_snapshot(conn, "acc-1", "gemini", "5h", 0.8, "auto_stop_hook", ts="2026-12-06T08:20:00Z")
+                s2 = quota.record_snapshot(conn, "acc-1", "gemini", "5h", 0.8, "auto_stop_hook", ts=t3)
 
                 hist = quota.get_calibration_history(conn)
                 self.assertEqual(len(hist), 2)

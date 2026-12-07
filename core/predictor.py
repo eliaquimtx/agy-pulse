@@ -1288,7 +1288,7 @@ def simulate_batch(
     if not suggestions and len(items) >= 3:
         suggestions.append("Execute primeiro tarefas T1/planejamento com contexto limpo e depois tarefas T2/T3 em paralelo.")
 
-    return {
+    result = {
         "count": len(items),
         "items": items,
         "totals": {
@@ -1305,6 +1305,14 @@ def simulate_batch(
         "by_pool_quota_5h_p50": {k: round(v, 2) for k, v in by_pool.items()},
         "pool_split_suggestion": suggestions,
     }
+    try:
+        from core import scheduler as _scheduler
+
+        sch = _scheduler.compute_account_rotation_schedule(conn, settings_cfg)
+        result["suggested_blocks"] = _scheduler.split_batch_into_blocks(result, schedule=sch, settings_cfg=settings_cfg)
+    except Exception:
+        result["suggested_blocks"] = []
+    return result
 
 
 def simulate_concurrency_what_if(

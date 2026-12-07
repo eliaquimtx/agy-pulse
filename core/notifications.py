@@ -831,6 +831,36 @@ def build_notifications(
                                     item_rw["chat"] = chat_info
                                 items.append(item_rw)
 
+        # 8. Multi-account rotation alert (discrete)
+        acc_rot = global_state.get("account_rotation")
+        if (
+            cats.get("accountRotation", True)
+            and isinstance(acc_rot, dict)
+            and acc_rot.get("should_notify_switch")
+        ):
+            rec_id = str(acc_rot.get("recommended_account_id") or "")
+            rec_label = str(acc_rot.get("recommended_account_label") or rec_id)
+            rec_pool = str(acc_rot.get("recommended_pool") or "gemini")
+            nid = f"account-rotation:{rec_id}:{rec_pool}"
+            if nid not in dismissed:
+                items.append(
+                    {
+                        "id": nid,
+                        "kind": "predictive",
+                        "category": "accountRotation",
+                        "severity": "warning" if acc_rot.get("all_gemini_exhausted") else "info",
+                        "title": f"Rotação sugerida: {rec_label} ({rec_pool})",
+                        "body": str(acc_rot.get("switch_reason") or "Melhor janela de cota disponível."),
+                        "timestamp": now_iso,
+                        "read": nid in read_ids,
+                        "action": {
+                            "type": "switch_tab",
+                            "label": "Ver Contas",
+                            "payload": {"tab": "accounts", "account_id": rec_id},
+                        },
+                    }
+                )
+
     items.sort(key=lambda x: (_SEVERITY_ORDER.get(str(x.get("severity")), 9), str(x.get("timestamp") or "")))
     unread_count = sum(1 for x in items if not x.get("read"))
     reactive_unread_count = sum(1 for x in items if not x.get("read") and x.get("kind") != "predictive")

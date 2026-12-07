@@ -521,6 +521,40 @@ function makeRoot(ids, overrides = {{}}) {{
         self.assertIn("-2.3%", res["historico"]["tbodyHtml"])
         self.assertIn("Com ajuste", res["historico"]["tbodyHtml"])
 
+    def test_views_contas_ajustes_overlays_backend_contract(self) -> None:
+        contas_src = (ROOT / "ui" / "src" / "views_contas.js").read_text(encoding="utf-8")
+        ajustes_src = (ROOT / "ui" / "src" / "views_ajustes.js").read_text(encoding="utf-8")
+        overlays_src = (ROOT / "ui" / "src" / "overlays.js").read_text(encoding="utf-8")
+
+        # Contas contracts
+        self.assertIn("primary_chat", contas_src)
+        self.assertIn("timelineZoom", contas_src)
+
+        # Ajustes contracts
+        self.assertIn('<option value="alerts_only">', ajustes_src)
+        self.assertNotIn('<option value="compact">', ajustes_src)
+        for key in (
+            "quotaLow",
+            "contextCompact",
+            "modelMismatch",
+            "quotaAnomaly",
+            "calibrationStale",
+            "quotaRunwayRisk",
+            "quotaSurplus",
+            "contextForecast",
+            "reworkLoopRisk",
+        ):
+            self.assertIn(key, ajustes_src)
+        self.assertIn("llmRefiner", ajustes_src)
+        self.assertIn("fallbackPrompt", ajustes_src)
+        self.assertIn("ttl_expired", ajustes_src)
+
+        # Overlays contracts
+        self.assertIn("price_changes", overlays_src)
+        self.assertIn("mark_read", overlays_src)
+        self.assertIn("mark_all_read", overlays_src)
+        self.assertIn("restore", overlays_src)
+
 
 if __name__ == "__main__":
     unittest.main()

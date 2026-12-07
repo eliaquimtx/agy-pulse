@@ -221,7 +221,11 @@
     if (!root) return;
     const body = root.querySelector('#price-sync-body');
     const cnt = root.querySelector('#price-sync-count');
-    const rawList = (diffData && (diffData.changes || diffData.updates || diffData.diffs)) || [];
+    const priceChanges = Array.isArray(diffData && diffData.price_changes) ? diffData.price_changes : [];
+    const addedModels = Array.isArray(diffData && diffData.added) ? diffData.added : [];
+    const rawList = (priceChanges.length || addedModels.length)
+      ? priceChanges.concat(addedModels)
+      : ((diffData && (diffData.changes || diffData.updates || diffData.diffs)) || []);
     const changes = Array.isArray(rawList) ? rawList : [];
     ctx.state.pendingPriceUpdates = changes;
     if (cnt) cnt.textContent = `${changes.length} alteraç${changes.length === 1 ? 'ão' : 'ões'}`;
@@ -230,8 +234,12 @@
         body.innerHTML = `<div class="p-empty">Sua tabela de preços já está atualizada.</div>`;
       } else {
         body.innerHTML = changes.map((c) => {
-          const before = c.before != null ? c.before : (c.old_input_per_1m != null ? `$${c.old_input_per_1m}` : '—');
-          const after = c.after != null ? c.after : (c.new_input_per_1m != null ? `$${c.new_input_per_1m}` : '—');
+          const oldObj = c.old || {};
+          const newObj = c.new || {};
+          const oldIn = oldObj.input_per_1m != null ? oldObj.input_per_1m : c.old_input_per_1m;
+          const newIn = newObj.input_per_1m != null ? newObj.input_per_1m : c.new_input_per_1m;
+          const before = c.before != null ? c.before : (oldIn != null ? `$${oldIn}` : 'Novo');
+          const after = c.after != null ? c.after : (newIn != null ? `$${newIn}` : '—');
           return `
             <div class="p-sub p-row-between tabular" style="font-size:12px">
               <div><strong>${core.esc(c.model || c.model_id || c.id || '')}</strong><div class="p-subtle">${core.esc(c.field || 'Entrada / 1M tokens')}</div></div>
@@ -329,7 +337,7 @@
           <p class="p-muted" style="margin:0;font-size:12px">${core.esc(n.body || n.message || '')}</p>
           <div class="p-row-actions">
             ${tab === 'active'
-              ? `<button type="button" class="p-btn p-btn-xs" data-notif-act="read" data-notif-id="${core.esc(nid)}">Marcar lido</button>
+              ? `<button type="button" class="p-btn p-btn-xs" data-notif-act="mark_read" data-notif-id="${core.esc(nid)}">Marcar lido</button>
                  <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-notif-act="dismiss" data-notif-id="${core.esc(nid)}">Dispensar</button>`
               : `<button type="button" class="p-btn p-btn-xs" data-notif-act="restore" data-notif-id="${core.esc(nid)}">Restaurar</button>`}
           </div>
@@ -388,7 +396,12 @@
 
       if (ev.target.closest('#alerts-mark-all-btn') && ctx.transport) {
         try {
-          await ctx.transport.notifAction({ action: 'mark_all_read' });
+          const allNotifs = (ctx.state && Array.isArray(ctx.state.notifications)) ? ctx.state.notifications : [];
+          const activeIds = allNotifs
+            .filter((n) => (n.status || 'active') === 'active')
+            .map((n) => String(n.id || n.notif_id || ''))
+            .filter(Boolean);
+          await ctx.transport.notifAction({ action: 'mark_all_read', ids: activeIds });
           if (ctx.refresh) await ctx.refresh();
         } catch (_) {}
         return;

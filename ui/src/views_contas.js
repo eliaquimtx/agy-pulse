@@ -279,7 +279,13 @@
         || (state.active_hours && Array.isArray(state.active_hours.timeline_blocks) && state.active_hours.timeline_blocks)
         || [];
       if (blocks.length) {
-        var recent = blocks.slice(-24);
+        var zoomHours = timelineZoom === '24h' ? 24 : timelineZoom === '30d' ? 720 : 168;
+        var cutoffMs = Date.now() - zoomHours * 3600 * 1000;
+        var filteredBlocks = blocks.filter(function (b) {
+          var tsVal = Date.parse(b.end_ts || b.start_ts || b.ts || '');
+          return !Number.isFinite(tsVal) || tsVal >= cutoffMs;
+        });
+        var recent = (filteredBlocks.length ? filteredBlocks : blocks).slice(-24);
         var stepW = Math.floor(740 / Math.max(1, recent.length));
         var rects = recent.map(function (b, idx) {
           var x = 10 + idx * stepW;
@@ -341,8 +347,10 @@
           var dt = core.fmtSpDateTime(c.ts || '');
           var accName = c.account_label || core.accountLabel(state, c.account_id || '');
           var cm = (c.conversation_id && chatMetaMap[c.conversation_id]) || {};
-          var chatLbl = c.chat_label || cm.chat_label || cm.project_name || '—';
-          var repoLbl = cm.repo_name && cm.repo_name !== chatLbl ? (' · ' + cm.repo_name) : '';
+          var pc = c.primary_chat || {};
+          var chatLbl = pc.chat_label || pc.project_name || c.chat_label || cm.chat_label || cm.project_name || '—';
+          var repoName = pc.repo_name || cm.repo_name || '';
+          var repoLbl = repoName && repoName !== chatLbl ? (' · ' + repoName) : '';
           var poolLbl = c.pool === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
           var winLbl = (c.window_type === 'weekly' || c.window_type === '7d') ? 'Semanal' : '5h';
           var originPill = c.is_live_inference
@@ -350,7 +358,15 @@
             : '<span class="p-pill p-pill-brand">' + core.esc(c.origin_label || 'Manual') + '</span>';
           var prev = c.prev_remaining_pct != null ? Math.round(Number(c.prev_remaining_pct)) + '% → ' : '';
           var now = c.remaining_pct != null ? Math.round(Number(c.remaining_pct)) + '%' : '—';
-          var delta = c.delta_pct != null ? ' (' + (Number(c.delta_pct) > 0 ? '+' : '') + Number(c.delta_pct).toFixed(1) + '%)' : '';
+          var delta = '';
+          if (c.delta_pct != null) {
+            var dNum = Number(c.delta_pct);
+            var isDrop = (c.prev_remaining_pct != null && c.remaining_pct != null)
+              ? Number(c.remaining_pct) < Number(c.prev_remaining_pct)
+              : dNum > 0;
+            var sign = dNum === 0 ? '' : (isDrop ? '-' : '+');
+            delta = ' (' + sign + Math.abs(dNum).toFixed(1) + '%)';
+          }
           var errCell = '<span class="p-subtle">Referência</span>';
           if (c.is_live_inference) {
             errCell = '<span class="p-subtle">Em andamento</span>';

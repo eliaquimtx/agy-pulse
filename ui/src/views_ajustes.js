@@ -29,7 +29,7 @@
       '        </div>' +
       '        <div class="p-setting-row">' +
       '          <div><div style="font-size:12.5px;font-weight:600">Resumo discreto no chat</div><div class="p-subtle" style="font-size:12px">Exibe aviso compacto quando houver desalinhamento</div></div>' +
-      '          <select class="p-select" id="set-inlineFooterMode"><option value="off">Desligado</option><option value="compact">Só em alertas</option><option value="always">Sempre</option></select>' +
+      '          <select class="p-select" id="set-inlineFooterMode"><option value="off">Desligado</option><option value="alerts_only">Só em alertas</option><option value="always">Sempre</option></select>' +
       '        </div>' +
       '      </div>' +
       '      <div style="display:flex;justify-content:flex-end">' +
@@ -113,20 +113,33 @@
     return {
       themeMode: (root.querySelector('#set-themeMode') || {}).value || 'auto',
       lambdaProfile: (root.querySelector('#set-lambdaProfile') || {}).value || 'balanced',
-      inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'compact',
+      inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'alerts_only',
       autoLaunchPopup: Boolean((root.querySelector('#set-autoLaunchPopup') || {}).checked),
       globalHotkeyEnabled: Boolean(hotkeyVal),
       globalHotkey: hotkeyVal || 'Ctrl+Alt+P',
       notifications: Object.assign({}, curNotif, {
         soundEnabled: soundPreset !== 'none',
         soundPreset: soundPreset,
-        soundVolume: soundPreset === 'double' ? 0.55 : 0.5
+        soundVolume: soundPreset === 'double' ? 0.55 : 0.5,
+        categories: Object.assign({}, curNotif.categories || {}, {
+          quotaLow: Boolean((root.querySelector('#set-notif-quota') || {}).checked),
+          contextCompact: Boolean((root.querySelector('#set-notif-ctx') || {}).checked),
+          modelMismatch: Boolean((root.querySelector('#set-notif-overkill') || {}).checked),
+          quotaAnomaly: Boolean((root.querySelector('#set-notif-anomaly') || {}).checked),
+          calibrationStale: Boolean((root.querySelector('#set-notif-stale') || {}).checked),
+          quotaRunwayRisk: Boolean((root.querySelector('#set-pred-runway') || {}).checked),
+          quotaSurplus: Boolean((root.querySelector('#set-pred-surplus') || {}).checked),
+          contextForecast: Boolean((root.querySelector('#set-pred-compact') || {}).checked),
+          reworkLoopRisk: Boolean((root.querySelector('#set-pred-rework') || {}).checked)
+        })
       }),
       predictor: Object.assign({}, curPred, {
-        llmRefinerEnabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked),
-        llmProvider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
-        llmEndpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
-        llmModel: (root.querySelector('#set-refiner-model') || {}).value || ''
+        llmRefiner: Object.assign({}, curPred.llmRefiner || {}, {
+          enabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked),
+          provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
+          endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
+          model: (root.querySelector('#set-refiner-model') || {}).value || ''
+        })
       })
     };
   }
@@ -158,7 +171,7 @@
       searchBtn.addEventListener('click', function () {
         if (!ctx.transport || !ctx.transport.refreshModels) return;
         ctx.transport.refreshModels().then(function (res) {
-          var promptText = res && res.prompt ? res.prompt : '';
+          var promptText = res && (res.fallbackPrompt || res.prompt) ? (res.fallbackPrompt || res.prompt) : '';
           if (promptText && navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(promptText).catch(function () {});
             if (ctx.showToast) ctx.showToast({ title: 'Prompt copiado', body: 'Cole no chat para revisar novos modelos disponíveis.', tone: 'ok' });
@@ -175,7 +188,7 @@
     if (testSound) {
       testSound.addEventListener('click', function () {
         var preset = (root.querySelector('#set-soundPreset') || {}).value || 'soft';
-        var vol = Number((root.querySelector('#set-soundVolume') || {}).value || 55) / 100;
+        var vol = preset === 'double' ? 0.55 : 0.5;
         core.playNotificationSound(preset, vol);
         if (ctx.showToast) ctx.showToast({ title: 'Alerta de teste', body: 'Este é o estilo visual dos cards flutuantes.', tone: 'pred' });
       });
@@ -211,24 +224,34 @@
     var themeVal = s.themeMode || 'auto';
     setVal('set-themeMode', themeVal === 'system' ? 'auto' : themeVal);
     setVal('set-lambdaProfile', s.lambdaProfile || 'balanced');
-    setVal('set-inlineFooterMode', s.inlineFooterMode || 'always');
-    setVal('set-proactiveNotificationMode', s.proactiveNotificationMode || 'always');
+    setVal('set-inlineFooterMode', s.inlineFooterMode || 'alerts_only');
     setChk('set-autoLaunchPopup', s.autoLaunchPopup);
-    setChk('set-globalHotkeyEnabled', s.globalHotkeyEnabled);
     setVal('set-globalHotkey', s.globalHotkey || 'Ctrl+Alt+P');
     setVal('set-soundPreset', nCfg.soundPreset || 'soft');
-    var volRaw = nCfg.soundVolume != null ? (Number(nCfg.soundVolume) <= 1 ? Math.round(Number(nCfg.soundVolume) * 100) : Math.round(Number(nCfg.soundVolume))) : 55;
-    setVal('set-soundVolume', volRaw);
-    setChk('set-refiner-enabled', pCfg.llmRefinerEnabled);
-    setVal('set-refiner-provider', pCfg.llmProvider || 'ollama');
-    setVal('set-refiner-endpoint', pCfg.llmEndpoint || '');
-    setVal('set-refiner-model', pCfg.llmModel || '');
+
+    var cats = nCfg.categories || {};
+    setChk('set-notif-quota', cats.quotaLow !== false);
+    setChk('set-notif-ctx', cats.contextCompact !== false);
+    setChk('set-notif-overkill', cats.modelMismatch !== false);
+    setChk('set-notif-anomaly', cats.quotaAnomaly !== false);
+    setChk('set-notif-stale', cats.calibrationStale !== false);
+    setChk('set-pred-runway', cats.quotaRunwayRisk !== false);
+    setChk('set-pred-surplus', cats.quotaSurplus !== false);
+    setChk('set-pred-compact', cats.contextForecast !== false);
+    setChk('set-pred-rework', cats.reworkLoopRisk !== false);
+
+    var refiner = pCfg.llmRefiner || {};
+    setChk('set-refiner-enabled', refiner.enabled);
+    setVal('set-refiner-provider', refiner.provider || 'ollama');
+    setVal('set-refiner-endpoint', refiner.endpoint || '');
+    setVal('set-refiner-model', refiner.model || '');
 
     var ttlBadge = root.querySelector('#matrix-ttl-badge');
     if (ttlBadge && state.model_matrix_health) {
       var mh = state.model_matrix_health;
-      ttlBadge.textContent = mh.stale ? 'Precisa atualizar' : 'Atualizado';
-      ttlBadge.className = 'p-pill ' + (mh.stale ? 'p-pill-warn' : 'p-pill-ok');
+      var needsUpdate = Boolean(mh.ttl_expired || mh.needs_attention);
+      ttlBadge.textContent = needsUpdate ? 'Precisa atualizar' : 'Atualizado';
+      ttlBadge.className = 'p-pill ' + (needsUpdate ? 'p-pill-warn' : 'p-pill-ok');
     }
 
     var tiersList = root.querySelector('#tiers-list');

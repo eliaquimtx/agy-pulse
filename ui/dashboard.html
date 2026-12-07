@@ -4043,7 +4043,13 @@ body {
         || (state.active_hours && Array.isArray(state.active_hours.timeline_blocks) && state.active_hours.timeline_blocks)
         || [];
       if (blocks.length) {
-        var recent = blocks.slice(-24);
+        var zoomHours = timelineZoom === '24h' ? 24 : timelineZoom === '30d' ? 720 : 168;
+        var cutoffMs = Date.now() - zoomHours * 3600 * 1000;
+        var filteredBlocks = blocks.filter(function (b) {
+          var tsVal = Date.parse(b.end_ts || b.start_ts || b.ts || '');
+          return !Number.isFinite(tsVal) || tsVal >= cutoffMs;
+        });
+        var recent = (filteredBlocks.length ? filteredBlocks : blocks).slice(-24);
         var stepW = Math.floor(740 / Math.max(1, recent.length));
         var rects = recent.map(function (b, idx) {
           var x = 10 + idx * stepW;
@@ -4105,8 +4111,10 @@ body {
           var dt = core.fmtSpDateTime(c.ts || '');
           var accName = c.account_label || core.accountLabel(state, c.account_id || '');
           var cm = (c.conversation_id && chatMetaMap[c.conversation_id]) || {};
-          var chatLbl = c.chat_label || cm.chat_label || cm.project_name || '—';
-          var repoLbl = cm.repo_name && cm.repo_name !== chatLbl ? (' · ' + cm.repo_name) : '';
+          var pc = c.primary_chat || {};
+          var chatLbl = pc.chat_label || pc.project_name || c.chat_label || cm.chat_label || cm.project_name || '—';
+          var repoName = pc.repo_name || cm.repo_name || '';
+          var repoLbl = repoName && repoName !== chatLbl ? (' · ' + repoName) : '';
           var poolLbl = c.pool === 'claude_gpt' ? 'Claude / GPT' : 'Gemini';
           var winLbl = (c.window_type === 'weekly' || c.window_type === '7d') ? 'Semanal' : '5h';
           var originPill = c.is_live_inference
@@ -4114,7 +4122,15 @@ body {
             : '<span class="p-pill p-pill-brand">' + core.esc(c.origin_label || 'Manual') + '</span>';
           var prev = c.prev_remaining_pct != null ? Math.round(Number(c.prev_remaining_pct)) + '% → ' : '';
           var now = c.remaining_pct != null ? Math.round(Number(c.remaining_pct)) + '%' : '—';
-          var delta = c.delta_pct != null ? ' (' + (Number(c.delta_pct) > 0 ? '+' : '') + Number(c.delta_pct).toFixed(1) + '%)' : '';
+          var delta = '';
+          if (c.delta_pct != null) {
+            var dNum = Number(c.delta_pct);
+            var isDrop = (c.prev_remaining_pct != null && c.remaining_pct != null)
+              ? Number(c.remaining_pct) < Number(c.prev_remaining_pct)
+              : dNum > 0;
+            var sign = dNum === 0 ? '' : (isDrop ? '-' : '+');
+            delta = ' (' + sign + Math.abs(dNum).toFixed(1) + '%)';
+          }
           var errCell = '<span class="p-subtle">Referência</span>';
           if (c.is_live_inference) {
             errCell = '<span class="p-subtle">Em andamento</span>';
@@ -4178,7 +4194,7 @@ body {
       '        </div>' +
       '        <div class="p-setting-row">' +
       '          <div><div style="font-size:12.5px;font-weight:600">Resumo discreto no chat</div><div class="p-subtle" style="font-size:12px">Exibe aviso compacto quando houver desalinhamento</div></div>' +
-      '          <select class="p-select" id="set-inlineFooterMode"><option value="off">Desligado</option><option value="compact">Só em alertas</option><option value="always">Sempre</option></select>' +
+      '          <select class="p-select" id="set-inlineFooterMode"><option value="off">Desligado</option><option value="alerts_only">Só em alertas</option><option value="always">Sempre</option></select>' +
       '        </div>' +
       '      </div>' +
       '      <div style="display:flex;justify-content:flex-end">' +
@@ -4262,20 +4278,33 @@ body {
     return {
       themeMode: (root.querySelector('#set-themeMode') || {}).value || 'auto',
       lambdaProfile: (root.querySelector('#set-lambdaProfile') || {}).value || 'balanced',
-      inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'compact',
+      inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'alerts_only',
       autoLaunchPopup: Boolean((root.querySelector('#set-autoLaunchPopup') || {}).checked),
       globalHotkeyEnabled: Boolean(hotkeyVal),
       globalHotkey: hotkeyVal || 'Ctrl+Alt+P',
       notifications: Object.assign({}, curNotif, {
         soundEnabled: soundPreset !== 'none',
         soundPreset: soundPreset,
-        soundVolume: soundPreset === 'double' ? 0.55 : 0.5
+        soundVolume: soundPreset === 'double' ? 0.55 : 0.5,
+        categories: Object.assign({}, curNotif.categories || {}, {
+          quotaLow: Boolean((root.querySelector('#set-notif-quota') || {}).checked),
+          contextCompact: Boolean((root.querySelector('#set-notif-ctx') || {}).checked),
+          modelMismatch: Boolean((root.querySelector('#set-notif-overkill') || {}).checked),
+          quotaAnomaly: Boolean((root.querySelector('#set-notif-anomaly') || {}).checked),
+          calibrationStale: Boolean((root.querySelector('#set-notif-stale') || {}).checked),
+          quotaRunwayRisk: Boolean((root.querySelector('#set-pred-runway') || {}).checked),
+          quotaSurplus: Boolean((root.querySelector('#set-pred-surplus') || {}).checked),
+          contextForecast: Boolean((root.querySelector('#set-pred-compact') || {}).checked),
+          reworkLoopRisk: Boolean((root.querySelector('#set-pred-rework') || {}).checked)
+        })
       }),
       predictor: Object.assign({}, curPred, {
-        llmRefinerEnabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked),
-        llmProvider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
-        llmEndpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
-        llmModel: (root.querySelector('#set-refiner-model') || {}).value || ''
+        llmRefiner: Object.assign({}, curPred.llmRefiner || {}, {
+          enabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked),
+          provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
+          endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
+          model: (root.querySelector('#set-refiner-model') || {}).value || ''
+        })
       })
     };
   }
@@ -4307,7 +4336,7 @@ body {
       searchBtn.addEventListener('click', function () {
         if (!ctx.transport || !ctx.transport.refreshModels) return;
         ctx.transport.refreshModels().then(function (res) {
-          var promptText = res && res.prompt ? res.prompt : '';
+          var promptText = res && (res.fallbackPrompt || res.prompt) ? (res.fallbackPrompt || res.prompt) : '';
           if (promptText && navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(promptText).catch(function () {});
             if (ctx.showToast) ctx.showToast({ title: 'Prompt copiado', body: 'Cole no chat para revisar novos modelos disponíveis.', tone: 'ok' });
@@ -4324,7 +4353,7 @@ body {
     if (testSound) {
       testSound.addEventListener('click', function () {
         var preset = (root.querySelector('#set-soundPreset') || {}).value || 'soft';
-        var vol = Number((root.querySelector('#set-soundVolume') || {}).value || 55) / 100;
+        var vol = preset === 'double' ? 0.55 : 0.5;
         core.playNotificationSound(preset, vol);
         if (ctx.showToast) ctx.showToast({ title: 'Alerta de teste', body: 'Este é o estilo visual dos cards flutuantes.', tone: 'pred' });
       });
@@ -4360,24 +4389,34 @@ body {
     var themeVal = s.themeMode || 'auto';
     setVal('set-themeMode', themeVal === 'system' ? 'auto' : themeVal);
     setVal('set-lambdaProfile', s.lambdaProfile || 'balanced');
-    setVal('set-inlineFooterMode', s.inlineFooterMode || 'always');
-    setVal('set-proactiveNotificationMode', s.proactiveNotificationMode || 'always');
+    setVal('set-inlineFooterMode', s.inlineFooterMode || 'alerts_only');
     setChk('set-autoLaunchPopup', s.autoLaunchPopup);
-    setChk('set-globalHotkeyEnabled', s.globalHotkeyEnabled);
     setVal('set-globalHotkey', s.globalHotkey || 'Ctrl+Alt+P');
     setVal('set-soundPreset', nCfg.soundPreset || 'soft');
-    var volRaw = nCfg.soundVolume != null ? (Number(nCfg.soundVolume) <= 1 ? Math.round(Number(nCfg.soundVolume) * 100) : Math.round(Number(nCfg.soundVolume))) : 55;
-    setVal('set-soundVolume', volRaw);
-    setChk('set-refiner-enabled', pCfg.llmRefinerEnabled);
-    setVal('set-refiner-provider', pCfg.llmProvider || 'ollama');
-    setVal('set-refiner-endpoint', pCfg.llmEndpoint || '');
-    setVal('set-refiner-model', pCfg.llmModel || '');
+
+    var cats = nCfg.categories || {};
+    setChk('set-notif-quota', cats.quotaLow !== false);
+    setChk('set-notif-ctx', cats.contextCompact !== false);
+    setChk('set-notif-overkill', cats.modelMismatch !== false);
+    setChk('set-notif-anomaly', cats.quotaAnomaly !== false);
+    setChk('set-notif-stale', cats.calibrationStale !== false);
+    setChk('set-pred-runway', cats.quotaRunwayRisk !== false);
+    setChk('set-pred-surplus', cats.quotaSurplus !== false);
+    setChk('set-pred-compact', cats.contextForecast !== false);
+    setChk('set-pred-rework', cats.reworkLoopRisk !== false);
+
+    var refiner = pCfg.llmRefiner || {};
+    setChk('set-refiner-enabled', refiner.enabled);
+    setVal('set-refiner-provider', refiner.provider || 'ollama');
+    setVal('set-refiner-endpoint', refiner.endpoint || '');
+    setVal('set-refiner-model', refiner.model || '');
 
     var ttlBadge = root.querySelector('#matrix-ttl-badge');
     if (ttlBadge && state.model_matrix_health) {
       var mh = state.model_matrix_health;
-      ttlBadge.textContent = mh.stale ? 'Precisa atualizar' : 'Atualizado';
-      ttlBadge.className = 'p-pill ' + (mh.stale ? 'p-pill-warn' : 'p-pill-ok');
+      var needsUpdate = Boolean(mh.ttl_expired || mh.needs_attention);
+      ttlBadge.textContent = needsUpdate ? 'Precisa atualizar' : 'Atualizado';
+      ttlBadge.className = 'p-pill ' + (needsUpdate ? 'p-pill-warn' : 'p-pill-ok');
     }
 
     var tiersList = root.querySelector('#tiers-list');
@@ -4623,7 +4662,11 @@ body {
     if (!root) return;
     const body = root.querySelector('#price-sync-body');
     const cnt = root.querySelector('#price-sync-count');
-    const rawList = (diffData && (diffData.changes || diffData.updates || diffData.diffs)) || [];
+    const priceChanges = Array.isArray(diffData && diffData.price_changes) ? diffData.price_changes : [];
+    const addedModels = Array.isArray(diffData && diffData.added) ? diffData.added : [];
+    const rawList = (priceChanges.length || addedModels.length)
+      ? priceChanges.concat(addedModels)
+      : ((diffData && (diffData.changes || diffData.updates || diffData.diffs)) || []);
     const changes = Array.isArray(rawList) ? rawList : [];
     ctx.state.pendingPriceUpdates = changes;
     if (cnt) cnt.textContent = `${changes.length} alteraç${changes.length === 1 ? 'ão' : 'ões'}`;
@@ -4632,8 +4675,12 @@ body {
         body.innerHTML = `<div class="p-empty">Sua tabela de preços já está atualizada.</div>`;
       } else {
         body.innerHTML = changes.map((c) => {
-          const before = c.before != null ? c.before : (c.old_input_per_1m != null ? `$${c.old_input_per_1m}` : '—');
-          const after = c.after != null ? c.after : (c.new_input_per_1m != null ? `$${c.new_input_per_1m}` : '—');
+          const oldObj = c.old || {};
+          const newObj = c.new || {};
+          const oldIn = oldObj.input_per_1m != null ? oldObj.input_per_1m : c.old_input_per_1m;
+          const newIn = newObj.input_per_1m != null ? newObj.input_per_1m : c.new_input_per_1m;
+          const before = c.before != null ? c.before : (oldIn != null ? `$${oldIn}` : 'Novo');
+          const after = c.after != null ? c.after : (newIn != null ? `$${newIn}` : '—');
           return `
             <div class="p-sub p-row-between tabular" style="font-size:12px">
               <div><strong>${core.esc(c.model || c.model_id || c.id || '')}</strong><div class="p-subtle">${core.esc(c.field || 'Entrada / 1M tokens')}</div></div>
@@ -4731,7 +4778,7 @@ body {
           <p class="p-muted" style="margin:0;font-size:12px">${core.esc(n.body || n.message || '')}</p>
           <div class="p-row-actions">
             ${tab === 'active'
-              ? `<button type="button" class="p-btn p-btn-xs" data-notif-act="read" data-notif-id="${core.esc(nid)}">Marcar lido</button>
+              ? `<button type="button" class="p-btn p-btn-xs" data-notif-act="mark_read" data-notif-id="${core.esc(nid)}">Marcar lido</button>
                  <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-notif-act="dismiss" data-notif-id="${core.esc(nid)}">Dispensar</button>`
               : `<button type="button" class="p-btn p-btn-xs" data-notif-act="restore" data-notif-id="${core.esc(nid)}">Restaurar</button>`}
           </div>
@@ -4790,7 +4837,12 @@ body {
 
       if (ev.target.closest('#alerts-mark-all-btn') && ctx.transport) {
         try {
-          await ctx.transport.notifAction({ action: 'mark_all_read' });
+          const allNotifs = (ctx.state && Array.isArray(ctx.state.notifications)) ? ctx.state.notifications : [];
+          const activeIds = allNotifs
+            .filter((n) => (n.status || 'active') === 'active')
+            .map((n) => String(n.id || n.notif_id || ''))
+            .filter(Boolean);
+          await ctx.transport.notifAction({ action: 'mark_all_read', ids: activeIds });
           if (ctx.refresh) await ctx.refresh();
         } catch (_) {}
         return;

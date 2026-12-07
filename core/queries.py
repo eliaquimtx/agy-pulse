@@ -664,9 +664,12 @@ def get_global_state(
                     if acid and acid not in seen_b_cids and len(active_behaviors) < 5:
                         seen_b_cids.add(acid)
                         try:
-                            active_behaviors.append(
-                                predictor.compute_chat_behavior_forecast(conn, acid, matrix=matrix)
-                            )
+                            beh = predictor.compute_chat_behavior_forecast(conn, acid, matrix=matrix)
+                            if not beh.get("title"):
+                                beh["title"] = (
+                                    str(ac.get("chat_title") or ac.get("repo_name") or ac.get("project_name") or acid[:8]).strip()
+                                )
+                            active_behaviors.append(beh)
                         except Exception:
                             pass
             acc_summary = predictor.compute_prediction_accuracy(conn, days=30)

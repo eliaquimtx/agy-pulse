@@ -711,11 +711,11 @@ def _model_success_posterior(
             """
             SELECT alpha, beta, n_samples
             FROM bandit_hierarchy_state
-            WHERE scope_key = ? AND context_bucket = ? AND model_id = ?
-            ORDER BY n_samples DESC
+            WHERE scope_key = ? AND context_bucket IN (?, 'all') AND model_id = ?
+            ORDER BY CASE WHEN context_bucket = ? THEN 0 ELSE 1 END, n_samples DESC
             LIMIT 1
             """,
-            (category, context_bucket, model_id),
+            (category, context_bucket, model_id, context_bucket),
         ).fetchone()
         if row is not None and int(row["n_samples"] or 0) > 0:
             a = max(0.5, _safe_float(row["alpha"], 2.0))
@@ -884,8 +884,8 @@ def simulate_prompt(
         sigma_usd = max(0.001, (usd_p85 - usd_p50) / _Z_85)
         usd_p95 = usd_p50 + _Z_95 * sigma_usd
 
-        q50 = quota.estimate_task_quota_deltas(conn, account_id, spec.pool, usd_p50)
-        q85 = quota.estimate_task_quota_deltas(conn, account_id, spec.pool, usd_p85)
+        q50 = quota.estimate_task_quota_deltas(conn, account_id, spec.pool, usd_p50, model_id=spec.model_id)
+        q85 = quota.estimate_task_quota_deltas(conn, account_id, spec.pool, usd_p85, model_id=spec.model_id)
         quota_5h_p50 = _safe_float(q50.get("pct_5h"), 0.0)
         quota_5h_p85 = max(quota_5h_p50, _safe_float(q85.get("pct_5h"), quota_5h_p50 * emp_spread))
         quota_weekly_p50 = _safe_float(q50.get("pct_weekly"), 0.0)
@@ -952,14 +952,15 @@ def simulate_prompt(
     rec_base_usd_p85 = float(recommended["usd_p85"]) / max(0.1, mode_cost_mult)
     rec_base_dur = float(recommended["duration_sec_p50"]) / max(0.1, mode_speed_mult)
     rec_pool = str(recommended["pool"])
+    rec_model_id = str(recommended["model_id"])
     mode_rows: list[dict[str, Any]] = []
     for mode_key in ("single", "subagent", "orchestrator", "swarm"):
         cm = _MODE_COST_MULTIPLIERS[mode_key]
         sm = _MODE_SPEED_MULTIPLIERS[mode_key]
         m_usd_50 = rec_base_usd_p50 * cm
         m_usd_85 = rec_base_usd_p85 * cm
-        mq50 = quota.estimate_task_quota_deltas(conn, account_id, rec_pool, m_usd_50)
-        mq85 = quota.estimate_task_quota_deltas(conn, account_id, rec_pool, m_usd_85)
+        mq50 = quota.estimate_task_quota_deltas(conn, account_id, rec_pool, m_usd_50, model_id=rec_model_id)
+        mq85 = quota.estimate_task_quota_deltas(conn, account_id, rec_pool, m_usd_85, model_id=rec_model_id)
         mode_rows.append(
             {
                 "mode": mode_key,
@@ -1608,6 +1609,7 @@ def compute_chat_behavior_forecast(
             """
             SELECT
                 task_seq, model_id, tier, task_archetype, task_category,
+                input_tokens, cache_read_tokens, output_tokens,
                 context_before_tokens, context_after_tokens, context_delta_tokens,
                 inference_calls, tool_calls, tool_error_count,
                 inference_to_tool_ratio, user_correction_flag, usd_equivalent
@@ -1724,17 +1726,47 @@ def compute_chat_behavior_forecast(
         if cheaper:
             cheaper.sort(key=lambda s: s.input_per_1m)
             rem_steps_est = max(2, int(round(p85_steps * 0.5)))
+            inf_calls = max(1, int(latest["inference_calls"] or 1))
+            curr_unit_usd = _safe_float(latest["usd_equivalent"], 0.0) / inf_calls
+            in_tok = max(0, int(latest["input_tokens"] or 0))
+            cache_tok = max(0, int(latest["cache_read_tokens"] or 0))
+            out_tok = max(0, int(latest["output_tokens"] or 0))
+            if in_tok + cache_tok + out_tok > 0:
+                alt_total_usd = pricing.compute_cost_usd(
+                    cheaper[0], in_tok, cache_tok, out_tok
+                )
+                rec_unit_usd = alt_total_usd / inf_calls
+            else:
+                price_ratio = cheaper[0].input_per_1m / max(0.01, curr_spec.input_per_1m)
+                rec_unit_usd = curr_unit_usd * price_ratio
             kv_be = intent.compute_kv_cache_breakeven(
                 curr_ctx,
                 curr_spec,
                 cheaper[0],
-                _safe_float(latest["usd_equivalent"], 0.0) / max(1, int(latest["inference_calls"] or 1)),
-                0.0,
+                curr_unit_usd,
+                rec_unit_usd,
                 remaining_steps=rem_steps_est,
             )
 
+    chat_title = conversation_id[:8]
+    try:
+        srow = conn.execute(
+            "SELECT chat_title, repo_name, project_name FROM sessions WHERE conversation_id = ?",
+            (conversation_id,),
+        ).fetchone()
+        if srow is not None:
+            chat_title = (
+                str(srow["chat_title"] or "").strip()
+                or str(srow["repo_name"] or "").strip()
+                or str(srow["project_name"] or "").strip()
+                or conversation_id[:8]
+            )
+    except sqlite3.OperationalError:
+        pass
+
     return {
         "conversation_id": conversation_id,
+        "title": chat_title,
         "has_data": True,
         "current_context_tokens": curr_ctx,
         "context_budget": int(context_budget),
@@ -2069,8 +2101,8 @@ def record_pre_invocation_prediction(
     prior_usd, prior_dur = _prior_usd_for_spec(spec, category, scale, context_tokens)
     usd_p50 = max(0.001, prior_usd)
     usd_p85 = usd_p50 * 1.45
-    q50 = quota.estimate_task_quota_deltas(conn, account_id, spec.pool, usd_p50)
-    q85 = quota.estimate_task_quota_deltas(conn, account_id, spec.pool, usd_p85)
+    q50 = quota.estimate_task_quota_deltas(conn, account_id, spec.pool, usd_p50, model_id=spec.model_id)
+    q85 = quota.estimate_task_quota_deltas(conn, account_id, spec.pool, usd_p85, model_id=spec.model_id)
 
     return record_prediction_run(
         conn,

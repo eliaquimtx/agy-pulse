@@ -279,11 +279,20 @@ def _call_ollama(
     return None, "Resposta Ollama sem campo message.content."
 
 
+def _join_openai_path(base: str, suffix: str) -> str:
+    clean_base = str(base or "").strip().rstrip("/")
+    clean_suffix = suffix.lstrip("/")
+    if clean_base.endswith(f"/{clean_suffix}"):
+        return clean_base
+    if clean_base.endswith("/v1"):
+        return f"{clean_base}/{clean_suffix}"
+    return f"{clean_base}/v1/{clean_suffix}"
+
+
 def _call_openai_compatible(
     cfg: dict[str, Any], system_prompt: str, user_prompt: str
 ) -> tuple[str | None, str | None]:
-    base = cfg["endpoint"]
-    url = base if base.endswith("/chat/completions") else f"{base}/v1/chat/completions"
+    url = _join_openai_path(cfg["endpoint"], "chat/completions")
     headers: dict[str, str] = {}
     env_name = str(cfg.get("apiKeyEnvVar") or "").strip()
     if env_name and _ENV_VAR_NAME_RE.match(env_name):
@@ -527,8 +536,7 @@ def test_refiner_connection(cfg: dict[str, Any] | None) -> dict[str, Any]:
         }
 
     if provider == "openai_compatible":
-        base = norm_cfg["endpoint"]
-        url = f"{base}/v1/models" if not base.endswith("/models") else base
+        url = _join_openai_path(norm_cfg["endpoint"], "models")
         headers: dict[str, str] = {}
         env_name = str(norm_cfg.get("apiKeyEnvVar") or "").strip()
         if env_name and _ENV_VAR_NAME_RE.match(env_name):

@@ -841,3 +841,144 @@ def test_stop_hook_reconciles_prediction_run_with_real_steps_duration_and_model_
         conn.close()
 
 
+def test_model_success_posterior_reads_all_bucket_for_task_category(tmp_path: Path) -> None:
+    conn = _make_conn(tmp_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO bandit_hierarchy_state(
+                scope_level, scope_key, context_bucket, tier, model_id,
+                alpha, beta, ewma_cost_usd, n_samples, updated_at
+            ) VALUES (
+                'task_category', 'backend_logic', 'all', 'T2', 'gemini-4-neon-low',
+                19.0, 2.0, 0.25, 20, '2026-12-06T12:00:00Z'
+            )
+            """
+        )
+        conn.commit()
+        matrix = pricing.load_matrix()
+        sim = predictor.simulate_prompt(
+            conn=conn,
+            matrix=matrix,
+            prompt_text="Refatorar endpoint de API backend e regras de negócio",
+            account_id="acc-1",
+            context_tokens=50_000,
+        )
+        row = next(m for m in sim["models"] if m["model_id"] == "gemini-4-neon-low")
+        # 19 / (19 + 2) = 90.5% (not fixed tier prior 86.0%)
+        assert abs(float(row["predicted_success_pct"]) - 90.5) <= 0.5
+    finally:
+        conn.close()
+
+
+def test_simulate_and_burndown_pass_model_id_to_quota_deltas(tmp_path: Path) -> None:
+    conn = _make_conn(tmp_path)
+    try:
+        matrix = pricing.load_matrix()
+        seen_model_ids: list[str | None] = []
+        orig_fn = predictor.quota.estimate_task_quota_deltas
+
+        def _spy(*args, **kwargs):
+            seen_model_ids.append(kwargs.get("model_id"))
+            return orig_fn(*args, **kwargs)
+
+        with mock.patch.object(predictor.quota, "estimate_task_quota_deltas", side_effect=_spy):
+            predictor.simulate_prompt(
+                conn=conn,
+                matrix=matrix,
+                prompt_text="Implementar endpoint REST de faturamento",
+                account_id="acc-1",
+                context_tokens=40_000,
+            )
+        assert any(mid is not None and len(str(mid)) > 0 for mid in seen_model_ids)
+        assert all(mid is not None for mid in seen_model_ids)
+    finally:
+        conn.close()
+
+
+def test_llm_refiner_openai_compatible_does_not_duplicate_v1() -> None:
+    seen_urls: list[str] = []
+
+    def _fake_urlopen(req, timeout=6.0):
+        seen_urls.append(req.full_url)
+        if req.full_url.endswith("/models"):
+            return _FakeHTTPResponse({"data": [{"id": "local-llm"}]})
+        return _FakeHTTPResponse(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "category": "backend_logic",
+                                    "archetype": "code_edit",
+                                    "complexity_scale": "M",
+                                    "recommended_mode": "single",
+                                    "estimated_steps": 3,
+                                    "subtasks": [],
+                                    "confidence": 0.9,
+                                    "rationale": "ok",
+                                }
+                            )
+                        }
+                    }
+                ]
+            }
+        )
+
+    cfg = {
+        "enabled": True,
+        "provider": "openai_compatible",
+        "endpoint": "http://127.0.0.1:8080/v1",
+        "model": "local-llm",
+        "timeoutSec": 2.0,
+    }
+    with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+        res_test = llm_refiner.test_refiner_connection(cfg)
+        res_ref = llm_refiner.refine_prompt_classification("Criar endpoint REST", cfg=cfg)
+    assert res_test["ok"] is True
+    assert res_ref["ok"] is True
+    assert "http://127.0.0.1:8080/v1/models" in seen_urls
+    assert "http://127.0.0.1:8080/v1/chat/completions" in seen_urls
+    assert not any("/v1/v1/" in u for u in seen_urls)
+
+
+def test_chat_behavior_forecast_passes_estimated_rec_unit_usd_to_breakeven(tmp_path: Path) -> None:
+    conn = _make_conn(tmp_path)
+    try:
+        conn.execute(
+            "INSERT INTO sessions(conversation_id, account_id, project_name, repo_name, chat_title, last_active_at) "
+            "VALUES ('c-be', 'acc-1', 'Proj', 'Repo', 'Overhaul UI', '2026-12-06T12:00:00Z')"
+        )
+        conn.execute(
+            """
+            INSERT INTO tasks(
+                conversation_id, task_seq, account_id, model_id, tier, task_archetype,
+                task_category, input_tokens, cache_read_tokens, output_tokens,
+                context_after_tokens, inference_calls, usd_equivalent, started_at, ended_at
+            ) VALUES (
+                'c-be', 1, 'acc-1', 'gemini-4-neon-high', 'T1', 'code_edit',
+                'ui_frontend', 10000, 40000, 2000,
+                52000, 2, 0.50, '2026-12-06T12:00:00Z', '2026-12-06T12:01:00Z'
+            )
+            """
+        )
+        conn.commit()
+        matrix = pricing.load_matrix()
+        captured_args: list[tuple] = []
+        orig_be = predictor.intent.compute_kv_cache_breakeven
+
+        def _spy_be(*args, **kwargs):
+            captured_args.append(args)
+            return orig_be(*args, **kwargs)
+
+        with mock.patch.object(predictor.intent, "compute_kv_cache_breakeven", side_effect=_spy_be):
+            fc = predictor.compute_chat_behavior_forecast(conn, "c-be", matrix=matrix)
+        assert fc["title"] == "Overhaul UI"
+        assert captured_args, "expected compute_kv_cache_breakeven to be called"
+        # 5th positional arg is rec_unit_usd — must be > 0.0
+        assert float(captured_args[0][4]) > 0.0
+    finally:
+        conn.close()
+
+

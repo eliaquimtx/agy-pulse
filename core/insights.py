@@ -223,11 +223,15 @@ def build_actionable_insights(
     # 4. Idle pool or surplus on another account
     gem_win = active_windows.get("gemini")
     cg_win = active_windows.get("claude_gpt")
-    gem_pct = _safe_float(gem_win.get("estimated_remaining_pct"), 100.0) if isinstance(gem_win, dict) else None
-    cg_pct = _safe_float(cg_win.get("estimated_remaining_pct"), 100.0) if isinstance(cg_win, dict) else None
+    gem_raw = gem_win.get("estimated_remaining_pct") if isinstance(gem_win, dict) else None
+    cg_raw = cg_win.get("estimated_remaining_pct") if isinstance(cg_win, dict) else None
+    gem_pct = _safe_float(gem_raw, 100.0) if gem_raw is not None else None
+    cg_pct = _safe_float(cg_raw, 100.0) if cg_raw is not None else None
 
+    idle_pool_emitted = False
     if gem_pct is not None and cg_pct is not None:
         if gem_pct <= 45.0 and cg_pct >= 85.0:
+            idle_pool_emitted = True
             candidates.append(
                 {
                     "id": "insight-idle-claude-gpt",
@@ -245,6 +249,7 @@ def build_actionable_insights(
                 }
             )
         elif cg_pct <= 45.0 and gem_pct >= 85.0:
+            idle_pool_emitted = True
             candidates.append(
                 {
                     "id": "insight-idle-gemini",
@@ -261,7 +266,7 @@ def build_actionable_insights(
                     "action_target": "pool:gemini",
                 }
             )
-    elif other_accounts and (gem_pct is not None and gem_pct <= 40.0):
+    if not idle_pool_emitted and other_accounts and (gem_pct is not None and gem_pct <= 40.0):
         best_acc_name = ""
         best_pct = 0.0
         for other in other_accounts:

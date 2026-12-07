@@ -214,7 +214,7 @@ async function runQuery(cmdName, payload = {}, envOverrides = {}) {
   const { cmd, pre } = await findSystemPython();
   const env = { ...process.env, ...envOverrides };
   const stdout = await runExec(cmd, [...pre, QUERIES_SCRIPT, cmdName, '-'], {
-    timeout: 15000,
+    timeout: 25000,
     env,
     stdinText: JSON.stringify(payload || {}),
   });
@@ -354,24 +354,37 @@ export async function startLoopbackServer(options = {}) {
     return changed;
   }
 
+  let lastResolvedChatId = '';
+  const inFlightGlobal = new Map();
+  let cachedGlobal = { key: '', ts: 0, data: null };
+
   const handlers = {
     async chat(conversationId, workspaceUri) {
       const incomingCid = String(conversationId || '').trim();
       const incomingWs = String(workspaceUri || '').trim();
       const effectiveCid = incomingCid || activeChat.conversationId || '';
       const effectiveWs = incomingWs || activeChat.workspace || '';
-      const chatState = await runQuery(
+      const chatPromise = runQuery(
         'chat-state',
         { conversation_id: effectiveCid },
         envOverrides,
       );
+      const earlyReportPromise = effectiveCid && UUID_RE.test(effectiveCid)
+        ? getContextReport(effectiveCid, effectiveWs).catch((err) => ({ error: 'failed', message: err.message }))
+        : null;
+      const chatState = await chatPromise;
       const resolvedId = chatState.conversation_id || effectiveCid || '';
+      if (resolvedId && UUID_RE.test(resolvedId)) lastResolvedChatId = resolvedId;
       let contextReport = { error: 'no-conversation' };
       if (resolvedId) {
-        try {
-          contextReport = await getContextReport(resolvedId, effectiveWs);
-        } catch (err) {
-          contextReport = { error: 'failed', message: err.message };
+        if (earlyReportPromise && resolvedId === effectiveCid) {
+          contextReport = await earlyReportPromise;
+        } else {
+          try {
+            contextReport = await getContextReport(resolvedId, effectiveWs);
+          } catch (err) {
+            contextReport = { error: 'failed', message: err.message };
+          }
         }
       }
       return {
@@ -388,7 +401,26 @@ export async function startLoopbackServer(options = {}) {
     },
     async global(conversationId = '') {
       const cid = String(conversationId || '').trim();
-      return runQuery('global-state', cid ? { conversation_id: cid } : {}, envOverrides);
+      const stamp = typeof currentSyncStamp === 'function' ? currentSyncStamp() : '';
+      const cacheKey = `${cid}|${stamp}`;
+      if (cachedGlobal.data && cachedGlobal.key === cacheKey && (Date.now() - cachedGlobal.ts) < 2500) {
+        return cachedGlobal.data;
+      }
+      if (inFlightGlobal.has(cacheKey)) {
+        return inFlightGlobal.get(cacheKey);
+      }
+      const p = runQuery('global-state', cid ? { conversation_id: cid } : {}, envOverrides)
+        .then((res) => {
+          const latestCid = res?.latest_chat?.conversation_id || '';
+          if (latestCid && UUID_RE.test(latestCid)) lastResolvedChatId = latestCid;
+          cachedGlobal = { key: cacheKey, ts: Date.now(), data: res };
+          return res;
+        })
+        .finally(() => {
+          inFlightGlobal.delete(cacheKey);
+        });
+      inFlightGlobal.set(cacheKey, p);
+      return p;
     },
     async accountsList() {
       return runQuery('accounts-list', {}, envOverrides);
@@ -734,16 +766,23 @@ export async function startLoopbackServer(options = {}) {
   const effectiveSettingsPath = settingsPath || join(GEMINI_DIR, 'antigravity', 'plugin_data', 'agy-pulse', 'settings.json');
   const effectiveAdvisoryPath = join(dirname(effectiveDbPath), 'live_advisory.json');
   const effectiveNotifPath = join(dirname(effectiveSettingsPath), 'notification_state.json');
-  const currentSyncStamp = () => [
-    fileStamp(effectiveDbPath),
-    fileStamp(`${effectiveDbPath}-wal`),
-    fileStamp(effectiveSettingsPath),
-    fileStamp(effectiveAdvisoryPath),
-    fileStamp(effectiveNotifPath),
-  ].join('|');
+  const currentSyncStamp = () => {
+    const watchedCid = activeChat.conversationId || lastResolvedChatId || '';
+    const convDb = watchedCid && UUID_RE.test(watchedCid) ? join(CONVERSATIONS_DIR, `${watchedCid}.db`) : '';
+    return [
+      fileStamp(effectiveDbPath),
+      fileStamp(`${effectiveDbPath}-wal`),
+      fileStamp(effectiveSettingsPath),
+      fileStamp(effectiveAdvisoryPath),
+      fileStamp(effectiveNotifPath),
+      convDb ? fileStamp(convDb) : '-',
+      convDb ? fileStamp(`${convDb}-wal`) : '-',
+    ].join('|');
+  };
   let lastWatchedStamp = currentSyncStamp();
   const broadcastSync = (reason) => {
     lastWatchedStamp = currentSyncStamp();
+    cachedGlobal = { key: '', ts: 0, data: null };
     if (!sseClients.size) return;
     const msg = `event: sync\ndata: ${JSON.stringify({ reason, version: lastWatchedStamp })}\n\n`;
     for (const client of sseClients) {
@@ -760,7 +799,7 @@ export async function startLoopbackServer(options = {}) {
       lastWatchedStamp = nextStamp;
       broadcastSync('fs_change');
     }
-  }, 350);
+  }, 1000);
   if (typeof syncWatchTimer.unref === 'function') syncWatchTimer.unref();
 
   await new Promise((resolvePromise, reject) => {

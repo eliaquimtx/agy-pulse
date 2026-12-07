@@ -626,10 +626,16 @@
     const lastTask = tasks.length ? tasks[tasks.length - 1] : {};
     const totals = activeChat.totals || {};
     const session = activeChat.session || {};
+    const cr = activeChat.contextReport && !activeChat.contextReport.error ? activeChat.contextReport : null;
     const targetTok = Number(activeChat.context_compact_target_tokens || 150000);
-    const maxTok = Number(activeChat.context_budget_tokens || activeChat.model_context_window || 256000);
-    const ctxTokens = Number(lastTask.context_after_tokens || totals.peak_context_tokens || 0);
-    const ctxPct = targetTok > 0 && ctxTokens > 0 ? Math.max(0, Math.min(100, (ctxTokens / targetTok) * 100)) : 0;
+    const limitTok = Number((cr && cr.limit_tokens) || activeChat.model_context_window || 1048576);
+    const ctxTokens = (cr && Number(cr.used_tokens) > 0)
+      ? Number(cr.used_tokens)
+      : Number(lastTask.context_after_tokens || totals.peak_context_tokens || 0);
+    const windowPct = (cr && cr.used_pct != null && Number.isFinite(Number(cr.used_pct)))
+      ? Math.max(0, Math.min(100, Number(cr.used_pct)))
+      : (limitTok > 0 && ctxTokens > 0 ? Math.max(0, Math.min(100, (ctxTokens / limitTok) * 100)) : 0);
+    const compactRatio = targetTok > 0 && ctxTokens > 0 ? (ctxTokens / targetTok) * 100 : 0;
 
     const pillEl = root.querySelector('#chat-ctx-pill');
     const barEl = root.querySelector('#chat-ctx-bar');
@@ -637,36 +643,44 @@
     const metaSub = root.querySelector('#chat-meta-sub');
     const hintEl = root.querySelector('#chat-compact-hint');
 
-    const tone = ctxPct >= 90 ? 'danger' : ctxPct >= 70 ? 'warn' : 'ok';
+    const tone = compactRatio >= 100 ? 'danger' : compactRatio >= 75 ? 'warn' : 'ok';
     if (pillEl) {
       pillEl.className = `p-pill p-pill-${tone} tabular`;
-      pillEl.textContent = ctxTokens > 0 ? `${core.fmtK(ctxTokens)} / ${core.fmtK(targetTok)} ideal` : 'Sem uso ainda';
+      if (ctxTokens > 0) {
+        pillEl.textContent = `${core.fmtK(ctxTokens)} / ${core.fmtK(limitTok)} (${windowPct.toFixed(1)}%)`;
+      } else {
+        pillEl.textContent = 'Sem uso ainda';
+      }
     }
     if (barEl) {
-      barEl.style.width = `${Math.round(ctxPct)}%`;
+      barEl.style.width = `${Math.max(ctxTokens > 0 ? 2 : 0, Math.min(100, windowPct)).toFixed(1)}%`;
       barEl.className = `p-bar-fill p-fill-${tone}`;
     }
     if (dotGrid) {
-      const filled = Math.round((ctxPct / 100) * 20);
+      const filled = Math.max(ctxTokens > 0 ? 1 : 0, Math.round((windowPct / 100) * 20));
       let blocks = '';
       for (let i = 0; i < 20; i++) {
         let bg = '';
         if (i < filled) {
-          bg = i < 10 ? 'background:var(--ok)' : i < 15 ? 'background:var(--warn)' : 'background:var(--danger)';
+          bg = tone === 'danger' ? 'background:var(--danger)' : tone === 'warn' ? 'background:var(--warn)' : 'background:var(--ok)';
         }
         blocks += `<div class="p-ctx-cell" style="${bg}"></div>`;
       }
       dotGrid.innerHTML = blocks;
     }
     if (metaSub) {
-      metaSub.textContent = `Meta de compactação: ${core.fmtK(targetTok)} · Teto: ${core.fmtK(maxTok)}`;
+      const srcTag = cr ? 'Ao vivo (Antigravity)' : 'Última tarefa';
+      metaSub.textContent = `${srcTag} · Meta /compact: ${core.fmtK(targetTok)} · Janela: ${core.fmtK(limitTok)}`;
     }
     const latestBehavior = (activeChat && activeChat.behavior_forecast)
       || (globalState && globalState.predictions && globalState.predictions.latest_chat_behavior)
       || {};
     const turns = latestBehavior.turns_to_150k;
     if (hintEl) {
-      if (turns != null && Number.isFinite(Number(turns))) {
+      if (ctxTokens >= targetTok) {
+        hintEl.textContent = `Acima da meta de ${core.fmtK(targetTok)} — considere rodar /compact`;
+        hintEl.style.color = 'var(--danger)';
+      } else if (turns != null && Number.isFinite(Number(turns))) {
         const n = Math.max(0, Math.round(Number(turns)));
         hintEl.textContent = n === 0 ? 'Hora de rodar /compact' : `~${n} turno${n === 1 ? '' : 's'} antes de compactar`;
         hintEl.style.color = n <= 3 ? 'var(--warn)' : 'var(--ink-2)';
@@ -733,7 +747,12 @@
       view.appendChild(bar);
     }
     const convId = (chatState && (chatState.conversation_id || chatState.chat_id)) || '';
-    const turn0 = (chatState && chatState.turn0_tokens) || 0;
+    let turn0 = Number((chatState && chatState.turn0_tokens) || 0);
+    const cr = chatState && chatState.contextReport && !chatState.contextReport.error ? chatState.contextReport : null;
+    if (!turn0 && cr && Array.isArray(cr.categories)) {
+      const fixedKeys = { system_prompt: 1, system_tools: 1, rules: 1, skills: 1, subagents: 1, plugins: 1, mcp_tools: 1 };
+      turn0 = cr.categories.reduce((acc, c) => acc + (fixedKeys[c.key] ? Number(c.tokens || 0) : 0), 0);
+    }
     bar.innerHTML =
       '<div class="p-row" style="gap:8px;flex-wrap:wrap">' +
       '<span class="p-pill p-pill-neutral">Peso Turn-0: ' + ns.core.fmtK(turn0) + '</span>' +

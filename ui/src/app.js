@@ -222,7 +222,15 @@
       updateNavIndicator();
     }
 
+    var refreshInFlight = null;
+    var refreshQueued = false;
+    var retryTimer = null;
+
     function refresh() {
+      if (refreshInFlight) {
+        refreshQueued = true;
+        return refreshInFlight;
+      }
       var prev = ctx.state || {};
       var hostCtx = readHostContext();
       if (surface === 'aux' && hostCtx.conversationId) {
@@ -232,16 +240,19 @@
       var targetCid = pinnedCid || (surface === 'aux' ? hostCtx.conversationId : '');
       var targetWs = pinnedCid ? '' : (surface === 'aux' ? hostCtx.workspace : '');
 
-      var globalP = transport.getGlobal(targetCid);
+      var globalP = transport.getGlobal(targetCid).catch(function () { return null; });
       var chatP = (transport.mode === 'http' && transport.getChat)
         ? transport.getChat(targetCid, targetWs).catch(function () { return null; })
         : Promise.resolve(null);
 
-      return Promise.all([globalP, chatP]).then(function (results) {
-        var st = results[0] || {};
+      refreshInFlight = Promise.all([globalP, chatP]).then(function (results) {
+        var st = results[0];
         var chatRes = results[1];
-        var effectiveChat = (chatRes && chatRes.conversation_id) ? chatRes : (st.latest_chat || null);
-        ctx.state = Object.assign({}, st, {
+        var base = (st && typeof st === 'object') ? st : prev;
+        var effectiveChat = (chatRes && (chatRes.conversation_id || (chatRes.contextReport && !chatRes.contextReport.error)))
+          ? chatRes
+          : (base.latest_chat || prev.chatState || null);
+        ctx.state = Object.assign({}, base, {
           chatState: effectiveChat,
           selectedPool: prev.selectedPool || 'gemini',
           planejarSub: prev.planejarSub || 'sim',
@@ -249,7 +260,7 @@
           pendingSimMode: prev.pendingSimMode || null,
           selectedArchetype: prev.selectedArchetype || '',
           modelsDetail: prev.modelsDetail || 'task',
-          selectedChatId: pinnedCid || (effectiveChat && effectiveChat.conversation_id) || '',
+          selectedChatId: pinnedCid || (effectiveChat && effectiveChat.conversation_id) || prev.selectedChatId || '',
           chatPinned: Boolean(prev.chatPinned),
           notifTab: prev.notifTab || 'active',
           notifKind: prev.notifKind || 'all',
@@ -271,10 +282,23 @@
           }
         }
         rerender();
+        if (!st && !retryTimer) {
+          retryTimer = setTimeout(function () {
+            retryTimer = null;
+            refresh();
+          }, 2000);
+        }
         return ctx.state;
       }).catch(function () {
         rerender();
+      }).finally(function () {
+        refreshInFlight = null;
+        if (refreshQueued) {
+          refreshQueued = false;
+          setTimeout(refresh, 150);
+        }
       });
+      return refreshInFlight;
     }
 
     ctx.switchTab = switchTab;

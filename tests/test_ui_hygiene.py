@@ -32,6 +32,8 @@ def test_v2_surgical_enhancements_in_existing_tabs_and_overlays():
     hoje = Path("ui/src/views_hoje.js").read_text(encoding="utf-8")
     assert "Manter modelo neste chat" in hoje
     assert "data-copy-handoff" in hoje
+    assert "contextReport" in hoje
+    assert "used_tokens" in hoje
 
     planejar = Path("ui/src/views_planejar.js").read_text(encoding="utf-8")
     assert "suggested_blocks" in planejar

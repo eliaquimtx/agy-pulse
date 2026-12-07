@@ -427,22 +427,36 @@ def _has_snapshot_inference_cols(conn: sqlite3.Connection) -> bool:
     return "inferred_remaining_fraction" in cols and "auto_adjusted" in cols
 
 
+import weakref as _weakref
+
 _CONN_CACHE: dict[tuple[object, ...], object] = {}
-_CONN_CACHE_MAX = 256
+_CONN_CACHE_MAX = 1024
+_CONN_DB_FILE_CACHE: dict[int, tuple[object, str]] = {}
 
 
 def _conn_cache_key(conn: sqlite3.Connection, tag: str, *parts: object) -> tuple[object, ...]:
-    try:
-        row = conn.execute("PRAGMA database_list").fetchone()
-        db_file = str(row[2]) if row is not None and len(row) > 2 else ""
-    except sqlite3.OperationalError:
-        db_file = ""
+    cid = id(conn)
+    cached_meta = _CONN_DB_FILE_CACHE.get(cid)
+    if cached_meta is not None and cached_meta[0]() is conn:
+        db_file = cached_meta[1]
+    else:
+        try:
+            row = conn.execute("PRAGMA database_list").fetchone()
+            db_file = str(row[2]) if row is not None and len(row) > 2 else ""
+        except sqlite3.OperationalError:
+            db_file = ""
+        if len(_CONN_DB_FILE_CACHE) > 64:
+            _CONN_DB_FILE_CACHE.clear()
+        try:
+            _CONN_DB_FILE_CACHE[cid] = (_weakref.ref(conn), db_file)
+        except TypeError:
+            pass
     try:
         dv_row = conn.execute("PRAGMA data_version").fetchone()
         data_version = int(dv_row[0]) if dv_row is not None else 0
     except sqlite3.OperationalError:
         data_version = 0
-    return (id(conn), db_file, conn.total_changes, data_version, tag, *parts)
+    return (cid, db_file, conn.total_changes, data_version, tag, *parts)
 
 
 def _conn_cache_get(key: tuple[object, ...]) -> tuple[bool, object]:
@@ -1211,11 +1225,17 @@ def _merge_micro_intervals(
 def _compute_ewma_pct_per_usd(
     conn: sqlite3.Connection, account_id: str, pool: str, window_type: str
 ) -> float | None:
+    ck = _conn_cache_key(conn, "ewma_pct_per_usd", account_id, pool, window_type)
+    hit, cached = _conn_cache_get(ck)
+    if hit:
+        return cached  # type: ignore[return-value]
     raw = _collect_calibration_intervals(conn, account_id, pool, window_type)
     if not raw:
+        _conn_cache_set(ck, None)
         return None
     blocks = _merge_micro_intervals(raw, min_drop_pct=3.0)
     if not blocks:
+        _conn_cache_set(ck, None)
         return None
 
     total_drop = sum(float(b["pct_drop"]) for b in blocks)
@@ -1241,6 +1261,7 @@ def _compute_ewma_pct_per_usd(
             # Adaptive alpha: larger manual correction error accelerates convergence toward observed reality
             alpha = min(0.65, _EWMA_ALPHA + 0.25 * min(1.0, max(0.0, rel_err - 0.25)))
             ewma = alpha * sample_pct_per_usd + (1.0 - alpha) * ewma
+    _conn_cache_set(ck, ewma)
     return ewma
 
 
@@ -1249,16 +1270,22 @@ def estimate_model_burn_rates(
 ) -> dict[str, dict[str, object]]:
     """Estimate per-model burn rates (%/USD) via Multi-Factor Non-Negative Ridge Regression
     separating <=200k vs >200k context, output MTok weight, and call count weight."""
+    ck = _conn_cache_key(conn, "model_burn_rates", account_id, pool, window_type)
+    hit, cached = _conn_cache_get(ck)
+    if hit:
+        return cached  # type: ignore[return-value]
     base_rate, base_src = _resolve_burn_rate(conn, account_id, pool, window_type)
     raw = _collect_calibration_intervals(conn, account_id, pool, window_type)
     blocks = _merge_micro_intervals(raw, min_drop_pct=2.0)
     if not blocks:
+        _conn_cache_set(ck, {})
         return {}
 
     models = sorted(
         {m for b in blocks for m in dict(b["by_model_usd"]).keys()}  # type: ignore[arg-type]
     )
     if not models:
+        _conn_cache_set(ck, {})
         return {}
 
     # Hierarchical Multi-Factor Ridge with projected coordinate descent (30 iters)
@@ -1275,37 +1302,37 @@ def estimate_model_burn_rates(
     lo, hi = mu0 * 0.25, mu0 * 4.5
 
     n_blocks = len(blocks)
-    weights = [
-        (0.88 ** (n_blocks - 1 - idx)) * min(5.0, max(1.0, float(b["pct_drop"])))
-        for idx, b in enumerate(blocks)
-    ]
-
-    def _block_le_gt(b: dict[str, object]) -> tuple[dict[str, float], dict[str, float]]:
-        le = dict(b.get("by_model_usd_le200k") or {})  # type: ignore[arg-type]
-        gt = dict(b.get("by_model_usd_gt200k") or {})  # type: ignore[arg-type]
+    # Pre-extract per-block dicts/scalars once instead of copying dicts inside 30xM inner loops
+    pre_blocks: list[tuple[dict[str, float], dict[str, float], float, float, float, float]] = []
+    for idx, b in enumerate(blocks):
+        le_raw = b.get("by_model_usd_le200k")
+        gt_raw = b.get("by_model_usd_gt200k")
+        le = {str(k): float(v) for k, v in le_raw.items()} if isinstance(le_raw, dict) and le_raw else {}
+        gt = {str(k): float(v) for k, v in gt_raw.items()} if isinstance(gt_raw, dict) and gt_raw else {}
         if not le and not gt:
-            le = dict(b["by_model_usd"])  # type: ignore[arg-type]
-        return le, gt
+            by_m = b.get("by_model_usd")
+            if isinstance(by_m, dict):
+                le = {str(k): float(v) for k, v in by_m.items()}
+        pct_drop = float(b["pct_drop"])
+        wt = (0.88 ** (n_blocks - 1 - idx)) * min(5.0, max(1.0, pct_drop))
+        pre_blocks.append((le, gt, pct_drop, float(b.get("output_mtok") or 0.0), float(b.get("call_count") or 0), wt))
 
     for _ in range(30):
         # 1) Update w[m] (<=200k rate)
         for m in models:
             num = lam * mu0
             den = lam
-            for idx, b in enumerate(blocks):
-                le, gt = _block_le_gt(b)
-                xm = float(le.get(m, 0.0))
+            for le, gt, pct_drop, out_m, calls_c, wt in pre_blocks:
+                xm = le.get(m, 0.0)
                 if xm <= 0.0:
                     continue
                 pred_other = (
-                    sum(float(u) * w[om] for om, u in le.items() if om != m)
-                    + sum(float(u) * w_long[om] for om, u in gt.items())
-                    + float(b.get("output_mtok") or 0.0) * beta_out
-                    + float(b.get("call_count") or 0) * beta_calls
+                    sum(u * w[om] for om, u in le.items() if om != m)
+                    + sum(u * w_long[om] for om, u in gt.items())
+                    + out_m * beta_out
+                    + calls_c * beta_calls
                 )
-                residual = float(b["pct_drop"]) - pred_other
-                wt = weights[idx]
-                num += wt * xm * residual
+                num += wt * xm * (pct_drop - pred_other)
                 den += wt * xm * xm
             w[m] = max(lo, min(hi, num / den)) if den > 0.0 else mu0
 
@@ -1314,58 +1341,47 @@ def estimate_model_burn_rates(
             prior_long = min(hi, w[m] * 1.5)
             num = lam_long * prior_long
             den = lam_long
-            for idx, b in enumerate(blocks):
-                le, gt = _block_le_gt(b)
-                xm = float(gt.get(m, 0.0))
+            for le, gt, pct_drop, out_m, calls_c, wt in pre_blocks:
+                xm = gt.get(m, 0.0)
                 if xm <= 0.0:
                     continue
                 pred_other = (
-                    sum(float(u) * w[om] for om, u in le.items())
-                    + sum(float(u) * w_long[om] for om, u in gt.items() if om != m)
-                    + float(b.get("output_mtok") or 0.0) * beta_out
-                    + float(b.get("call_count") or 0) * beta_calls
+                    sum(u * w[om] for om, u in le.items())
+                    + sum(u * w_long[om] for om, u in gt.items() if om != m)
+                    + out_m * beta_out
+                    + calls_c * beta_calls
                 )
-                residual = float(b["pct_drop"]) - pred_other
-                wt = weights[idx]
-                num += wt * xm * residual
+                num += wt * xm * (pct_drop - pred_other)
                 den += wt * xm * xm
             w_long[m] = max(lo, min(hi, num / den)) if den > 0.0 else prior_long
 
         # 3) Update beta_out (%/MTok output, anchored to 0.0)
         num_o = 0.0
         den_o = lam_out
-        for idx, b in enumerate(blocks):
-            xo = float(b.get("output_mtok") or 0.0)
+        for le, gt, pct_drop, xo, calls_c, wt in pre_blocks:
             if xo <= 0.0:
                 continue
-            le, gt = _block_le_gt(b)
             pred_other = (
-                sum(float(u) * w[om] for om, u in le.items())
-                + sum(float(u) * w_long[om] for om, u in gt.items())
-                + float(b.get("call_count") or 0) * beta_calls
+                sum(u * w[om] for om, u in le.items())
+                + sum(u * w_long[om] for om, u in gt.items())
+                + calls_c * beta_calls
             )
-            residual = float(b["pct_drop"]) - pred_other
-            wt = weights[idx]
-            num_o += wt * xo * residual
+            num_o += wt * xo * (pct_drop - pred_other)
             den_o += wt * xo * xo
         beta_out = max(0.0, min(2.0, num_o / den_o)) if den_o > 0.0 else 0.0
 
         # 4) Update beta_calls (%/call, anchored to 0.0)
         num_c = 0.0
         den_c = lam_calls
-        for idx, b in enumerate(blocks):
-            xc = float(b.get("call_count") or 0)
+        for le, gt, pct_drop, out_m, xc, wt in pre_blocks:
             if xc <= 0.0:
                 continue
-            le, gt = _block_le_gt(b)
             pred_other = (
-                sum(float(u) * w[om] for om, u in le.items())
-                + sum(float(u) * w_long[om] for om, u in gt.items())
-                + float(b.get("output_mtok") or 0.0) * beta_out
+                sum(u * w[om] for om, u in le.items())
+                + sum(u * w_long[om] for om, u in gt.items())
+                + out_m * beta_out
             )
-            residual = float(b["pct_drop"]) - pred_other
-            wt = weights[idx]
-            num_c += wt * xc * residual
+            num_c += wt * xc * (pct_drop - pred_other)
             den_c += wt * xc * xc
         beta_calls = max(0.0, min(0.5, num_c / den_c)) if den_c > 0.0 else 0.0
 
@@ -1373,15 +1389,13 @@ def estimate_model_burn_rates(
     abs_errors: list[float] = []
     signed_errors: list[float] = []
     model_counts: dict[str, int] = {m: 0 for m in models}
-    for b in blocks:
-        le, gt = _block_le_gt(b)
+    for (le, gt, actual, out_m, calls_c, _wt), b in zip(pre_blocks, blocks):
         pred = (
-            sum(float(u) * w[om] for om, u in le.items())
-            + sum(float(u) * w_long[om] for om, u in gt.items())
-            + float(b.get("output_mtok") or 0.0) * beta_out
-            + float(b.get("call_count") or 0) * beta_calls
+            sum(u * w[om] for om, u in le.items())
+            + sum(u * w_long[om] for om, u in gt.items())
+            + out_m * beta_out
+            + calls_c * beta_calls
         )
-        actual = float(b["pct_drop"])
         abs_errors.append(abs(actual - pred))
         signed_errors.append(pred - actual)
         for om in dict(b["by_model_usd"]):  # type: ignore[arg-type]
@@ -1405,6 +1419,7 @@ def estimate_model_burn_rates(
             "fit_mae_pct": fit_mae,
             "bias_pct": bias_pct,
         }
+    _conn_cache_set(ck, out)
     return out
 
 
@@ -1452,6 +1467,10 @@ def _compute_plan_shared_ewma_pct_per_usd(
     conn: sqlite3.Connection, account_id: str, pool: str, window_type: str
 ) -> float | None:
     """Share calibrated burn rates across sibling accounts on the same plan_tier."""
+    ck = _conn_cache_key(conn, "plan_shared_ewma", account_id, pool, window_type)
+    hit, cached = _conn_cache_get(ck)
+    if hit:
+        return cached  # type: ignore[return-value]
     acc_row = conn.execute(
         "SELECT plan_tier FROM accounts WHERE id = ?", (account_id,)
     ).fetchone()
@@ -1465,21 +1484,29 @@ def _compute_plan_shared_ewma_pct_per_usd(
         r = _compute_ewma_pct_per_usd(conn, str(sib["id"]), pool, window_type)
         if r is not None and r > 0.0:
             rates.append(r)
-    if not rates:
-        return None
-    return sum(rates) / len(rates)
+    res = (sum(rates) / len(rates)) if rates else None
+    _conn_cache_set(ck, res)
+    return res
 
 
 def _resolve_burn_rate(
     conn: sqlite3.Connection, account_id: str, pool: str, window_type: str
 ) -> tuple[float, str]:
+    ck = _conn_cache_key(conn, "resolve_burn_rate", account_id, pool, window_type)
+    hit, cached = _conn_cache_get(ck)
+    if hit:
+        return cached  # type: ignore[return-value]
     own = _compute_ewma_pct_per_usd(conn, account_id, pool, window_type)
     if own is not None and own > 0.0:
-        return own, "calibrated_est"
-    shared = _compute_plan_shared_ewma_pct_per_usd(conn, account_id, pool, window_type)
-    if shared is not None and shared > 0.0:
-        return shared, "plan_shared_est"
-    return _FALLBACK_PCT_PER_USD.get((pool, window_type), 0.8), "fallback_est"
+        res = (own, "calibrated_est")
+    else:
+        shared = _compute_plan_shared_ewma_pct_per_usd(conn, account_id, pool, window_type)
+        if shared is not None and shared > 0.0:
+            res = (shared, "plan_shared_est")
+        else:
+            res = (_FALLBACK_PCT_PER_USD.get((pool, window_type), 0.8), "fallback_est")
+    _conn_cache_set(ck, res)
+    return res
 
 
 def estimate_task_quota_deltas(

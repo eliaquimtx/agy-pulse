@@ -2056,7 +2056,7 @@ def handle_ai_analyses_list(
     db_path: Path | None = None,
 ) -> dict[str, object]:
     limit = int((payload or {}).get("limit") or 40)
-    conn = _open_db(db_path)
+    conn = db.connect(db_path)
     try:
         return predictor.list_ai_prompt_analyses(conn, limit=limit)
     finally:
@@ -2072,7 +2072,7 @@ def handle_rate_ai_analysis(
     rating = int(body.get("rating") or 0)
     if analysis_id <= 0:
         return {"ok": False, "error": "ID de análise inválido."}
-    conn = _open_db(db_path)
+    conn = db.connect(db_path)
     try:
         return predictor.rate_ai_prompt_analysis(conn, analysis_id, rating)
     finally:

@@ -251,7 +251,7 @@ def get_chat_state(
             "model_context_window": model_context_window,
             "context_compact_target_tokens": 150_000,
             "context_budget_tokens": int(cfg.get("contextBudgetTokens") or 256_000),
-            "settings": cfg,
+            "settings": settings.sanitize_settings_for_ui(cfg),
         }
     finally:
         conn.close()
@@ -737,7 +737,7 @@ def get_global_state(
             "model_matrix_health": matrix_health,
             "tiers": matrix.get("tiers", {}),
             "models": matrix.get("models", {}),
-            "settings": cfg,
+            "settings": settings.sanitize_settings_for_ui(cfg),
         }
         global_payload["insights"] = insights.build_actionable_insights(global_payload)
         global_payload["notifications"] = notifications.build_notifications(
@@ -889,7 +889,7 @@ def handle_update_settings(
     settings_path: Path | None = None,
 ) -> dict[str, object]:
     updated = settings.save_settings(payload, settings_path)
-    return {"settings": updated}
+    return {"settings": settings.sanitize_settings_for_ui(updated)}
 
 
 def handle_notification_action(
@@ -1172,16 +1172,31 @@ def query_tasks_explorer(
         chat_meta_map = quota.get_chats_agent_metadata(
             conn, [str(r.get("conversation_id") or "") for r in all_rows]
         )
+        active_acc_fallback = accounts.get_active_account_id(conn)
+        unit_q_cache: dict[tuple[str, str], dict[str, object]] = {}
+
+        def _get_unit_q(acc_id_val: str, model_val: str) -> tuple[str, dict[str, object]]:
+            pool_val = _infer_pool(model_val)
+            ckey = (acc_id_val or active_acc_fallback, pool_val)
+            cached = unit_q_cache.get(ckey)
+            if cached is None:
+                cached = quota.estimate_task_quota_deltas(
+                    conn, ckey[0], pool_val, 1.0, model_id=model_val
+                )
+                unit_q_cache[ckey] = cached
+            return pool_val, cached
+
         enriched: list[dict[str, object]] = []
+        total_savings_q5h = 0.0
         for r in all_rows:
             usd = float(r.get("usd_equivalent") or 0.0) + float(r.get("subagent_usd_equivalent") or 0.0)
             turns = max(1, int(r.get("inference_calls") or 0))
             per_turn = round(usd / turns, 4)
             per_turn_costs.append(per_turn)
             total_usd += usd
-            total_savings += float(r.get("savings_usd_vs_baseline") or 0.0)
+            sav_usd = float(r.get("savings_usd_vs_baseline") or 0.0)
+            total_savings += sav_usd
             total_dur_sec += float(r.get("duration_sec") or 0.0)
-            q5 = float(r.get("quota_pct_delta") or 0.0)
             extra_obj: dict[str, object] = {}
             if r.get("extra_json"):
                 try:
@@ -1190,7 +1205,22 @@ def query_tasks_explorer(
                         extra_obj = p
                 except json.JSONDecodeError:
                     pass
-            qwk = float(extra_obj.get("quota_pct_weekly_delta") or 0.0)
+            # Normalize quota % consistently with the current calibrated account/pool rate
+            # so tasks in the same account & pool always have proportional USD <-> quota %.
+            task_acc = str(r.get("account_id") or active_acc_fallback)
+            task_model = str(r.get("model_id") or "")
+            task_pool, unit_q = _get_unit_q(task_acc, task_model)
+            unit_5h = float(unit_q.get("pct_5h") or 0.0)
+            unit_wk = float(unit_q.get("pct_weekly") or 0.0)
+            if usd > 0.0 and unit_5h > 0.0:
+                q5 = usd * unit_5h
+                qwk = usd * unit_wk
+            else:
+                q5 = float(r.get("quota_pct_delta") or 0.0)
+                qwk = float(extra_obj.get("quota_pct_weekly_delta") or 0.0)
+            sav_q5 = (sav_usd * unit_5h) if (sav_usd > 0.0 and unit_5h > 0.0) else 0.0
+            total_savings_q5h += sav_q5
+            usd_per_1pct = round(1.0 / unit_5h, 3) if unit_5h > 0.0 else 0.0
             total_q5h += q5
             total_qwk += qwk
             if int(r.get("tool_error_count") or 0) == 0 and int(r.get("user_correction_flag") or 0) == 0:
@@ -1225,6 +1255,9 @@ def query_tasks_explorer(
                     "usd_per_turn": per_turn,
                     "quota_pct_5h": round(q5, 3),
                     "quota_pct_weekly": round(qwk, 3),
+                    "savings_quota_pct_5h": round(sav_q5, 3),
+                    "quota_pool": task_pool,
+                    "quota_usd_per_1pct": usd_per_1pct,
                     "exec_outcome": extra_obj.get("exec_outcome", "unknown"),
                     "user_rating": extra_obj.get("user_rating"),
                     "checklist_rating": checklist_ratings.get(csid) if csid else None,
@@ -1613,6 +1646,11 @@ def query_tasks_explorer(
                     "total_usd": g_usd,
                     "quota_pct_5h": g_q5,
                     "quota_pct_weekly": g_qw,
+                    "quota_pool": lead.get("quota_pool", "gemini"),
+                    "quota_usd_per_1pct": lead.get("quota_usd_per_1pct", 0.0),
+                    "tool_error_count": sum(int(x.get("tool_error_count") or 0) for x in g_tasks),
+                    "user_correction_flag": int(any(int(x.get("user_correction_flag") or 0) > 0 for x in g_tasks)),
+                    "subagent_count": max((int(x.get("subagent_count") or 0) for x in g_tasks), default=0),
                     "models": g_models,
                     "tiers": g_tiers,
                     "archetypes": g_archs,
@@ -1630,6 +1668,7 @@ def query_tasks_explorer(
                 "total_groups": len(group_order),
                 "total_usd": round(total_usd, 4),
                 "total_savings_usd": round(total_savings, 4),
+                "total_savings_quota_pct_5h": round(total_savings_q5h, 2),
                 "total_quota_5h_pct": round(total_q5h, 2),
                 "total_quota_weekly_pct": round(total_qwk, 2),
                 "total_hours": round(total_dur_sec / 3600.0, 2),
@@ -1957,7 +1996,7 @@ def handle_simulate_prompt(
 ) -> dict[str, object]:
     cfg = dict(settings.load_settings(settings_path))
     req_profile = str(payload.get("priority_profile") or payload.get("lambda_profile") or "").strip().lower()
-    if req_profile in ("frugal", "economic", "balanced", "quality", "max_quality"):
+    if req_profile in ("auto", "frugal", "economic", "balanced", "quality", "max_quality"):
         cfg["lambdaProfile"] = req_profile
     matrix = pricing.load_matrix()
     db.init_db(db_path)
@@ -2043,9 +2082,13 @@ def handle_test_llm_refiner(
     base_refiner = dict((cfg.get("predictor") or {}).get("llmRefiner") or {})
     if isinstance(payload, dict):
         override = payload.get("llmRefiner") if isinstance(payload.get("llmRefiner"), dict) else payload
-        for k in ("enabled", "mode", "provider", "endpoint", "model", "apiKeyEnvVar", "timeoutSec"):
+        for k in ("enabled", "mode", "provider", "endpoint", "model", "apiKeyEnvVar", "apiKey", "timeoutSec"):
             if k in override and override[k] not in (None, ""):
                 base_refiner[k] = override[k]
+        if override.get("api_key") and not override.get("apiKey"):
+            base_refiner["apiKey"] = override["api_key"]
+        if override.get("api_key_env_var") and not override.get("apiKeyEnvVar"):
+            base_refiner["apiKeyEnvVar"] = override["api_key_env_var"]
         if override.get("baseUrl") and not override.get("endpoint"):
             base_refiner["endpoint"] = override["baseUrl"]
     return llm_refiner.test_refiner_connection(base_refiner)

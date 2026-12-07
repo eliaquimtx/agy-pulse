@@ -204,8 +204,12 @@
       snoozeChat: (payload) => callTool('app_snooze_chat', payload || {}),
       queryExplorer: (params) => callTool('app_explore_tasks', params || {}),
       queryLongTerm: (horizon) => callTool('app_long_term_analytics', { horizon: horizon || '12m' }),
-      submitTaskFeedback: (taskId, rating) =>
-        callTool('app_task_feedback', { task_id: Number(taskId), rating: Number(rating) }),
+      submitTaskFeedback: (arg1, arg2) => {
+        const body = (arg1 && typeof arg1 === 'object')
+          ? arg1
+          : { scope_level: 'task', task_id: Number(arg1), rating: Number(arg2) };
+        return callTool('app_task_feedback', body);
+      },
       notifAction: (payload) => callTool('app_notification_action', payload || {}),
       simulatePrompt: (payload) => callTool('app_simulate_prompt', payload || {}),
       testLlmRefiner: (payload) => callTool('app_test_llm_refiner', payload || {}),
@@ -360,11 +364,15 @@
       queryExplorer: (params) =>
         req('/api/explore', { method: 'POST', body: JSON.stringify(params || {}) }),
       queryLongTerm: (horizon) => req(`/api/long-term${qs({ horizon: horizon || '12m' })}`),
-      submitTaskFeedback: (taskId, rating) =>
-        req('/api/tasks/feedback', {
+      submitTaskFeedback: (arg1, arg2) => {
+        const body = (arg1 && typeof arg1 === 'object')
+          ? arg1
+          : { scope_level: 'task', task_id: Number(arg1), rating: Number(arg2) };
+        return req('/api/tasks/feedback', {
           method: 'POST',
-          body: JSON.stringify({ task_id: Number(taskId), rating: Number(rating) }),
-        }),
+          body: JSON.stringify(body),
+        });
+      },
       notifAction: (payload) =>
         req('/api/notifications/action', { method: 'POST', body: JSON.stringify(payload || {}) }),
       simulatePrompt: (payload) =>

@@ -1,11 +1,187 @@
 from __future__ import annotations
 
+import base64
+import ctypes
+import hashlib
 import json
 import os
+import secrets
 import tempfile
 from pathlib import Path
 
 from core.paths import get_settings_path
+
+_SECRET_ENTROPY = b"agy-pulse-llm-refiner-v1"
+_DPAPI_PREFIX = "dpapi:"
+_OBF_PREFIX = "obf1:"
+
+
+def mask_secret(secret: str) -> str:
+    """Return a non-reversible visual hint like 'AIza••••wXYZ' for UI display."""
+    clean = str(secret or "").strip()
+    if not clean:
+        return ""
+    if len(clean) <= 8:
+        return "••••"
+    return f"{clean[:4]}••••{clean[-4:]}"
+
+
+def _derive_obf_keystream(salt: bytes, length: int) -> bytes:
+    user_seed = (
+        os.environ.get("USERNAME")
+        or os.environ.get("USER")
+        or str(Path.home())
+    ).encode("utf-8", errors="ignore")
+    out = bytearray()
+    counter = 0
+    while len(out) < length:
+        digest = hashlib.sha256(
+            _SECRET_ENTROPY + user_seed + salt + counter.to_bytes(4, "big")
+        ).digest()
+        out.extend(digest)
+        counter += 1
+    return bytes(out[:length])
+
+
+def _dpapi_protect(raw: bytes) -> bytes | None:
+    if os.name != "nt":
+        return None
+    try:
+        class _DATA_BLOB(ctypes.Structure):
+            _fields_ = [
+                ("cbData", ctypes.c_uint32),
+                ("pbData", ctypes.POINTER(ctypes.c_char)),
+            ]
+
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        in_buf = ctypes.create_string_buffer(raw, len(raw))
+        ent_buf = ctypes.create_string_buffer(_SECRET_ENTROPY, len(_SECRET_ENTROPY))
+        in_blob = _DATA_BLOB(len(raw), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_char)))
+        ent_blob = _DATA_BLOB(
+            len(_SECRET_ENTROPY), ctypes.cast(ent_buf, ctypes.POINTER(ctypes.c_char))
+        )
+        out_blob = _DATA_BLOB()
+        ok = crypt32.CryptProtectData(
+            ctypes.byref(in_blob),
+            "agy-pulse",
+            ctypes.byref(ent_blob),
+            None,
+            None,
+            0x01,  # CRYPTPROTECT_UI_FORBIDDEN
+            ctypes.byref(out_blob),
+        )
+        if not ok:
+            return None
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            kernel32.LocalFree(out_blob.pbData)
+    except Exception:
+        return None
+
+
+def _dpapi_unprotect(cipher: bytes) -> bytes | None:
+    if os.name != "nt":
+        return None
+    try:
+        class _DATA_BLOB(ctypes.Structure):
+            _fields_ = [
+                ("cbData", ctypes.c_uint32),
+                ("pbData", ctypes.POINTER(ctypes.c_char)),
+            ]
+
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        in_buf = ctypes.create_string_buffer(cipher, len(cipher))
+        ent_buf = ctypes.create_string_buffer(_SECRET_ENTROPY, len(_SECRET_ENTROPY))
+        in_blob = _DATA_BLOB(len(cipher), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_char)))
+        ent_blob = _DATA_BLOB(
+            len(_SECRET_ENTROPY), ctypes.cast(ent_buf, ctypes.POINTER(ctypes.c_char))
+        )
+        out_blob = _DATA_BLOB()
+        ok = crypt32.CryptUnprotectData(
+            ctypes.byref(in_blob),
+            None,
+            ctypes.byref(ent_blob),
+            None,
+            None,
+            0x01,  # CRYPTPROTECT_UI_FORBIDDEN
+            ctypes.byref(out_blob),
+        )
+        if not ok:
+            return None
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            kernel32.LocalFree(out_blob.pbData)
+    except Exception:
+        return None
+
+
+def protect_secret(plaintext: str) -> str:
+    """Encrypt (Windows DPAPI) or obfuscate a local user API key before saving to settings.json."""
+    clean = str(plaintext or "").strip()
+    if not clean:
+        return ""
+    raw = clean.encode("utf-8")
+    dpapi_bytes = _dpapi_protect(raw)
+    if dpapi_bytes is not None:
+        return _DPAPI_PREFIX + base64.b64encode(dpapi_bytes).decode("ascii")
+    salt = secrets.token_bytes(12)
+    ks = _derive_obf_keystream(salt, len(raw))
+    xored = bytes(a ^ b for a, b in zip(raw, ks))
+    return _OBF_PREFIX + base64.b64encode(salt + xored).decode("ascii")
+
+
+def unprotect_secret(encoded: str) -> str:
+    """Decrypt/de-obfuscate a secret previously protected with protect_secret."""
+    token = str(encoded or "").strip()
+    if not token:
+        return ""
+    try:
+        if token.startswith(_DPAPI_PREFIX):
+            raw_cipher = base64.b64decode(token[len(_DPAPI_PREFIX) :].encode("ascii"))
+            plain = _dpapi_unprotect(raw_cipher)
+            return plain.decode("utf-8").strip() if plain is not None else ""
+        if token.startswith(_OBF_PREFIX):
+            blob = base64.b64decode(token[len(_OBF_PREFIX) :].encode("ascii"))
+            if len(blob) <= 12:
+                return ""
+            salt, cipher = blob[:12], blob[12:]
+            ks = _derive_obf_keystream(salt, len(cipher))
+            plain = bytes(a ^ b for a, b in zip(cipher, ks))
+            return plain.decode("utf-8").strip()
+    except Exception:
+        return ""
+    return ""
+
+
+def sanitize_settings_for_ui(cfg: dict[str, object]) -> dict[str, object]:
+    """Return a deep copy of settings with API key secrets stripped and replaced by safe metadata."""
+    safe = _deep_merge_dict(cfg, {})
+    pred = safe.get("predictor")
+    if isinstance(pred, dict):
+        ref = pred.get("llmRefiner")
+        if isinstance(ref, dict):
+            enc = str(ref.pop("apiKeyEncrypted", "") or "").strip()
+            ref.pop("apiKey", None)
+            ref.pop("clearApiKey", None)
+            hint = str(ref.get("apiKeyHint") or "").strip()
+            env_name = str(ref.get("apiKeyEnvVar") or "GEMINI_API_KEY").strip()
+            env_present = bool(env_name and os.environ.get(env_name, "").strip())
+            has_saved = bool(enc)
+            if has_saved:
+                storage = "dpapi" if enc.startswith(_DPAPI_PREFIX) else "obfuscated"
+            elif env_present:
+                storage = "env"
+            else:
+                storage = "none"
+            ref["hasApiKey"] = has_saved
+            ref["apiKeyHint"] = hint if has_saved else ""
+            ref["apiKeyStorage"] = storage
+            ref["envKeyPresent"] = env_present
+    return safe
 
 DEFAULT_NOTIFICATION_SETTINGS: dict[str, object] = {
     "enabled": True,
@@ -63,7 +239,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "activeAccountId": "acc-1",
     "baselineModelId": "gemini-4-neon-high",
     "contextBudgetTokens": 256_000,
-    "lambdaProfile": "balanced",
+    "lambdaProfile": "auto",
     "poolPreference": "gemini_first",
     "circuitBreakerAgentNudge": True,
     "snoozedConversations": {},
@@ -117,13 +293,42 @@ def load_settings(path: Path | None = None) -> dict[str, object]:
     return merged
 
 
+def _prepare_patch_secrets(patch: dict[str, object]) -> dict[str, object]:
+    """Intercept llmRefiner.apiKey / clearApiKey so raw keys are never written to disk."""
+    clean = _deep_merge_dict(patch, {})
+    pred = clean.get("predictor")
+    if isinstance(pred, dict):
+        ref = pred.get("llmRefiner")
+        if isinstance(ref, dict):
+            clear_flag = bool(ref.pop("clearApiKey", False))
+            raw_key = ref.pop("apiKey", None)
+            # Strip read-only UI metadata if echoed back
+            ref.pop("hasApiKey", None)
+            ref.pop("apiKeyStorage", None)
+            ref.pop("envKeyPresent", None)
+            if clear_flag:
+                ref["apiKeyEncrypted"] = ""
+                ref["apiKeyHint"] = ""
+            elif isinstance(raw_key, str) and raw_key.strip():
+                secret_val = raw_key.strip()
+                ref["apiKeyEncrypted"] = protect_secret(secret_val)
+                ref["apiKeyHint"] = mask_secret(secret_val)
+    return clean
+
+
 def save_settings(
     patch: dict[str, object], path: Path | None = None
 ) -> dict[str, object]:
     target = path if path is not None else get_settings_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     current = load_settings(target)
-    current = _deep_merge_dict(current, patch)
+    safe_patch = _prepare_patch_secrets(patch)
+    current = _deep_merge_dict(current, safe_patch)
+    # Guarantee no plaintext apiKey ever remains in current
+    pred_cur = current.get("predictor")
+    if isinstance(pred_cur, dict) and isinstance(pred_cur.get("llmRefiner"), dict):
+        pred_cur["llmRefiner"].pop("apiKey", None)  # type: ignore[union-attr]
+        pred_cur["llmRefiner"].pop("clearApiKey", None)  # type: ignore[union-attr]
 
     fd, tmp_name = tempfile.mkstemp(
         prefix=".settings-", suffix=".tmp", dir=str(target.parent)

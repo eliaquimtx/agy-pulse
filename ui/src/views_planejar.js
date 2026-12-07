@@ -112,6 +112,7 @@
                 <button type="button" id="sim-run-free-btn" class="p-btn p-btn-primary">Estimar agora (grátis)</button>
                 <button type="button" id="sim-run-ai-btn" class="p-btn" style="border-color:var(--pred-border);color:var(--pred)">Análise profunda com IA</button>
                 <select id="sim-priority-sel" class="p-select" aria-label="Prioridade da recomendação" title="Como escolher o modelo recomendado">
+                  <option value="auto">Prioridade: Auto (inteligente)</option>
                   <option value="balanced">Prioridade: Custo-benefício</option>
                   <option value="frugal">Prioridade: Economizar cota</option>
                   <option value="quality">Prioridade: Máxima precisão</option>
@@ -139,6 +140,7 @@
                   <button type="button" class="p-seg-btn" data-models-detail="overview">Visão geral</button>
                 </div>
                 <select id="models-priority-sel" class="p-select" aria-label="Prioridade de recomendação">
+                  <option value="auto">Prioridade: Auto (inteligente)</option>
                   <option value="balanced">Prioridade: Equilibrado</option>
                   <option value="frugal">Prioridade: Economizar cota</option>
                   <option value="quality">Prioridade: Máxima qualidade</option>
@@ -410,10 +412,12 @@
       const mFpRaw = m.predicted_success_pct ?? m.first_pass_rate;
       const mFp = mFpRaw != null ? Math.round(Number(mFpRaw) <= 1 ? Number(mFpRaw) * 100 : Number(mFpRaw)) : 85;
       let verdictHtml = '<span class="p-pill p-pill-neutral">Alternativa</span>';
-      const activePrio = String(data.priority_profile || (state.settings && state.settings.lambdaProfile) || 'balanced').toLowerCase();
-      const recLabel = activePrio === 'frugal' || activePrio === 'economic'
-        ? 'Mais econômico'
-        : (activePrio === 'quality' || activePrio === 'max_quality' ? 'Máxima precisão' : 'Melhor custo-benefício');
+      const activePrio = String(data.priority_profile || (state.settings && state.settings.lambdaProfile) || 'auto').toLowerCase();
+      const recLabel = activePrio === 'auto'
+        ? 'Melhor escolha (Auto)'
+        : activePrio === 'frugal' || activePrio === 'economic'
+          ? 'Mais econômico'
+          : (activePrio === 'quality' || activePrio === 'max_quality' ? 'Máxima precisão' : 'Melhor custo-benefício');
       if (isRec) {
         verdictHtml = `<span class="p-pill p-pill-brand">${recLabel}</span>`;
       } else if (mFp < 78) {
@@ -488,6 +492,7 @@
           <div style="font-size:14px;font-weight:600;margin-top:2px">
             Usar <span style="color:var(--brand-ink)">${core.esc(recName)}</span> na conta ${core.esc(activeAcc)} · ${safeToRun ? 'cabe com folga antes do reset' : 'considere aliviar ou trocar de conta'}
           </div>
+          ${data.auto_summary ? `<div class="p-subtle" style="font-size:11.5px;margin-top:3px">${core.esc(data.auto_summary)}</div>` : ''}
         </div>
         <span class="p-pill ${safeToRun ? 'p-pill-ok' : 'p-pill-warn'}">${safeToRun ? 'Seguro para rodar' : 'Atenção de cota'}</span>
       </div>
@@ -590,17 +595,27 @@
     const guides = rawGuides.map((g) => {
       const key = g.task_archetype || g.category_key || g.scope_key || g.archetype || g.key || 'general';
       const meta = catMeta[key] || {};
-      const fpRaw = g.predicted_success_pct ?? g.first_pass_rate;
+      const rankingsList = Array.isArray(g.rankings) ? g.rankings : null;
+      const sumRankSamples = rankingsList
+        ? rankingsList.reduce((acc, r) => acc + Number(r.direct_samples ?? r.arm_samples ?? r.task_count ?? r.samples ?? 0), 0)
+        : 0;
+      const totalSamples = Number(g.category_total_samples ?? (sumRankSamples > 0 ? sumRankSamples : (g.arm_samples ?? g.samples ?? 0)));
+      const fpRaw = g.predicted_success_pct ?? g.success_rate_pct ?? g.first_pass_rate;
       const hitPct = fpRaw != null ? Math.round(Number(fpRaw) <= 1 ? Number(fpRaw) * 100 : Number(fpRaw)) : null;
+      const modelId = g.recommended_model_id || g.recommended_model || g.model || '';
+      const recRank = rankingsList ? rankingsList.find((r) => r.model_id === modelId) : null;
       return {
         key,
         label: g.category_label || meta.label || copy.humanizeArchetype(key),
         tier: g.recommended_tier || g.tier || 'T2',
-        modelId: g.recommended_model_id || g.recommended_model || g.model || '',
-        samples: Number(g.arm_samples ?? g.samples ?? 0),
-        quotaPerTask: g.estimated_quota_5h_per_unit_pct ?? g.estimated_quota_5h_per_task_pct,
+        modelId,
+        displayModel: (recRank && recRank.arm_kind === 'orchestrator' && recRank.display_label)
+          ? recRank.display_label.replace(/^Orchestrator\s*\(/i, 'Orquestrador (')
+          : (core.modelLabel(modelId) || 'Automático'),
+        samples: totalSamples,
+        quotaPerTask: g.estimated_quota_5h_per_unit_pct ?? g.estimated_quota_5h_per_task_pct ?? (recRank && recRank.quota_5h_per_unit_pct),
         hitPct,
-        rankings: Array.isArray(g.rankings) ? g.rankings : null,
+        rankings: rankingsList,
       };
     });
 
@@ -611,17 +626,20 @@
       } else {
         grid.innerHTML = guides.slice(0, 9).map((g) => {
           const isSel = g.key === selectedKey;
-          const qTxt = g.quotaPerTask != null ? `~${Number(g.quotaPerTask).toFixed(1)}% / tarefa` : copy.humanizeTier(g.tier);
+          const qTxt = g.quotaPerTask != null && Number(g.quotaPerTask) > 0
+            ? `~${Number(g.quotaPerTask).toFixed(1)}% / tarefa`
+            : copy.humanizeTier(g.tier);
           const hitTxt = g.hitPct != null ? `${g.hitPct}% acerto 1ª` : copy.humanizeTier(g.tier);
+          const hitColor = g.hitPct == null ? 'var(--ok)' : (g.hitPct >= 85 ? 'var(--ok)' : (g.hitPct >= 75 ? 'var(--warn)' : 'var(--danger)'));
           return `
             <button type="button" class="p-rec-card ${isSel ? 'selected is-active' : ''}" data-select-archetype="${core.esc(g.key)}">
               <div class="p-row-between">
                 <span class="p-muted" style="font-size:12px;font-weight:500">${core.esc(g.label)}</span>
                 <span class="p-subtle tabular" style="font-size:12px">${g.samples} tarefas</span>
               </div>
-              <div style="font-size:14px;font-weight:600">${core.esc(core.modelLabel(g.modelId) || 'Automático')}</div>
+              <div style="font-size:14px;font-weight:600">${core.esc(g.displayModel)}</div>
               <div class="p-row-between tabular" style="font-size:12px">
-                <span style="color:var(--ok);font-weight:600">${core.esc(hitTxt)}</span>
+                <span style="color:${hitColor};font-weight:600">${core.esc(hitTxt)}</span>
                 <span class="p-muted">${core.esc(qTxt)}</span>
               </div>
             </button>
@@ -657,25 +675,52 @@
       });
     }
 
-    const ranking = rows.map((r) => {
+    const ranking = rows.map((r, idx) => {
       const mid = r.model_id || '';
-      const fp = Number(r.predicted_success_pct ?? r.success_rate ?? r.first_pass_rate ?? 0);
-      const qPct = Number(r.estimated_quota_5h_per_unit_pct ?? r.estimated_quota_5h_per_task_pct ?? r.avg_quota_5h_pct ?? 0);
+      const fpRaw = r.success_rate_pct ?? r.predicted_success_pct ?? r.success_rate ?? r.first_pass_rate;
+      const fpNum = fpRaw != null ? Number(fpRaw) : 0;
+      const accuracyPct = fpNum > 0 && fpNum <= 1 ? fpNum * 100 : fpNum;
+      const qPct = Number(
+        r.quota_5h_per_unit_pct
+        ?? r.estimated_quota_5h_per_unit_pct
+        ?? r.estimated_quota_5h_per_task_pct
+        ?? r.avg_quota_5h_pct
+        ?? 0
+      );
+      const avgUsd = Number(r.unit_usd ?? r.avg_usd ?? 0);
+      const samples = Number(r.direct_samples ?? r.arm_samples ?? r.task_count ?? r.samples ?? 0);
+      const isOrch = r.arm_kind === 'orchestrator' || mid.indexOf('orch:') === 0;
+      let modelTitle = core.modelLabel(mid);
+      if (isOrch) {
+        const parts = mid.replace(/^orch:/i, '').split('+');
+        if (parts.length === 2) {
+          modelTitle = `Orquestrador (${core.modelLabel(parts[0])} → ${core.modelLabel(parts[1])})`;
+        } else if (r.display_label) {
+          modelTitle = String(r.display_label).replace(/^Orchestrator/i, 'Orquestrador');
+        }
+      }
       return {
-        model: core.modelLabel(mid),
+        model: modelTitle,
         tier: r.tier || 'T2',
-        accuracy_pct: fp <= 1 ? fp * 100 : fp,
-        avg_cost_usd: Number(r.avg_usd || 0),
+        tierLabel: isOrch ? 'Orquestrador' : copy.humanizeTier(r.tier || 'T2'),
+        accuracy_pct: accuracyPct,
+        avg_cost_usd: avgUsd,
         quota_pct: qPct,
         tasks_per_cycle: qPct > 0 ? Math.round(100 / qPct) : null,
-        samples: Number(r.arm_samples ?? r.task_count ?? r.samples ?? 0),
+        samples,
+        isWarmStart: Boolean(r.is_warm_start) || samples === 0,
+        score: Number(r.score ?? (100 - idx)),
         recommended: Boolean(activeGuide && activeGuide.modelId && mid === activeGuide.modelId),
       };
-    }).sort((a, b) => b.samples - a.samples);
+    }).sort((a, b) => {
+      if (a.recommended !== b.recommended) return a.recommended ? -1 : 1;
+      if (a.isWarmStart !== b.isWarmStart) return a.isWarmStart ? 1 : -1;
+      return b.score - a.score;
+    });
 
     if (hub) {
       hub.innerHTML = activeGuide
-        ? `${core.esc(activeGuide.label)} → Recomendado: <span style="color:var(--brand-ink)">${core.esc(core.modelLabel(activeGuide.modelId))}</span>`
+        ? `${core.esc(activeGuide.label)} → Recomendado: <span style="color:var(--brand-ink)">${core.esc(activeGuide.displayModel)}</span>`
         : 'Comparativo geral dos modelos usados recentemente';
     }
     if (sub) {
@@ -690,15 +735,30 @@
       if (!ranking.length) {
         tbody.innerHTML = `<tr><td colspan="5" class="p-subtle">Sem dados comparativos suficientes ainda.</td></tr>`;
       } else {
-        tbody.innerHTML = ranking.map((r) => `
-          <tr>
-            <td><strong>${core.esc(r.model)}</strong> ${r.recommended ? '<span class="p-pill p-pill-brand">Recomendado</span>' : ''}</td>
-            <td class="p-muted">${core.esc(copy.humanizeTier(r.tier))}</td>
-            <td style="color:var(--ok);font-weight:600">${Math.round(r.accuracy_pct)}%</td>
-            <td>${r.quota_pct > 0 ? `${r.quota_pct.toFixed(1)}%` : core.fmtUsd(r.avg_cost_usd)}</td>
-            <td class="p-muted">${r.tasks_per_cycle ? `~${r.tasks_per_cycle} tarefas` : `${r.samples} amostras`}</td>
-          </tr>
-        `).join('');
+        tbody.innerHTML = ranking.map((r) => {
+          const accRound = Math.round(r.accuracy_pct);
+          const accColor = r.samples === 0
+            ? 'var(--ink-3)'
+            : (accRound >= 85 ? 'var(--ok)' : (accRound >= 75 ? 'var(--warn)' : 'var(--danger)'));
+          const accText = accRound > 0
+            ? `${accRound}%${r.samples === 0 ? ' (est.)' : ''}`
+            : '—';
+          const costCell = r.quota_pct > 0
+            ? `<span title="Equivalente estimado: ${core.esc(core.fmtUsd(r.avg_cost_usd))}">${r.quota_pct.toFixed(1)}%</span>`
+            : (r.avg_cost_usd > 0 ? core.fmtUsd(r.avg_cost_usd) : '—');
+          const yieldCell = r.tasks_per_cycle
+            ? `~${r.tasks_per_cycle} tarefas · ${r.samples > 0 ? `${r.samples} amostras` : 'estimado'}`
+            : (r.samples > 0 ? `${r.samples} amostras` : 'estimado');
+          return `
+            <tr${r.samples === 0 ? ' style="opacity:0.72"' : ''}>
+              <td><strong>${core.esc(r.model)}</strong> ${r.recommended ? '<span class="p-pill p-pill-brand">Recomendado</span>' : ''}</td>
+              <td class="p-muted">${core.esc(r.tierLabel)}</td>
+              <td style="color:${accColor};font-weight:600">${core.esc(accText)}</td>
+              <td>${costCell}</td>
+              <td class="p-muted">${core.esc(yieldCell)}</td>
+            </tr>
+          `;
+        }).join('');
       }
     }
 
@@ -722,80 +782,144 @@
       if (!accounts.length) {
         tracksEl.innerHTML = `<div class="p-empty">Cadastre suas contas para ver a previsão de cada ciclo.</div>`;
       } else {
+        const orderedAccounts = accounts.slice().sort((a, b) => {
+          const aId = a.id || a.account_id || '';
+          const bId = b.id || b.account_id || '';
+          if (aId === activeId) return -1;
+          if (bId === activeId) return 1;
+          return 0;
+        });
         const trackItems = [];
-        accounts.forEach((acc) => {
+        orderedAccounts.forEach((acc, accIdx) => {
           const accId = acc.id || acc.account_id || '';
           const accName = acc.label || acc.name || accId;
           const isActive = accId === activeId;
           const wins = core.getAccountQuotaWindows(globalState, accId, 'gemini');
           const win5h = wins.win5h || {};
           const winWk = wins.winWeekly || {};
-          const pct = win5h.estimated_remaining_pct != null ? Number(win5h.estimated_remaining_pct) : 0;
+          const hasWk = winWk.estimated_remaining_pct != null;
+          const wkPct = hasWk ? Math.max(0, Math.min(100, Number(winWk.estimated_remaining_pct))) : null;
+          const wkReset = copy.humanizeReset(winWk);
+          const blockedByWk = Boolean(win5h.blocked_by_weekly) || (wkPct != null && wkPct <= 0);
+          const pct = blockedByWk ? 0 : (win5h.estimated_remaining_pct != null ? Math.max(0, Math.min(100, Number(win5h.estimated_remaining_pct))) : 0);
           const rw = isActive ? (predRunway.gemini || {}) : {};
           const rwInfo = copy.humanizeRunway(rw, win5h);
           const resetInfo = copy.humanizeReset(win5h);
-          if (rwInfo.tone === 'warn' || rwInfo.tone === 'danger') warnings++;
-          const fillColor = rwInfo.tone === 'danger' ? 'var(--danger)' : rwInfo.tone === 'warn' ? 'var(--warn)' : 'var(--ok)';
+
+          let status5hText = '';
+          let fillColor = 'var(--ok)';
+          if (blockedByWk) {
+            warnings++;
+            fillColor = 'var(--danger)';
+            status5hText = `Bloqueada pela semanal · ${wkReset.text || 'Sem cota'}`;
+          } else if (pct <= 0) {
+            warnings++;
+            fillColor = 'var(--danger)';
+            status5hText = `Esgotada (0%) · ${resetInfo.text}`;
+          } else {
+            if (rwInfo.tone === 'warn' || rwInfo.tone === 'danger') warnings++;
+            fillColor = rwInfo.tone === 'danger' ? 'var(--danger)' : rwInfo.tone === 'warn' ? 'var(--warn)' : 'var(--ok)';
+            status5hText = `${rwInfo.text} · ${isActive ? resetInfo.text : 'Pronta de reserva'}`;
+          }
+
           const hoursLeft = Number(rw.hours_to_reset);
-          const markerLeft = Number.isFinite(hoursLeft) && hoursLeft > 0 ? Math.max(12, Math.min(94, 100 - (hoursLeft / 5) * 100)) : 0;
-          const hintHtml = (isActive && (rwInfo.tone === 'warn' || rwInfo.tone === 'danger'))
-            ? `<div class="p-subtle">Acaba antes do reset se mantiver o ritmo pesado. Alternativa: Claude/GPT ou outra conta reserva.</div>`
-            : '';
+          const markerLeft = !blockedByWk && Number.isFinite(hoursLeft) && hoursLeft > 0 ? Math.max(12, Math.min(94, 100 - (hoursLeft / 5) * 100)) : 0;
+          const hintHtml = blockedByWk
+            ? `<div class="p-subtle">Semanal zerada — o ciclo de 5h fica indisponível até o reset semanal.</div>`
+            : ((isActive && (rwInfo.tone === 'warn' || rwInfo.tone === 'danger'))
+              ? `<div class="p-subtle">Acaba antes do reset se mantiver o ritmo pesado. Alternativa: Claude/GPT ou outra conta reserva.</div>`
+              : '');
+
+          if (accIdx > 0) {
+            trackItems.push(`<div class="p-divider" style="margin:2px 0"></div>`);
+          }
+
           trackItems.push(`
             <div class="p-stack-sm" style="font-size:12px">
               <div class="p-row-between">
-                <strong>${core.esc(accName)} · Gemini 5h</strong>
-                <span class="tabular" style="color:${fillColor};font-weight:600">${core.esc(rwInfo.text)} · ${isActive ? core.esc(resetInfo.text) : 'Pronta de reserva'}</span>
+                <strong>${core.esc(accName)} · Gemini 5h${isActive ? ' <span class="p-subtle" style="font-weight:400">(ativa)</span>' : ''}</strong>
+                <span class="tabular" style="color:${fillColor};font-weight:600">${core.esc(status5hText)}</span>
               </div>
               <div class="p-runway-track">
-                <div class="p-runway-bar" style="width:${Math.max(0, Math.min(100, pct))}%;background:${fillColor}"></div>
+                <div class="p-runway-bar" style="width:${pct}%;background:${fillColor}"></div>
                 ${markerLeft > 0 ? `<div class="p-runway-marker" style="left:${markerLeft.toFixed(0)}%" title="Horário estimado de renovação"></div>` : ''}
               </div>
               ${hintHtml}
             </div>
           `);
-          if (isActive) {
-            const cgWins = core.getAccountQuotaWindows(globalState, accId, 'claude_gpt');
-            const cgWin5h = cgWins.win5h || {};
-            if (cgWin5h.estimated_remaining_pct != null || predRunway.claude_gpt) {
-              const cgPct = cgWin5h.estimated_remaining_pct != null ? Number(cgWin5h.estimated_remaining_pct) : 0;
-              const cgRw = predRunway.claude_gpt || {};
-              const cgRwInfo = copy.humanizeRunway(cgRw, cgWin5h);
-              const cgResetInfo = copy.humanizeReset(cgWin5h);
+
+          const cgWins = core.getAccountQuotaWindows(globalState, accId, 'claude_gpt');
+          const cgWin5h = cgWins.win5h || {};
+          if (isActive && (cgWin5h.estimated_remaining_pct != null || predRunway.claude_gpt)) {
+            const cgBlocked = blockedByWk || Boolean(cgWin5h.blocked_by_weekly);
+            const cgPct = cgBlocked ? 0 : (cgWin5h.estimated_remaining_pct != null ? Math.max(0, Math.min(100, Number(cgWin5h.estimated_remaining_pct))) : 0);
+            const cgRw = predRunway.claude_gpt || {};
+            const cgRwInfo = copy.humanizeRunway(cgRw, cgWin5h);
+            const cgResetInfo = copy.humanizeReset(cgWin5h);
+            let cgColor = 'var(--ok)';
+            let cgStatusText = '';
+            if (cgBlocked) {
+              cgColor = 'var(--danger)';
+              cgStatusText = `Bloqueada pela semanal · ${wkReset.text || 'Sem cota'}`;
+            } else if (cgPct <= 0) {
+              warnings++;
+              cgColor = 'var(--danger)';
+              cgStatusText = `Esgotada (0%) · ${cgResetInfo.text}`;
+            } else {
               if (cgRwInfo.tone === 'warn' || cgRwInfo.tone === 'danger') warnings++;
-              const cgColor = cgRwInfo.tone === 'danger' ? 'var(--danger)' : cgRwInfo.tone === 'warn' ? 'var(--warn)' : 'var(--ok)';
-              const cgHours = Number(cgRw.hours_to_reset);
-              const cgMarker = Number.isFinite(cgHours) && cgHours > 0 ? Math.max(12, Math.min(94, 100 - (cgHours / 5) * 100)) : 0;
-              trackItems.push(`
-                <div class="p-stack-sm" style="font-size:12px">
-                  <div class="p-row-between">
-                    <strong>${core.esc(accName)} · Claude/GPT 5h</strong>
-                    <span class="tabular" style="color:${cgColor};font-weight:600">${core.esc(cgRwInfo.text)} · ${core.esc(cgResetInfo.text)}</span>
-                  </div>
-                  <div class="p-runway-track">
-                    <div class="p-runway-bar" style="width:${Math.max(0, Math.min(100, cgPct))}%;background:${cgColor}"></div>
-                    ${cgMarker > 0 ? `<div class="p-runway-marker" style="left:${cgMarker.toFixed(0)}%" title="Horário estimado de renovação"></div>` : ''}
-                  </div>
-                </div>
-              `);
+              cgColor = cgRwInfo.tone === 'danger' ? 'var(--danger)' : cgRwInfo.tone === 'warn' ? 'var(--warn)' : 'var(--ok)';
+              cgStatusText = `${cgRwInfo.text} · ${cgResetInfo.text}`;
             }
+            const cgHours = Number(cgRw.hours_to_reset);
+            const cgMarker = !cgBlocked && Number.isFinite(cgHours) && cgHours > 0 ? Math.max(12, Math.min(94, 100 - (cgHours / 5) * 100)) : 0;
+            trackItems.push(`
+              <div class="p-stack-sm" style="font-size:12px">
+                <div class="p-row-between">
+                  <strong>${core.esc(accName)} · Claude/GPT 5h</strong>
+                  <span class="tabular" style="color:${cgColor};font-weight:600">${core.esc(cgStatusText)}</span>
+                </div>
+                <div class="p-runway-track">
+                  <div class="p-runway-bar" style="width:${cgPct}%;background:${cgColor}"></div>
+                  ${cgMarker > 0 ? `<div class="p-runway-marker" style="left:${cgMarker.toFixed(0)}%" title="Horário estimado de renovação"></div>` : ''}
+                </div>
+              </div>
+            `);
           }
-          if (isActive && winWk.estimated_remaining_pct != null) {
-            const wkPct = Math.max(0, Math.min(100, Number(winWk.estimated_remaining_pct)));
-            const wkReset = copy.humanizeReset(winWk);
-            const wkDays = Number(rw.weekly_days_to_exhaust_p50 || 0);
-            const wkDur = wkDays > 0 ? `Dura ~${wkDays.toFixed(1)}d` : `${Math.round(wkPct)}% restante`;
-            const wkHours = Number(rw.weekly_hours_to_reset);
-            const wkMarker = Number.isFinite(wkHours) && wkHours > 0 ? Math.max(5, Math.min(95, 100 - (wkHours / 168) * 100)) : 90;
+
+          // Weekly track shown for EVERY account (not only active)
+          if (hasWk) {
+            const wkDays = isActive ? Number(rw.weekly_days_to_exhaust_p50 || 0) : 0;
+            const wkDur = wkPct <= 0
+              ? 'Esgotada (0%)'
+              : (wkDays > 0 ? `Dura ~${wkDays.toFixed(1)}d (${Math.round(wkPct)}%)` : `${Math.round(wkPct)}% restante`);
+            const wkHours = isActive
+              ? Number(rw.weekly_hours_to_reset)
+              : (Number.isFinite(Number(winWk.reset_remaining_sec)) ? Number(winWk.reset_remaining_sec) / 3600 : NaN);
+            const wkMarker = Number.isFinite(wkHours) && wkHours > 0 ? Math.max(5, Math.min(95, 100 - (wkHours / 168) * 100)) : 0;
+            if (wkPct > 0 && wkPct <= 20) warnings++;
+            const wkTextColor = wkPct <= 0 ? 'var(--danger)' : (wkPct <= 20 ? 'var(--warn)' : 'var(--ok)');
+            const wkBarColor = wkPct <= 0 ? 'var(--danger)' : (wkPct <= 20 ? 'var(--warn)' : 'var(--brand)');
             trackItems.push(`
               <div class="p-stack-sm" style="font-size:12px">
                 <div class="p-row-between">
                   <strong>${core.esc(accName)} · Semanal</strong>
-                  <span class="tabular" style="color:${wkPct <= 20 ? 'var(--warn)' : 'var(--ok)'};font-weight:600">${core.esc(wkDur)} · ${core.esc(wkReset.text)}</span>
+                  <span class="tabular" style="color:${wkTextColor};font-weight:600">${core.esc(wkDur)} · ${core.esc(wkReset.text)}</span>
                 </div>
                 <div class="p-runway-track">
-                  <div class="p-runway-bar" style="width:${wkPct}%;background:var(--brand)"></div>
-                  <div class="p-runway-marker" style="left:${wkMarker.toFixed(0)}%" title="Renovação semanal"></div>
+                  <div class="p-runway-bar" style="width:${wkPct}%;background:${wkBarColor}"></div>
+                  ${wkMarker > 0 ? `<div class="p-runway-marker" style="left:${wkMarker.toFixed(0)}%" title="Renovação semanal"></div>` : ''}
+                </div>
+              </div>
+            `);
+          } else {
+            trackItems.push(`
+              <div class="p-stack-sm" style="font-size:12px">
+                <div class="p-row-between">
+                  <strong>${core.esc(accName)} · Semanal</strong>
+                  <span class="tabular p-subtle" style="font-weight:600">A calibrar</span>
+                </div>
+                <div class="p-runway-track">
+                  <div class="p-runway-bar" style="width:0%;background:var(--border-strong)"></div>
                 </div>
               </div>
             `);
@@ -811,18 +935,47 @@
     }
 
     if (surplusEl) {
+      const activeGemWins = core.getAccountQuotaWindows(globalState, activeId, 'gemini');
+      const activeWk = activeGemWins.winWeekly || {};
+      const activeWkBlocked = Boolean(activeGemWins.win5h && activeGemWins.win5h.blocked_by_weekly)
+        || (activeWk.estimated_remaining_pct != null && Number(activeWk.estimated_remaining_pct) <= 0);
       const cgWins = core.getAccountQuotaWindows(globalState, activeId, 'claude_gpt');
-      const cgPct = cgWins.win5h && cgWins.win5h.estimated_remaining_pct != null ? Math.round(Number(cgWins.win5h.estimated_remaining_pct)) : 100;
+      const cgBlocked = activeWkBlocked || Boolean(cgWins.win5h && cgWins.win5h.blocked_by_weekly);
+      const cgPct = cgBlocked ? 0 : (cgWins.win5h && cgWins.win5h.estimated_remaining_pct != null ? Math.round(Number(cgWins.win5h.estimated_remaining_pct)) : 100);
       const activeName = core.accountLabel(globalState, activeId);
-      surplusEl.innerHTML = `
-        <div class="p-row-between">
-          <span style="font-size:12px;font-weight:600">Cota sobrando antes do reset</span>
-          <span class="p-pill p-pill-ok">Oportunidade</span>
-        </div>
-        <p class="p-muted" style="margin:0;font-size:12px;line-height:1.5">
-          O pool <strong style="color:var(--ink)">Claude / GPT</strong> de ${core.esc(activeName)} está em <strong style="color:var(--ink)">${cgPct}%</strong>. Use esse espaço em revisões complexas sem encostar no pool Gemini.
-        </p>
-      `;
+      if (cgBlocked) {
+        const readyBackup = accounts.find((a) => {
+          const id = a.id || a.account_id || '';
+          if (id === activeId) return false;
+          const w = core.getAccountQuotaWindows(globalState, id, 'gemini');
+          const w5 = w.win5h || {};
+          const wWk = w.winWeekly || {};
+          const wkZero = wWk.estimated_remaining_pct != null && Number(wWk.estimated_remaining_pct) <= 0;
+          return !w5.blocked_by_weekly && !wkZero && Number(w5.estimated_remaining_pct || 0) > 10;
+        });
+        const backupMsg = readyBackup
+          ? `Alternativa disponível: <strong style="color:var(--ink)">${core.esc(readyBackup.label || readyBackup.name || readyBackup.id)}</strong>.`
+          : 'Nenhuma conta reserva com cota semanal disponível no momento.';
+        surplusEl.innerHTML = `
+          <div class="p-row-between">
+            <span style="font-size:12px;font-weight:600">Cota semanal esgotada</span>
+            <span class="p-pill p-pill-danger">Bloqueada</span>
+          </div>
+          <p class="p-muted" style="margin:0;font-size:12px;line-height:1.5">
+            A conta <strong style="color:var(--ink)">${core.esc(activeName)}</strong> está com a cota semanal zerada, bloqueando o ciclo de 5h. ${backupMsg}
+          </p>
+        `;
+      } else {
+        surplusEl.innerHTML = `
+          <div class="p-row-between">
+            <span style="font-size:12px;font-weight:600">Cota sobrando antes do reset</span>
+            <span class="p-pill p-pill-ok">Oportunidade</span>
+          </div>
+          <p class="p-muted" style="margin:0;font-size:12px;line-height:1.5">
+            O pool <strong style="color:var(--ink)">Claude / GPT</strong> de ${core.esc(activeName)} está em <strong style="color:var(--ink)">${cgPct}%</strong>. Use esse espaço em revisões complexas sem encostar no pool Gemini.
+          </p>
+        `;
+      }
     }
 
     if (plansEl) {
@@ -918,7 +1071,7 @@
         const category = (root.querySelector('#sim-cat-sel') || {}).value || '';
         const complexity = (root.querySelector('#sim-complexity-sel') || {}).value || 'auto';
         const execMode = (root.querySelector('#sim-exec-sel') || {}).value || 'auto';
-        const priorityProfile = (root.querySelector('#sim-priority-sel') || {}).value || 'balanced';
+        const priorityProfile = (root.querySelector('#sim-priority-sel') || {}).value || 'auto';
 
         if (!ctx.transport) return;
         const payload = {
@@ -980,7 +1133,7 @@
 
     root.addEventListener('change', async (ev) => {
       if (ev.target && (ev.target.id === 'models-priority-sel' || ev.target.id === 'sim-priority-sel') && ctx.transport) {
-        const profile = ev.target.value || 'balanced';
+        const profile = ev.target.value || 'auto';
         const otherId = ev.target.id === 'sim-priority-sel' ? '#models-priority-sel' : '#sim-priority-sel';
         const otherEl = root.querySelector(otherId);
         if (otherEl) otherEl.value = profile;

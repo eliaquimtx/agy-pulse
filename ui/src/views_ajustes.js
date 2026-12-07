@@ -17,7 +17,7 @@
       '        </div>' +
       '        <div class="p-setting-row">' +
       '          <div><div style="font-size:12.5px;font-weight:600">Prioridade das recomendações</div><div class="p-subtle" style="font-size:12px">Equilíbrio entre economizar cota e qualidade</div></div>' +
-      '          <select class="p-select" id="set-lambdaProfile"><option value="frugal">Economizar cota</option><option value="balanced">Equilibrado</option><option value="quality">Máxima qualidade</option></select>' +
+      '          <select class="p-select" id="set-lambdaProfile"><option value="auto">Auto (inteligente)</option><option value="balanced">Equilibrado</option><option value="frugal">Economizar cota</option><option value="quality">Máxima qualidade</option></select>' +
       '        </div>' +
       '        <div class="p-setting-row">' +
       '          <div><div style="font-size:12.5px;font-weight:600">Abrir Popup HUD automaticamente</div><div class="p-subtle" style="font-size:12px">Inicia a janela flutuante junto com o Antigravity</div></div>' +
@@ -90,10 +90,26 @@
       '    </div>' +
       '    <div class="p-grid-2" style="gap:10px">' +
       '      <label class="p-field"><span>Provedor</span><select class="p-select" id="set-refiner-provider" aria-label="Provedor"><option value="ollama">Ollama (Local)</option><option value="gemini_api">Gemini API</option><option value="openai_compatible">OpenAI-compatible</option></select></label>' +
-      '      <label class="p-field"><span>Modelo</span><div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" style="flex:1" placeholder="qwen2.5:3b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div></label>' +
-      '      <label class="p-field"><span>Endereço (Ollama / OpenAI-compatible)</span><input class="p-input" id="set-refiner-endpoint" placeholder="127.0.0.1:11434" aria-label="Endereço" /></label>' +
-      '      <label class="p-field"><span>Variável de ambiente da API key (nuvem)</span><input class="p-input" id="set-refiner-apikey-env" placeholder="GEMINI_API_KEY" aria-label="Variável de ambiente da API key" /></label>' +
+      '      <label class="p-field"><span>Modelo</span><div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" style="flex:1" placeholder="qwen2.5:1.5b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div></label>' +
+      '      <label class="p-field" id="set-refiner-endpoint-wrap"><span>Endereço (Ollama / OpenAI-compatible)</span><input class="p-input" id="set-refiner-endpoint" placeholder="127.0.0.1:11434" aria-label="Endereço" /></label>' +
+      '      <div class="p-field" id="set-refiner-apikey-wrap" style="grid-column:1 / -1;display:none">' +
+      '        <div class="p-row-between" style="margin-bottom:4px">' +
+      '          <span id="set-refiner-apikey-label">API Key (Gemini API)</span>' +
+      '          <span id="set-refiner-apikey-badge" class="p-pill p-pill-neutral" style="font-size:11px">Não configurada</span>' +
+      '        </div>' +
+      '        <div class="p-row-nowrap" style="gap:8px">' +
+      '          <input type="password" class="p-input" id="set-refiner-apikey" style="flex:1" autocomplete="off" spellcheck="false" placeholder="Cole sua API key (fica oculta e protegida após salvar)" aria-label="API Key" />' +
+      '          <button type="button" class="p-btn p-btn-sm" id="set-refiner-apikey-clear" style="display:none">Remover chave</button>' +
+      '        </div>' +
+      '        <div id="set-refiner-apikey-status" class="p-subtle" style="font-size:11.5px;margin-top:4px">Salva localmente de forma protegida (criptografada no usuário do sistema) e nunca reexibida em texto plano.</div>' +
+      '      </div>' +
       '    </div>' +
+      '    <details id="set-refiner-adv-wrap" style="margin-top:2px;font-size:12px">' +
+      '      <summary class="p-subtle" style="cursor:pointer;user-select:none">Opções avançadas (variável de ambiente como fallback)</summary>' +
+      '      <div style="margin-top:8px;max-width:360px">' +
+      '        <label class="p-field"><span>Variável de ambiente da API key</span><input class="p-input" id="set-refiner-apikey-env" placeholder="GEMINI_API_KEY" aria-label="Variável de ambiente da API key" /></label>' +
+      '      </div>' +
+      '    </details>' +
       '  </section>' +
       '  <section class="p-panel p-stack" id="ajustes-advanced-slot" style="border-style:dashed;border-color:var(--border-strong)">' +
       '    <div class="p-row-between">' +
@@ -111,14 +127,101 @@
     );
   }
 
+  function _syncRefinerProviderUI(root, refinerState, userChanged) {
+    var provEl = root.querySelector('#set-refiner-provider');
+    var prov = String((provEl && provEl.value) || 'ollama').toLowerCase();
+    var endpointWrap = root.querySelector('#set-refiner-endpoint-wrap');
+    var apiKeyWrap = root.querySelector('#set-refiner-apikey-wrap');
+    var apiKeyLabel = root.querySelector('#set-refiner-apikey-label');
+    var apiKeyInput = root.querySelector('#set-refiner-apikey');
+    var apiKeyBadge = root.querySelector('#set-refiner-apikey-badge');
+    var apiKeyStatus = root.querySelector('#set-refiner-apikey-status');
+    var apiKeyClear = root.querySelector('#set-refiner-apikey-clear');
+    var advWrap = root.querySelector('#set-refiner-adv-wrap');
+    var modelEl = root.querySelector('#set-refiner-model');
+
+    var isGemini = prov === 'gemini_api';
+    var isCloud = isGemini || prov === 'openai_compatible';
+    if (endpointWrap) endpointWrap.style.display = isGemini ? 'none' : '';
+    if (apiKeyWrap) apiKeyWrap.style.display = isCloud ? '' : 'none';
+    if (advWrap) advWrap.style.display = isCloud ? '' : 'none';
+    if (apiKeyLabel) {
+      apiKeyLabel.textContent = isGemini ? 'API Key (Gemini API)' : 'API Key (OpenAI-compatible · opcional)';
+    }
+    if (modelEl) {
+      modelEl.placeholder = isGemini ? 'gemini-2.5-flash' : (prov === 'openai_compatible' ? 'gpt-4o-mini' : 'qwen2.5:1.5b');
+      if (userChanged) {
+        var curModel = String(modelEl.value || '').trim().toLowerCase();
+        if (isGemini && (!curModel || curModel.indexOf('qwen') === 0 || curModel.indexOf('llama') === 0)) {
+          modelEl.value = 'gemini-2.5-flash';
+        } else if (prov === 'ollama' && (!curModel || curModel.indexOf('gemini-') === 0)) {
+          modelEl.value = 'qwen2.5:1.5b';
+        }
+      }
+    }
+
+    var ref = refinerState || {};
+    var hasKey = Boolean(ref.hasApiKey);
+    var hint = String(ref.apiKeyHint || '');
+    var storage = String(ref.apiKeyStorage || 'none');
+    var envName = String(ref.apiKeyEnvVar || 'GEMINI_API_KEY');
+    var envPresent = Boolean(ref.envKeyPresent);
+
+    if (apiKeyClear) apiKeyClear.style.display = hasKey ? '' : 'none';
+    if (apiKeyInput) {
+      apiKeyInput.placeholder = hasKey
+        ? ('Chave salva (' + (hint || '••••') + ') — cole outra para substituir')
+        : (isGemini ? 'Cole sua chave Gemini API (ex: AIza...)' : 'Cole sua API key (fica oculta após salvar)');
+    }
+    if (apiKeyBadge) {
+      if (hasKey) {
+        apiKeyBadge.textContent = 'Chave salva · oculta';
+        apiKeyBadge.className = 'p-pill p-pill-ok';
+      } else if (envPresent) {
+        apiKeyBadge.textContent = 'Via ' + envName;
+        apiKeyBadge.className = 'p-pill p-pill-ok';
+      } else {
+        apiKeyBadge.textContent = 'Não configurada';
+        apiKeyBadge.className = 'p-pill p-pill-warn';
+      }
+    }
+    if (apiKeyStatus) {
+      if (hasKey) {
+        var protLabel = storage === 'dpapi' ? 'protegida via criptografia do sistema (DPAPI)' : 'protegida localmente';
+        apiKeyStatus.textContent = 'Chave ativa (' + (hint || '••••') + ') · ' + protLabel + '. Nunca é reexibida em texto plano.';
+      } else if (envPresent) {
+        apiKeyStatus.textContent = 'Detectada na variável de ambiente ' + envName + '. Você também pode colar uma chave acima para sobrescrever.';
+      } else {
+        apiKeyStatus.textContent = 'Cole sua API key acima e clique em Salvar IA. Ela fica oculta e protegida localmente.';
+      }
+    }
+  }
+
   function _collectSettingsPayload(root, ctx) {
     var curNotif = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
     var curPred = (ctx.state && ctx.state.settings && ctx.state.settings.predictor) || {};
     var hotkeyVal = String((root.querySelector('#set-globalHotkey') || {}).value || '').trim();
     var soundPreset = (root.querySelector('#set-soundPreset') || {}).value || 'soft';
+    var typedApiKey = String((root.querySelector('#set-refiner-apikey') || {}).value || '').trim();
+    var refinerPatch = Object.assign({}, curPred.llmRefiner || {}, {
+      enabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked),
+      provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
+      endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
+      model: (root.querySelector('#set-refiner-model') || {}).value || '',
+      apiKeyEnvVar: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
+    });
+    delete refinerPatch.hasApiKey;
+    delete refinerPatch.apiKeyStorage;
+    delete refinerPatch.envKeyPresent;
+    delete refinerPatch.clearApiKey;
+    if (typedApiKey) {
+      refinerPatch.apiKey = typedApiKey;
+    } else {
+      delete refinerPatch.apiKey;
+    }
     return {
       themeMode: (root.querySelector('#set-themeMode') || {}).value || 'auto',
-      lambdaProfile: (root.querySelector('#set-lambdaProfile') || {}).value || 'balanced',
+      lambdaProfile: (root.querySelector('#set-lambdaProfile') || {}).value || 'auto',
       inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'alerts_only',
       autoLaunchPopup: Boolean((root.querySelector('#set-autoLaunchPopup') || {}).checked),
       globalHotkeyEnabled: Boolean(hotkeyVal),
@@ -142,13 +245,7 @@
         })
       }),
       predictor: Object.assign({}, curPred, {
-        llmRefiner: Object.assign({}, curPred.llmRefiner || {}, {
-          enabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked),
-          provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
-          endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
-          model: (root.querySelector('#set-refiner-model') || {}).value || '',
-          apiKeyEnvVar: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
-        })
+        llmRefiner: refinerPatch
       })
     };
   }
@@ -160,12 +257,37 @@
       if (ctx.applyTheme) ctx.applyTheme(payload.themeMode);
       if (!ctx.transport || !ctx.transport.updateSettings) return;
       ctx.transport.updateSettings(payload).then(function () {
+        var keyEl = root.querySelector('#set-refiner-apikey');
+        if (keyEl) keyEl.value = '';
         if (ctx.showToast) ctx.showToast({ title: title, body: 'Aplicadas no Dashboard, Side Panel e Popup.', tone: 'ok' });
         ctx.refresh();
       }).catch(function () {
-        if (ctx.showToast) ctx.showToast('Erro ao salvar preferências', 'danger');
+        if (ctx.showToast) ctx.showToast({ title: 'Erro ao salvar preferências', body: 'Tente novamente em instantes.', tone: 'danger' });
       });
     };
+
+    var provSel = root.querySelector('#set-refiner-provider');
+    if (provSel) {
+      provSel.addEventListener('change', function () {
+        var curRef = (ctx.state && ctx.state.settings && ctx.state.settings.predictor && ctx.state.settings.predictor.llmRefiner) || {};
+        _syncRefinerProviderUI(root, curRef, true);
+      });
+    }
+
+    var clearKeyBtn = root.querySelector('#set-refiner-apikey-clear');
+    if (clearKeyBtn) {
+      clearKeyBtn.addEventListener('click', function () {
+        if (!ctx.transport || !ctx.transport.updateSettings) return;
+        ctx.transport.updateSettings({ predictor: { llmRefiner: { clearApiKey: true } } }).then(function () {
+          var keyEl = root.querySelector('#set-refiner-apikey');
+          if (keyEl) keyEl.value = '';
+          if (ctx.showToast) ctx.showToast({ title: 'API key removida', body: 'A chave salva localmente foi apagada.', tone: 'ok' });
+          ctx.refresh();
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast({ title: 'Erro ao remover chave', body: 'Não foi possível atualizar as configurações.', tone: 'danger' });
+        });
+      });
+    }
 
     var saveBtn = root.querySelector('#set-save-btn');
     if (saveBtn) saveBtn.addEventListener('click', function () { saveHandler('Preferências salvas'); });
@@ -211,16 +333,20 @@
     if (testRefiner) {
       testRefiner.addEventListener('click', function () {
         if (!ctx.transport || !ctx.transport.testLlmRefiner) return;
-        ctx.transport.testLlmRefiner({
+        var typedKey = String((root.querySelector('#set-refiner-apikey') || {}).value || '').trim();
+        var reqPayload = {
           provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
           endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
           model: (root.querySelector('#set-refiner-model') || {}).value || '',
-          api_key_env_var: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY',
-          apiKeyEnvVar: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
-        }).then(function (res) {
+          api_key_env_var: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
+        };
+        if (typedKey) {
+          reqPayload.api_key = typedKey;
+        }
+        ctx.transport.testLlmRefiner(reqPayload).then(function (res) {
           if (ctx.showToast) ctx.showToast({ title: res && res.ok ? 'Conexão OK' : 'Sem resposta', body: (res && (res.message || res.error)) || 'Teste concluído.', tone: res && res.ok ? 'ok' : 'warn' });
         }).catch(function () {
-          if (ctx.showToast) ctx.showToast('Falha ao testar conexão de IA', 'danger');
+          if (ctx.showToast) ctx.showToast({ title: 'Falha ao testar conexão de IA', body: 'Verifique o provedor, modelo e chave configurada.', tone: 'danger' });
         });
       });
     }
@@ -238,7 +364,7 @@
 
     var themeVal = s.themeMode || 'auto';
     setVal('set-themeMode', themeVal === 'system' ? 'auto' : themeVal);
-    setVal('set-lambdaProfile', s.lambdaProfile || 'balanced');
+    setVal('set-lambdaProfile', s.lambdaProfile || 'auto');
     setVal('set-inlineFooterMode', s.inlineFooterMode || 'alerts_only');
     setChk('set-autoLaunchPopup', s.autoLaunchPopup);
     setVal('set-globalHotkey', s.globalHotkey || 'Ctrl+Alt+P');
@@ -266,6 +392,7 @@
     setVal('set-refiner-endpoint', refiner.endpoint || '');
     setVal('set-refiner-model', refiner.model || '');
     setVal('set-refiner-apikey-env', refiner.apiKeyEnvVar || 'GEMINI_API_KEY');
+    _syncRefinerProviderUI(root, refiner, false);
 
     var ttlBadge = root.querySelector('#matrix-ttl-badge');
     if (ttlBadge && state.model_matrix_health) {

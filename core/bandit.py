@@ -9,12 +9,80 @@ from datetime import datetime, timezone
 from core import orchestration, pricing, quota, taxonomy
 
 LAMBDA_PROFILES: dict[str, float] = {
+    "auto": 0.42,
     "frugal": 0.72,
     "economic": 0.72,
     "balanced": 0.48,
     "quality": 0.15,
     "max_quality": 0.15,
 }
+
+_AUTO_HIGH_STAKES_KEYS: frozenset[str] = frozenset({
+    "plan",
+    "review",
+    "plan_design",
+    "architecture",
+    "security",
+    "debug_fix",
+})
+
+_AUTO_LIGHT_KEYS: frozenset[str] = frozenset({
+    "chat",
+    "ops",
+    "research",
+    "docs_config",
+})
+
+
+def _resolve_effective_lambda(
+    profile: str,
+    *,
+    scope_key: str = "",
+    context_tokens: int = 0,
+    bwk_windows: dict[str, dict[str, object]] | None = None,
+) -> float:
+    """Resolve cost-vs-accuracy lambda; for 'auto', adapts to task stakes, context load, and quota headroom."""
+    base = LAMBDA_PROFILES.get(profile, LAMBDA_PROFILES["balanced"])
+    if profile != "auto":
+        return base
+
+    lam = base
+    key = str(scope_key or "").strip().lower()
+    if key in _AUTO_HIGH_STAKES_KEYS:
+        lam -= 0.12
+    elif key in _AUTO_LIGHT_KEYS:
+        lam += 0.14
+
+    ctx = max(0, int(context_tokens or 0))
+    if ctx >= 150_000:
+        lam -= 0.08
+    elif ctx >= 80_000:
+        lam -= 0.04
+
+    if isinstance(bwk_windows, dict):
+        rem_vals: list[float] = []
+        for pool_win in bwk_windows.values():
+            if not isinstance(pool_win, dict):
+                continue
+            for wk in ("5h", "weekly"):
+                w_obj = pool_win.get(wk)
+                if isinstance(w_obj, dict) and w_obj.get("calibrated"):
+                    rv = w_obj.get("estimated_remaining_pct")
+                    if rv is not None:
+                        try:
+                            rem_vals.append(float(rv))
+                        except (TypeError, ValueError):
+                            pass
+        if rem_vals:
+            min_rem = min(rem_vals)
+            if min_rem <= 15.0:
+                lam += 0.18
+            elif min_rem <= 30.0:
+                lam += 0.10
+            elif min_rem >= 75.0:
+                lam -= 0.05
+
+    return round(max(0.15, min(0.72, lam)), 3)
 
 ARCHETYPE_DEFAULT_TIER: dict[str, str] = {
     "plan": "T1",
@@ -1142,7 +1210,7 @@ def recommend_model(
     archetype = normalize_archetype(task_archetype, default="code_edit")
     bucket = context_bucket_for_tokens(context_tokens)
     profile = lambda_profile if lambda_profile in LAMBDA_PROFILES else "balanced"
-    lam = LAMBDA_PROFILES[profile]
+    lam = _resolve_effective_lambda(profile, scope_key=archetype, context_tokens=context_tokens)
     mode_norm = "adhoc" if session_mode == "adhoc" else "planned"
     default_tier = "T2" if (mode_norm == "adhoc" and is_mixed_scope) else ARCHETYPE_DEFAULT_TIER.get(archetype, "T2")
     total_tasks, latest_task_ts = _count_primary_tasks_and_latest(conn)
@@ -1835,7 +1903,13 @@ def recommend_hierarchical(
 
     bucket = context_bucket_for_tokens(context_tokens) if level == "archetype" else "all"
     profile = lambda_profile if lambda_profile in LAMBDA_PROFILES else "balanced"
-    lam = LAMBDA_PROFILES[profile]
+    bwk_win = bwk_state_override[1] if (bwk_state_override and len(bwk_state_override) > 1) else None
+    lam = _resolve_effective_lambda(
+        profile,
+        scope_key=key,
+        context_tokens=context_tokens,
+        bwk_windows=bwk_win,
+    )
 
     total_tasks, latest_task_ts = _count_primary_tasks_and_latest(conn)
     if not skip_refresh:
@@ -2161,9 +2235,30 @@ def recommend_hierarchical(
             )
             bwk_pressure = float(pacer["pressure"])
         rem_b = pacer["rem_pct"]
-        lam_eff = lam * bwk_pressure
+        # When quota is still comfortable (>= 50% left), cap BwK cost pressure so
+        # early burst pacing does not force T3 small models onto complex tasks.
+        eff_bwk_pressure = bwk_pressure
+        if rem_b is not None and float(rem_b) >= 50.0 and eff_bwk_pressure > 1.20:
+            eff_bwk_pressure = 1.20
+        lam_eff = lam * eff_bwk_pressure
         norm_cost = eff_q / quota_scale_ref
-        score = conservative_success - lam_eff * norm_cost
+
+        # Domain suitability & cold-arm guardrails:
+        # Prevent T3 fast/small models (or zero-sample warm-start arms) from winning
+        # high-reasoning/architecture/coding categories purely via low micro-step cost.
+        tier_mismatch_penalty = 0.0
+        _COMPLEX_COGNITIVE_KEYS = {"plan_design", "plan", "debug_fix", "debug", "db_schema", "security_audit"}
+        _PRODUCTION_CODE_KEYS = {"backend_logic", "ui_frontend", "deploy_infra", "code_edit", "refactor"}
+        if arm_tier == "T3":
+            has_strong_t3_proof = d_n >= 10 and (d_mean is not None and d_mean >= 0.88)
+            has_good_t3_proof = d_n >= 8 and (d_mean is not None and d_mean >= 0.86)
+            if key in _COMPLEX_COGNITIVE_KEYS and not has_strong_t3_proof:
+                tier_mismatch_penalty = 0.06 if profile == "frugal" else 0.18
+            elif key in _PRODUCTION_CODE_KEYS and level != "step_category" and not has_good_t3_proof:
+                tier_mismatch_penalty = 0.03 if profile == "frugal" else 0.12
+
+        cold_arm_penalty = 0.08 if (d_n == 0 and key in (_COMPLEX_COGNITIVE_KEYS | _PRODUCTION_CODE_KEYS)) else 0.0
+        score = conservative_success - lam_eff * norm_cost - tier_mismatch_penalty - cold_arm_penalty
 
         avg_steps = float(d_arm["avg_steps_per_unit"]) if d_arm else (float(p_arm["avg_steps_per_unit"]) if p_arm else 1.0)
         avg_turns = float(d_arm["avg_turns_per_unit"]) if d_arm else (float(p_arm["avg_turns_per_unit"]) if p_arm else 1.0)
@@ -2333,6 +2428,7 @@ def recommend_hierarchical(
         "dual_bwk": best_dual_bwk,
         "pool_policy_applied": pool_pref,
         "logged_propensity": logged_propensity,
+        "category_total_samples": sum(int(r["direct_samples"]) for r in scored_rows),
         "rankings": scored_rows[:8],
         "pareto_points": [
             {
@@ -2507,8 +2603,8 @@ def build_hierarchical_guide(
         )
         for arch in archetypes
     ]
-    task_guide.sort(key=lambda r: int(r.get("arm_samples") or 0), reverse=True)
-    step_guide.sort(key=lambda r: int(r.get("arm_samples") or 0), reverse=True)
+    task_guide.sort(key=lambda r: int(r.get("category_total_samples") or r.get("arm_samples") or 0), reverse=True)
+    step_guide.sort(key=lambda r: int(r.get("category_total_samples") or r.get("arm_samples") or 0), reverse=True)
     return {
         "task_categories": task_guide,
         "step_categories": step_guide,

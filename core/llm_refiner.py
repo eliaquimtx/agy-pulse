@@ -20,7 +20,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any
 
-from core import db, taxonomy
+from core import db, settings, taxonomy
 
 VALID_ARCHETYPES: tuple[str, ...] = (
     "plan",
@@ -86,6 +86,8 @@ def _normalize_cfg(cfg: dict[str, Any] | None) -> dict[str, Any]:
         "endpoint": endpoint,
         "model": model,
         "apiKeyEnvVar": api_key_env_var,
+        "apiKey": str(raw.get("apiKey") or "").strip(),
+        "apiKeyEncrypted": str(raw.get("apiKeyEncrypted") or "").strip(),
         "timeoutSec": timeout_sec,
     }
 
@@ -99,6 +101,35 @@ def _resolve_api_key(env_var_name: str) -> tuple[str | None, str | None]:
     if not val:
         return None, f"Variável de ambiente '{name}' não definida ou vazia."
     return val, None
+
+
+def _resolve_cfg_api_key(cfg: dict[str, Any]) -> tuple[str | None, str | None, str]:
+    """Resolve API key from transient input, protected local settings, or environment variable."""
+    transient = str(cfg.get("apiKey") or "").strip()
+    if transient:
+        return transient, None, "chave informada"
+
+    encrypted = str(cfg.get("apiKeyEncrypted") or "").strip()
+    if encrypted:
+        plain = settings.unprotect_secret(encrypted)
+        if plain:
+            return plain, None, "chave salva (protegida)"
+
+    env_name = str(cfg.get("apiKeyEnvVar") or "").strip()
+    if env_name and _ENV_VAR_NAME_RE.match(env_name):
+        val = os.environ.get(env_name, "").strip()
+        if val:
+            return val, None, f"variável {env_name}"
+        return (
+            None,
+            f"API key ausente. Cole sua chave em Ajustes → Análise profunda com IA (ou defina {env_name} no ambiente).",
+            "none",
+        )
+    return (
+        None,
+        "API key ausente. Cole sua chave em Ajustes → Análise profunda com IA.",
+        "none",
+    )
 
 
 def _build_system_prompt() -> str:
@@ -319,11 +350,9 @@ def _call_openai_compatible(
 ) -> tuple[str | None, str | None]:
     url = _join_openai_path(cfg["endpoint"], "chat/completions")
     headers: dict[str, str] = {}
-    env_name = str(cfg.get("apiKeyEnvVar") or "").strip()
-    if env_name and _ENV_VAR_NAME_RE.match(env_name):
-        key_val = os.environ.get(env_name, "").strip()
-        if key_val:
-            headers["Authorization"] = f"Bearer {key_val}"
+    key_val, _, _ = _resolve_cfg_api_key(cfg)
+    if key_val:
+        headers["Authorization"] = f"Bearer {key_val}"
     payload = {
         "model": cfg["model"],
         "temperature": 0.1,
@@ -351,7 +380,7 @@ def _call_openai_compatible(
 def _call_gemini_api(
     cfg: dict[str, Any], system_prompt: str, user_prompt: str
 ) -> tuple[str | None, str | None]:
-    api_key, key_err = _resolve_api_key(cfg["apiKeyEnvVar"])
+    api_key, key_err, _ = _resolve_cfg_api_key(cfg)
     if key_err or not api_key:
         return None, key_err or "API key ausente para Gemini API."
     model_quoted = urllib.parse.quote(cfg["model"], safe="-._")
@@ -563,11 +592,9 @@ def test_refiner_connection(cfg: dict[str, Any] | None) -> dict[str, Any]:
     if provider == "openai_compatible":
         url = _join_openai_path(norm_cfg["endpoint"], "models")
         headers: dict[str, str] = {}
-        env_name = str(norm_cfg.get("apiKeyEnvVar") or "").strip()
-        if env_name and _ENV_VAR_NAME_RE.match(env_name):
-            key_val = os.environ.get(env_name, "").strip()
-            if key_val:
-                headers["Authorization"] = f"Bearer {key_val}"
+        key_val, _, _ = _resolve_cfg_api_key(norm_cfg)
+        if key_val:
+            headers["Authorization"] = f"Bearer {key_val}"
         data, err = _http_json_request(url, method="GET", headers=headers, timeout_sec=timeout)
         latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
         if err or data is None:
@@ -587,7 +614,7 @@ def test_refiner_connection(cfg: dict[str, Any] | None) -> dict[str, Any]:
         }
 
     # gemini_api
-    api_key, key_err = _resolve_api_key(norm_cfg["apiKeyEnvVar"])
+    api_key, key_err, key_source = _resolve_cfg_api_key(norm_cfg)
     if key_err or not api_key:
         return {
             "ok": False,
@@ -615,7 +642,7 @@ def test_refiner_connection(cfg: dict[str, Any] | None) -> dict[str, Any]:
         "provider": provider,
         "model": model,
         "latency_ms": latency_ms,
-        "message": f"Gemini API autenticada via {norm_cfg['apiKeyEnvVar']} ({latency_ms:.0f} ms).",
+        "message": f"Gemini API autenticada via {key_source} ({latency_ms:.0f} ms).",
     }
 
 

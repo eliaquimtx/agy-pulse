@@ -33,7 +33,7 @@ def _record_snap(conn, account_id: str, pool: str, pct_5h: float, reset_5h_dt: d
 
 
 def test_rotation_prioritizes_staggered_reset_gemini_account_and_flags_switch(tmp_path: Path):
-    now_dt = datetime(2026, 12, 7, 15, 0, 0, tzinfo=timezone.utc)
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
     conn, now_iso = _seed_three_accounts(tmp_path / "t.db", now_dt)
     try:
         # acc-1 (active): gemini 5h=12% (reset in 3.5h), weekly=80%
@@ -69,7 +69,7 @@ def test_rotation_prioritizes_staggered_reset_gemini_account_and_flags_switch(tm
 
 
 def test_rotation_unlocks_claude_fallback_only_when_all_accounts_gemini_exhausted(tmp_path: Path):
-    now_dt = datetime(2026, 12, 7, 15, 0, 0, tzinfo=timezone.utc)
+    now_dt = datetime.now(timezone.utc).replace(microsecond=0)
     conn, now_iso = _seed_three_accounts(tmp_path / "t.db", now_dt)
     try:
         for aid in ("acc-1", "acc-2", "acc-3"):

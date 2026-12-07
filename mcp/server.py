@@ -800,6 +800,7 @@ def app_test_llm_refiner(
     base_url: str = "",
     mode: str = "",
     model: str = "",
+    api_key: str = "",
     api_key_env_var: str = "",
     timeout_sec: float | None = None,
     settings_path: Path | None = None,
@@ -816,6 +817,8 @@ def app_test_llm_refiner(
         override["mode"] = mode
     if model:
         override["model"] = model
+    if api_key:
+        override["apiKey"] = api_key
     if api_key_env_var:
         override["apiKeyEnvVar"] = api_key_env_var
     if timeout_sec is not None:
@@ -1348,6 +1351,7 @@ def build_fastmcp_server() -> Any:
         base_url: str = "",
         mode: str = "",
         model: str = "",
+        api_key: str = "",
         api_key_env_var: str = "",
         timeout_sec: float | None = None,
     ) -> dict[str, Any]:
@@ -1357,6 +1361,7 @@ def build_fastmcp_server() -> Any:
             base_url=base_url,
             mode=mode,
             model=model,
+            api_key=api_key,
             api_key_env_var=api_key_env_var,
             timeout_sec=timeout_sec,
         )

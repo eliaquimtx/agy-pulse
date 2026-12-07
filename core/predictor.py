@@ -1434,8 +1434,65 @@ def simulate_prompt(
     # Pick recommended model using Cost-per-Resolved-Task utility honoring lambdaProfile & poolPreference
     cfg = settings_cfg if isinstance(settings_cfg, dict) else {}
     pool_pref = str(cfg.get("poolPreference") or "gemini_first").strip().lower()
-    raw_profile = str(cfg.get("lambdaProfile") or "balanced").strip().lower()
-    if raw_profile in ("frugal", "economic"):
+    raw_profile = str(cfg.get("lambdaProfile") or "auto").strip().lower()
+    speed_weight = 0.0
+    auto_summary = ""
+
+    if raw_profile == "auto":
+        priority_profile = "auto"
+        cost_weight = 0.24
+        speed_weight = 0.05
+        min_safe_acc = 81.0
+        auto_reasons: list[str] = []
+
+        # 1) Task complexity & category stakes
+        if scale == "XL":
+            cost_weight -= 0.10
+            speed_weight = 0.02
+            min_safe_acc = 86.0
+            auto_reasons.append("tarefa muito complexa")
+        elif scale == "L" or (category in ("plan_design", "debug_fix") and base_steps >= 8.0):
+            cost_weight -= 0.06
+            speed_weight = 0.03
+            min_safe_acc = 84.0
+            auto_reasons.append("alta complexidade")
+        elif scale == "S" and category != "plan_design":
+            cost_weight += 0.14
+            speed_weight = 0.08
+            min_safe_acc = 78.0
+            auto_reasons.append("tarefa simples")
+        else:
+            auto_reasons.append("complexidade moderada")
+
+        # 2) Chat context load (heavier context increases rot/retry risk on weaker models)
+        if context_tokens >= 140_000:
+            cost_weight -= 0.05
+            min_safe_acc = max(min_safe_acc, 84.0)
+            auto_reasons.append("chat cheio")
+
+        # 3) Live quota headroom (lean frugal when quota is tight, allow precision when comfortable)
+        pref_pool = "gemini" if pool_pref == "gemini_first" else "claude_gpt"
+        pool_win = live_windows.get(pref_pool) or {}
+        rem_candidates: list[float] = []
+        for wk in ("5h", "weekly"):
+            w_info = pool_win.get(wk) if isinstance(pool_win, dict) else None
+            if isinstance(w_info, dict) and w_info.get("calibrated") and w_info.get("estimated_remaining_pct") is not None:
+                rem_candidates.append(_safe_float(w_info.get("estimated_remaining_pct"), 100.0))
+        if rem_candidates:
+            min_rem = min(rem_candidates)
+            if min_rem <= 20.0:
+                cost_weight += 0.18
+                auto_reasons.append(f"cota apertada ({min_rem:.0f}%)")
+            elif min_rem <= 45.0:
+                cost_weight += 0.06
+                auto_reasons.append(f"cota moderada ({min_rem:.0f}%)")
+            elif min_rem >= 75.0:
+                cost_weight -= 0.04
+                auto_reasons.append(f"cota com folga ({min_rem:.0f}%)")
+
+        cost_weight = max(0.10, min(0.55, cost_weight))
+        auto_summary = "Auto balanceou preço, acerto e velocidade (" + " · ".join(auto_reasons) + ")"
+    elif raw_profile in ("frugal", "economic"):
         priority_profile = "frugal"
         cost_weight = 0.55
         min_safe_acc = 78.0
@@ -1470,11 +1527,24 @@ def simulate_prompt(
     max_exp_cost = max((_expected_cost(m) for m in scoring_pool), default=1.0)
     min_exp_cost = min((_expected_cost(m) for m in scoring_pool), default=0.1)
     cost_span = max(0.1, max_exp_cost - min_exp_cost)
+    max_dur = max((float(m["duration_sec_p50"]) for m in scoring_pool), default=60.0)
+    min_dur = min((float(m["duration_sec_p50"]) for m in scoring_pool), default=10.0)
+    dur_span = max(5.0, max_dur - min_dur)
 
     def _utility(m: dict[str, Any]) -> float:
-        acc_norm = float(m["predicted_success_pct"]) / 100.0
+        acc_pct = float(m["predicted_success_pct"])
+        acc_norm = acc_pct / 100.0
         cost_norm = (_expected_cost(m) - min_exp_cost) / cost_span
-        return acc_norm - cost_weight * cost_norm
+        score = acc_norm - cost_weight * cost_norm
+        if priority_profile == "auto":
+            speed_norm = (float(m["duration_sec_p50"]) - min_dur) / dur_span
+            score -= speed_weight * speed_norm
+            if acc_pct < min_safe_acc:
+                score -= ((min_safe_acc - acc_pct) / 100.0) * 0.6
+            rem_after = m.get("remaining_5h_after_p50")
+            if rem_after is not None and float(rem_after) < 15.0:
+                score -= 0.08
+        return score
 
     recommended = max(scoring_pool, key=_utility)
     for m in model_rows:
@@ -1549,6 +1619,7 @@ def simulate_prompt(
         "classification": {k: v for k, v in cls.items() if k != "similar_tasks"},
         "similar_tasks": similar,
         "priority_profile": priority_profile,
+        "auto_summary": auto_summary,
         "analysis_id": analysis_id,
         "recommended_model_id": str(recommended["model_id"]),
         "recommended_model_name": str(recommended["display_name"]),

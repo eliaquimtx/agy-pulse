@@ -119,6 +119,12 @@
     if (!win || typeof win !== 'object') {
       return { text: 'Sem dados ainda', tone: 'neutral' };
     }
+    if (win.blocked_by_weekly) {
+      return { text: 'Bloqueada (semanal 0%)', tone: 'danger' };
+    }
+    if (win.estimated_remaining_pct != null && Number(win.estimated_remaining_pct) <= 0) {
+      return { text: 'Esgotada (0%)', tone: 'danger' };
+    }
     const source = String(win.reset_source || '').toLowerCase();
     if (source === 'awaiting_first_drop') {
       return { text: 'Cheia (100%)', tone: 'ok' };
@@ -374,8 +380,12 @@
       snoozeChat: (payload) => callTool('app_snooze_chat', payload || {}),
       queryExplorer: (params) => callTool('app_explore_tasks', params || {}),
       queryLongTerm: (horizon) => callTool('app_long_term_analytics', { horizon: horizon || '12m' }),
-      submitTaskFeedback: (taskId, rating) =>
-        callTool('app_task_feedback', { task_id: Number(taskId), rating: Number(rating) }),
+      submitTaskFeedback: (arg1, arg2) => {
+        const body = (arg1 && typeof arg1 === 'object')
+          ? arg1
+          : { scope_level: 'task', task_id: Number(arg1), rating: Number(arg2) };
+        return callTool('app_task_feedback', body);
+      },
       notifAction: (payload) => callTool('app_notification_action', payload || {}),
       simulatePrompt: (payload) => callTool('app_simulate_prompt', payload || {}),
       testLlmRefiner: (payload) => callTool('app_test_llm_refiner', payload || {}),
@@ -530,11 +540,15 @@
       queryExplorer: (params) =>
         req('/api/explore', { method: 'POST', body: JSON.stringify(params || {}) }),
       queryLongTerm: (horizon) => req(`/api/long-term${qs({ horizon: horizon || '12m' })}`),
-      submitTaskFeedback: (taskId, rating) =>
-        req('/api/tasks/feedback', {
+      submitTaskFeedback: (arg1, arg2) => {
+        const body = (arg1 && typeof arg1 === 'object')
+          ? arg1
+          : { scope_level: 'task', task_id: Number(arg1), rating: Number(arg2) };
+        return req('/api/tasks/feedback', {
           method: 'POST',
-          body: JSON.stringify({ task_id: Number(taskId), rating: Number(rating) }),
-        }),
+          body: JSON.stringify(body),
+        });
+      },
       notifAction: (payload) =>
         req('/api/notifications/action', { method: 'POST', body: JSON.stringify(payload || {}) }),
       simulatePrompt: (payload) =>
@@ -1797,6 +1811,7 @@
                 <button type="button" id="sim-run-free-btn" class="p-btn p-btn-primary">Estimar agora (grátis)</button>
                 <button type="button" id="sim-run-ai-btn" class="p-btn" style="border-color:var(--pred-border);color:var(--pred)">Análise profunda com IA</button>
                 <select id="sim-priority-sel" class="p-select" aria-label="Prioridade da recomendação" title="Como escolher o modelo recomendado">
+                  <option value="auto">Prioridade: Auto (inteligente)</option>
                   <option value="balanced">Prioridade: Custo-benefício</option>
                   <option value="frugal">Prioridade: Economizar cota</option>
                   <option value="quality">Prioridade: Máxima precisão</option>
@@ -1824,6 +1839,7 @@
                   <button type="button" class="p-seg-btn" data-models-detail="overview">Visão geral</button>
                 </div>
                 <select id="models-priority-sel" class="p-select" aria-label="Prioridade de recomendação">
+                  <option value="auto">Prioridade: Auto (inteligente)</option>
                   <option value="balanced">Prioridade: Equilibrado</option>
                   <option value="frugal">Prioridade: Economizar cota</option>
                   <option value="quality">Prioridade: Máxima qualidade</option>
@@ -2095,10 +2111,12 @@
       const mFpRaw = m.predicted_success_pct ?? m.first_pass_rate;
       const mFp = mFpRaw != null ? Math.round(Number(mFpRaw) <= 1 ? Number(mFpRaw) * 100 : Number(mFpRaw)) : 85;
       let verdictHtml = '<span class="p-pill p-pill-neutral">Alternativa</span>';
-      const activePrio = String(data.priority_profile || (state.settings && state.settings.lambdaProfile) || 'balanced').toLowerCase();
-      const recLabel = activePrio === 'frugal' || activePrio === 'economic'
-        ? 'Mais econômico'
-        : (activePrio === 'quality' || activePrio === 'max_quality' ? 'Máxima precisão' : 'Melhor custo-benefício');
+      const activePrio = String(data.priority_profile || (state.settings && state.settings.lambdaProfile) || 'auto').toLowerCase();
+      const recLabel = activePrio === 'auto'
+        ? 'Melhor escolha (Auto)'
+        : activePrio === 'frugal' || activePrio === 'economic'
+          ? 'Mais econômico'
+          : (activePrio === 'quality' || activePrio === 'max_quality' ? 'Máxima precisão' : 'Melhor custo-benefício');
       if (isRec) {
         verdictHtml = `<span class="p-pill p-pill-brand">${recLabel}</span>`;
       } else if (mFp < 78) {
@@ -2173,6 +2191,7 @@
           <div style="font-size:14px;font-weight:600;margin-top:2px">
             Usar <span style="color:var(--brand-ink)">${core.esc(recName)}</span> na conta ${core.esc(activeAcc)} · ${safeToRun ? 'cabe com folga antes do reset' : 'considere aliviar ou trocar de conta'}
           </div>
+          ${data.auto_summary ? `<div class="p-subtle" style="font-size:11.5px;margin-top:3px">${core.esc(data.auto_summary)}</div>` : ''}
         </div>
         <span class="p-pill ${safeToRun ? 'p-pill-ok' : 'p-pill-warn'}">${safeToRun ? 'Seguro para rodar' : 'Atenção de cota'}</span>
       </div>
@@ -2275,17 +2294,27 @@
     const guides = rawGuides.map((g) => {
       const key = g.task_archetype || g.category_key || g.scope_key || g.archetype || g.key || 'general';
       const meta = catMeta[key] || {};
-      const fpRaw = g.predicted_success_pct ?? g.first_pass_rate;
+      const rankingsList = Array.isArray(g.rankings) ? g.rankings : null;
+      const sumRankSamples = rankingsList
+        ? rankingsList.reduce((acc, r) => acc + Number(r.direct_samples ?? r.arm_samples ?? r.task_count ?? r.samples ?? 0), 0)
+        : 0;
+      const totalSamples = Number(g.category_total_samples ?? (sumRankSamples > 0 ? sumRankSamples : (g.arm_samples ?? g.samples ?? 0)));
+      const fpRaw = g.predicted_success_pct ?? g.success_rate_pct ?? g.first_pass_rate;
       const hitPct = fpRaw != null ? Math.round(Number(fpRaw) <= 1 ? Number(fpRaw) * 100 : Number(fpRaw)) : null;
+      const modelId = g.recommended_model_id || g.recommended_model || g.model || '';
+      const recRank = rankingsList ? rankingsList.find((r) => r.model_id === modelId) : null;
       return {
         key,
         label: g.category_label || meta.label || copy.humanizeArchetype(key),
         tier: g.recommended_tier || g.tier || 'T2',
-        modelId: g.recommended_model_id || g.recommended_model || g.model || '',
-        samples: Number(g.arm_samples ?? g.samples ?? 0),
-        quotaPerTask: g.estimated_quota_5h_per_unit_pct ?? g.estimated_quota_5h_per_task_pct,
+        modelId,
+        displayModel: (recRank && recRank.arm_kind === 'orchestrator' && recRank.display_label)
+          ? recRank.display_label.replace(/^Orchestrator\s*\(/i, 'Orquestrador (')
+          : (core.modelLabel(modelId) || 'Automático'),
+        samples: totalSamples,
+        quotaPerTask: g.estimated_quota_5h_per_unit_pct ?? g.estimated_quota_5h_per_task_pct ?? (recRank && recRank.quota_5h_per_unit_pct),
         hitPct,
-        rankings: Array.isArray(g.rankings) ? g.rankings : null,
+        rankings: rankingsList,
       };
     });
 
@@ -2296,17 +2325,20 @@
       } else {
         grid.innerHTML = guides.slice(0, 9).map((g) => {
           const isSel = g.key === selectedKey;
-          const qTxt = g.quotaPerTask != null ? `~${Number(g.quotaPerTask).toFixed(1)}% / tarefa` : copy.humanizeTier(g.tier);
+          const qTxt = g.quotaPerTask != null && Number(g.quotaPerTask) > 0
+            ? `~${Number(g.quotaPerTask).toFixed(1)}% / tarefa`
+            : copy.humanizeTier(g.tier);
           const hitTxt = g.hitPct != null ? `${g.hitPct}% acerto 1ª` : copy.humanizeTier(g.tier);
+          const hitColor = g.hitPct == null ? 'var(--ok)' : (g.hitPct >= 85 ? 'var(--ok)' : (g.hitPct >= 75 ? 'var(--warn)' : 'var(--danger)'));
           return `
             <button type="button" class="p-rec-card ${isSel ? 'selected is-active' : ''}" data-select-archetype="${core.esc(g.key)}">
               <div class="p-row-between">
                 <span class="p-muted" style="font-size:12px;font-weight:500">${core.esc(g.label)}</span>
                 <span class="p-subtle tabular" style="font-size:12px">${g.samples} tarefas</span>
               </div>
-              <div style="font-size:14px;font-weight:600">${core.esc(core.modelLabel(g.modelId) || 'Automático')}</div>
+              <div style="font-size:14px;font-weight:600">${core.esc(g.displayModel)}</div>
               <div class="p-row-between tabular" style="font-size:12px">
-                <span style="color:var(--ok);font-weight:600">${core.esc(hitTxt)}</span>
+                <span style="color:${hitColor};font-weight:600">${core.esc(hitTxt)}</span>
                 <span class="p-muted">${core.esc(qTxt)}</span>
               </div>
             </button>
@@ -2342,25 +2374,52 @@
       });
     }
 
-    const ranking = rows.map((r) => {
+    const ranking = rows.map((r, idx) => {
       const mid = r.model_id || '';
-      const fp = Number(r.predicted_success_pct ?? r.success_rate ?? r.first_pass_rate ?? 0);
-      const qPct = Number(r.estimated_quota_5h_per_unit_pct ?? r.estimated_quota_5h_per_task_pct ?? r.avg_quota_5h_pct ?? 0);
+      const fpRaw = r.success_rate_pct ?? r.predicted_success_pct ?? r.success_rate ?? r.first_pass_rate;
+      const fpNum = fpRaw != null ? Number(fpRaw) : 0;
+      const accuracyPct = fpNum > 0 && fpNum <= 1 ? fpNum * 100 : fpNum;
+      const qPct = Number(
+        r.quota_5h_per_unit_pct
+        ?? r.estimated_quota_5h_per_unit_pct
+        ?? r.estimated_quota_5h_per_task_pct
+        ?? r.avg_quota_5h_pct
+        ?? 0
+      );
+      const avgUsd = Number(r.unit_usd ?? r.avg_usd ?? 0);
+      const samples = Number(r.direct_samples ?? r.arm_samples ?? r.task_count ?? r.samples ?? 0);
+      const isOrch = r.arm_kind === 'orchestrator' || mid.indexOf('orch:') === 0;
+      let modelTitle = core.modelLabel(mid);
+      if (isOrch) {
+        const parts = mid.replace(/^orch:/i, '').split('+');
+        if (parts.length === 2) {
+          modelTitle = `Orquestrador (${core.modelLabel(parts[0])} → ${core.modelLabel(parts[1])})`;
+        } else if (r.display_label) {
+          modelTitle = String(r.display_label).replace(/^Orchestrator/i, 'Orquestrador');
+        }
+      }
       return {
-        model: core.modelLabel(mid),
+        model: modelTitle,
         tier: r.tier || 'T2',
-        accuracy_pct: fp <= 1 ? fp * 100 : fp,
-        avg_cost_usd: Number(r.avg_usd || 0),
+        tierLabel: isOrch ? 'Orquestrador' : copy.humanizeTier(r.tier || 'T2'),
+        accuracy_pct: accuracyPct,
+        avg_cost_usd: avgUsd,
         quota_pct: qPct,
         tasks_per_cycle: qPct > 0 ? Math.round(100 / qPct) : null,
-        samples: Number(r.arm_samples ?? r.task_count ?? r.samples ?? 0),
+        samples,
+        isWarmStart: Boolean(r.is_warm_start) || samples === 0,
+        score: Number(r.score ?? (100 - idx)),
         recommended: Boolean(activeGuide && activeGuide.modelId && mid === activeGuide.modelId),
       };
-    }).sort((a, b) => b.samples - a.samples);
+    }).sort((a, b) => {
+      if (a.recommended !== b.recommended) return a.recommended ? -1 : 1;
+      if (a.isWarmStart !== b.isWarmStart) return a.isWarmStart ? 1 : -1;
+      return b.score - a.score;
+    });
 
     if (hub) {
       hub.innerHTML = activeGuide
-        ? `${core.esc(activeGuide.label)} → Recomendado: <span style="color:var(--brand-ink)">${core.esc(core.modelLabel(activeGuide.modelId))}</span>`
+        ? `${core.esc(activeGuide.label)} → Recomendado: <span style="color:var(--brand-ink)">${core.esc(activeGuide.displayModel)}</span>`
         : 'Comparativo geral dos modelos usados recentemente';
     }
     if (sub) {
@@ -2375,15 +2434,30 @@
       if (!ranking.length) {
         tbody.innerHTML = `<tr><td colspan="5" class="p-subtle">Sem dados comparativos suficientes ainda.</td></tr>`;
       } else {
-        tbody.innerHTML = ranking.map((r) => `
-          <tr>
-            <td><strong>${core.esc(r.model)}</strong> ${r.recommended ? '<span class="p-pill p-pill-brand">Recomendado</span>' : ''}</td>
-            <td class="p-muted">${core.esc(copy.humanizeTier(r.tier))}</td>
-            <td style="color:var(--ok);font-weight:600">${Math.round(r.accuracy_pct)}%</td>
-            <td>${r.quota_pct > 0 ? `${r.quota_pct.toFixed(1)}%` : core.fmtUsd(r.avg_cost_usd)}</td>
-            <td class="p-muted">${r.tasks_per_cycle ? `~${r.tasks_per_cycle} tarefas` : `${r.samples} amostras`}</td>
-          </tr>
-        `).join('');
+        tbody.innerHTML = ranking.map((r) => {
+          const accRound = Math.round(r.accuracy_pct);
+          const accColor = r.samples === 0
+            ? 'var(--ink-3)'
+            : (accRound >= 85 ? 'var(--ok)' : (accRound >= 75 ? 'var(--warn)' : 'var(--danger)'));
+          const accText = accRound > 0
+            ? `${accRound}%${r.samples === 0 ? ' (est.)' : ''}`
+            : '—';
+          const costCell = r.quota_pct > 0
+            ? `<span title="Equivalente estimado: ${core.esc(core.fmtUsd(r.avg_cost_usd))}">${r.quota_pct.toFixed(1)}%</span>`
+            : (r.avg_cost_usd > 0 ? core.fmtUsd(r.avg_cost_usd) : '—');
+          const yieldCell = r.tasks_per_cycle
+            ? `~${r.tasks_per_cycle} tarefas · ${r.samples > 0 ? `${r.samples} amostras` : 'estimado'}`
+            : (r.samples > 0 ? `${r.samples} amostras` : 'estimado');
+          return `
+            <tr${r.samples === 0 ? ' style="opacity:0.72"' : ''}>
+              <td><strong>${core.esc(r.model)}</strong> ${r.recommended ? '<span class="p-pill p-pill-brand">Recomendado</span>' : ''}</td>
+              <td class="p-muted">${core.esc(r.tierLabel)}</td>
+              <td style="color:${accColor};font-weight:600">${core.esc(accText)}</td>
+              <td>${costCell}</td>
+              <td class="p-muted">${core.esc(yieldCell)}</td>
+            </tr>
+          `;
+        }).join('');
       }
     }
 
@@ -2407,80 +2481,144 @@
       if (!accounts.length) {
         tracksEl.innerHTML = `<div class="p-empty">Cadastre suas contas para ver a previsão de cada ciclo.</div>`;
       } else {
+        const orderedAccounts = accounts.slice().sort((a, b) => {
+          const aId = a.id || a.account_id || '';
+          const bId = b.id || b.account_id || '';
+          if (aId === activeId) return -1;
+          if (bId === activeId) return 1;
+          return 0;
+        });
         const trackItems = [];
-        accounts.forEach((acc) => {
+        orderedAccounts.forEach((acc, accIdx) => {
           const accId = acc.id || acc.account_id || '';
           const accName = acc.label || acc.name || accId;
           const isActive = accId === activeId;
           const wins = core.getAccountQuotaWindows(globalState, accId, 'gemini');
           const win5h = wins.win5h || {};
           const winWk = wins.winWeekly || {};
-          const pct = win5h.estimated_remaining_pct != null ? Number(win5h.estimated_remaining_pct) : 0;
+          const hasWk = winWk.estimated_remaining_pct != null;
+          const wkPct = hasWk ? Math.max(0, Math.min(100, Number(winWk.estimated_remaining_pct))) : null;
+          const wkReset = copy.humanizeReset(winWk);
+          const blockedByWk = Boolean(win5h.blocked_by_weekly) || (wkPct != null && wkPct <= 0);
+          const pct = blockedByWk ? 0 : (win5h.estimated_remaining_pct != null ? Math.max(0, Math.min(100, Number(win5h.estimated_remaining_pct))) : 0);
           const rw = isActive ? (predRunway.gemini || {}) : {};
           const rwInfo = copy.humanizeRunway(rw, win5h);
           const resetInfo = copy.humanizeReset(win5h);
-          if (rwInfo.tone === 'warn' || rwInfo.tone === 'danger') warnings++;
-          const fillColor = rwInfo.tone === 'danger' ? 'var(--danger)' : rwInfo.tone === 'warn' ? 'var(--warn)' : 'var(--ok)';
+
+          let status5hText = '';
+          let fillColor = 'var(--ok)';
+          if (blockedByWk) {
+            warnings++;
+            fillColor = 'var(--danger)';
+            status5hText = `Bloqueada pela semanal · ${wkReset.text || 'Sem cota'}`;
+          } else if (pct <= 0) {
+            warnings++;
+            fillColor = 'var(--danger)';
+            status5hText = `Esgotada (0%) · ${resetInfo.text}`;
+          } else {
+            if (rwInfo.tone === 'warn' || rwInfo.tone === 'danger') warnings++;
+            fillColor = rwInfo.tone === 'danger' ? 'var(--danger)' : rwInfo.tone === 'warn' ? 'var(--warn)' : 'var(--ok)';
+            status5hText = `${rwInfo.text} · ${isActive ? resetInfo.text : 'Pronta de reserva'}`;
+          }
+
           const hoursLeft = Number(rw.hours_to_reset);
-          const markerLeft = Number.isFinite(hoursLeft) && hoursLeft > 0 ? Math.max(12, Math.min(94, 100 - (hoursLeft / 5) * 100)) : 0;
-          const hintHtml = (isActive && (rwInfo.tone === 'warn' || rwInfo.tone === 'danger'))
-            ? `<div class="p-subtle">Acaba antes do reset se mantiver o ritmo pesado. Alternativa: Claude/GPT ou outra conta reserva.</div>`
-            : '';
+          const markerLeft = !blockedByWk && Number.isFinite(hoursLeft) && hoursLeft > 0 ? Math.max(12, Math.min(94, 100 - (hoursLeft / 5) * 100)) : 0;
+          const hintHtml = blockedByWk
+            ? `<div class="p-subtle">Semanal zerada — o ciclo de 5h fica indisponível até o reset semanal.</div>`
+            : ((isActive && (rwInfo.tone === 'warn' || rwInfo.tone === 'danger'))
+              ? `<div class="p-subtle">Acaba antes do reset se mantiver o ritmo pesado. Alternativa: Claude/GPT ou outra conta reserva.</div>`
+              : '');
+
+          if (accIdx > 0) {
+            trackItems.push(`<div class="p-divider" style="margin:2px 0"></div>`);
+          }
+
           trackItems.push(`
             <div class="p-stack-sm" style="font-size:12px">
               <div class="p-row-between">
-                <strong>${core.esc(accName)} · Gemini 5h</strong>
-                <span class="tabular" style="color:${fillColor};font-weight:600">${core.esc(rwInfo.text)} · ${isActive ? core.esc(resetInfo.text) : 'Pronta de reserva'}</span>
+                <strong>${core.esc(accName)} · Gemini 5h${isActive ? ' <span class="p-subtle" style="font-weight:400">(ativa)</span>' : ''}</strong>
+                <span class="tabular" style="color:${fillColor};font-weight:600">${core.esc(status5hText)}</span>
               </div>
               <div class="p-runway-track">
-                <div class="p-runway-bar" style="width:${Math.max(0, Math.min(100, pct))}%;background:${fillColor}"></div>
+                <div class="p-runway-bar" style="width:${pct}%;background:${fillColor}"></div>
                 ${markerLeft > 0 ? `<div class="p-runway-marker" style="left:${markerLeft.toFixed(0)}%" title="Horário estimado de renovação"></div>` : ''}
               </div>
               ${hintHtml}
             </div>
           `);
-          if (isActive) {
-            const cgWins = core.getAccountQuotaWindows(globalState, accId, 'claude_gpt');
-            const cgWin5h = cgWins.win5h || {};
-            if (cgWin5h.estimated_remaining_pct != null || predRunway.claude_gpt) {
-              const cgPct = cgWin5h.estimated_remaining_pct != null ? Number(cgWin5h.estimated_remaining_pct) : 0;
-              const cgRw = predRunway.claude_gpt || {};
-              const cgRwInfo = copy.humanizeRunway(cgRw, cgWin5h);
-              const cgResetInfo = copy.humanizeReset(cgWin5h);
+
+          const cgWins = core.getAccountQuotaWindows(globalState, accId, 'claude_gpt');
+          const cgWin5h = cgWins.win5h || {};
+          if (isActive && (cgWin5h.estimated_remaining_pct != null || predRunway.claude_gpt)) {
+            const cgBlocked = blockedByWk || Boolean(cgWin5h.blocked_by_weekly);
+            const cgPct = cgBlocked ? 0 : (cgWin5h.estimated_remaining_pct != null ? Math.max(0, Math.min(100, Number(cgWin5h.estimated_remaining_pct))) : 0);
+            const cgRw = predRunway.claude_gpt || {};
+            const cgRwInfo = copy.humanizeRunway(cgRw, cgWin5h);
+            const cgResetInfo = copy.humanizeReset(cgWin5h);
+            let cgColor = 'var(--ok)';
+            let cgStatusText = '';
+            if (cgBlocked) {
+              cgColor = 'var(--danger)';
+              cgStatusText = `Bloqueada pela semanal · ${wkReset.text || 'Sem cota'}`;
+            } else if (cgPct <= 0) {
+              warnings++;
+              cgColor = 'var(--danger)';
+              cgStatusText = `Esgotada (0%) · ${cgResetInfo.text}`;
+            } else {
               if (cgRwInfo.tone === 'warn' || cgRwInfo.tone === 'danger') warnings++;
-              const cgColor = cgRwInfo.tone === 'danger' ? 'var(--danger)' : cgRwInfo.tone === 'warn' ? 'var(--warn)' : 'var(--ok)';
-              const cgHours = Number(cgRw.hours_to_reset);
-              const cgMarker = Number.isFinite(cgHours) && cgHours > 0 ? Math.max(12, Math.min(94, 100 - (cgHours / 5) * 100)) : 0;
-              trackItems.push(`
-                <div class="p-stack-sm" style="font-size:12px">
-                  <div class="p-row-between">
-                    <strong>${core.esc(accName)} · Claude/GPT 5h</strong>
-                    <span class="tabular" style="color:${cgColor};font-weight:600">${core.esc(cgRwInfo.text)} · ${core.esc(cgResetInfo.text)}</span>
-                  </div>
-                  <div class="p-runway-track">
-                    <div class="p-runway-bar" style="width:${Math.max(0, Math.min(100, cgPct))}%;background:${cgColor}"></div>
-                    ${cgMarker > 0 ? `<div class="p-runway-marker" style="left:${cgMarker.toFixed(0)}%" title="Horário estimado de renovação"></div>` : ''}
-                  </div>
-                </div>
-              `);
+              cgColor = cgRwInfo.tone === 'danger' ? 'var(--danger)' : cgRwInfo.tone === 'warn' ? 'var(--warn)' : 'var(--ok)';
+              cgStatusText = `${cgRwInfo.text} · ${cgResetInfo.text}`;
             }
+            const cgHours = Number(cgRw.hours_to_reset);
+            const cgMarker = !cgBlocked && Number.isFinite(cgHours) && cgHours > 0 ? Math.max(12, Math.min(94, 100 - (cgHours / 5) * 100)) : 0;
+            trackItems.push(`
+              <div class="p-stack-sm" style="font-size:12px">
+                <div class="p-row-between">
+                  <strong>${core.esc(accName)} · Claude/GPT 5h</strong>
+                  <span class="tabular" style="color:${cgColor};font-weight:600">${core.esc(cgStatusText)}</span>
+                </div>
+                <div class="p-runway-track">
+                  <div class="p-runway-bar" style="width:${cgPct}%;background:${cgColor}"></div>
+                  ${cgMarker > 0 ? `<div class="p-runway-marker" style="left:${cgMarker.toFixed(0)}%" title="Horário estimado de renovação"></div>` : ''}
+                </div>
+              </div>
+            `);
           }
-          if (isActive && winWk.estimated_remaining_pct != null) {
-            const wkPct = Math.max(0, Math.min(100, Number(winWk.estimated_remaining_pct)));
-            const wkReset = copy.humanizeReset(winWk);
-            const wkDays = Number(rw.weekly_days_to_exhaust_p50 || 0);
-            const wkDur = wkDays > 0 ? `Dura ~${wkDays.toFixed(1)}d` : `${Math.round(wkPct)}% restante`;
-            const wkHours = Number(rw.weekly_hours_to_reset);
-            const wkMarker = Number.isFinite(wkHours) && wkHours > 0 ? Math.max(5, Math.min(95, 100 - (wkHours / 168) * 100)) : 90;
+
+          // Weekly track shown for EVERY account (not only active)
+          if (hasWk) {
+            const wkDays = isActive ? Number(rw.weekly_days_to_exhaust_p50 || 0) : 0;
+            const wkDur = wkPct <= 0
+              ? 'Esgotada (0%)'
+              : (wkDays > 0 ? `Dura ~${wkDays.toFixed(1)}d (${Math.round(wkPct)}%)` : `${Math.round(wkPct)}% restante`);
+            const wkHours = isActive
+              ? Number(rw.weekly_hours_to_reset)
+              : (Number.isFinite(Number(winWk.reset_remaining_sec)) ? Number(winWk.reset_remaining_sec) / 3600 : NaN);
+            const wkMarker = Number.isFinite(wkHours) && wkHours > 0 ? Math.max(5, Math.min(95, 100 - (wkHours / 168) * 100)) : 0;
+            if (wkPct > 0 && wkPct <= 20) warnings++;
+            const wkTextColor = wkPct <= 0 ? 'var(--danger)' : (wkPct <= 20 ? 'var(--warn)' : 'var(--ok)');
+            const wkBarColor = wkPct <= 0 ? 'var(--danger)' : (wkPct <= 20 ? 'var(--warn)' : 'var(--brand)');
             trackItems.push(`
               <div class="p-stack-sm" style="font-size:12px">
                 <div class="p-row-between">
                   <strong>${core.esc(accName)} · Semanal</strong>
-                  <span class="tabular" style="color:${wkPct <= 20 ? 'var(--warn)' : 'var(--ok)'};font-weight:600">${core.esc(wkDur)} · ${core.esc(wkReset.text)}</span>
+                  <span class="tabular" style="color:${wkTextColor};font-weight:600">${core.esc(wkDur)} · ${core.esc(wkReset.text)}</span>
                 </div>
                 <div class="p-runway-track">
-                  <div class="p-runway-bar" style="width:${wkPct}%;background:var(--brand)"></div>
-                  <div class="p-runway-marker" style="left:${wkMarker.toFixed(0)}%" title="Renovação semanal"></div>
+                  <div class="p-runway-bar" style="width:${wkPct}%;background:${wkBarColor}"></div>
+                  ${wkMarker > 0 ? `<div class="p-runway-marker" style="left:${wkMarker.toFixed(0)}%" title="Renovação semanal"></div>` : ''}
+                </div>
+              </div>
+            `);
+          } else {
+            trackItems.push(`
+              <div class="p-stack-sm" style="font-size:12px">
+                <div class="p-row-between">
+                  <strong>${core.esc(accName)} · Semanal</strong>
+                  <span class="tabular p-subtle" style="font-weight:600">A calibrar</span>
+                </div>
+                <div class="p-runway-track">
+                  <div class="p-runway-bar" style="width:0%;background:var(--border-strong)"></div>
                 </div>
               </div>
             `);
@@ -2496,18 +2634,47 @@
     }
 
     if (surplusEl) {
+      const activeGemWins = core.getAccountQuotaWindows(globalState, activeId, 'gemini');
+      const activeWk = activeGemWins.winWeekly || {};
+      const activeWkBlocked = Boolean(activeGemWins.win5h && activeGemWins.win5h.blocked_by_weekly)
+        || (activeWk.estimated_remaining_pct != null && Number(activeWk.estimated_remaining_pct) <= 0);
       const cgWins = core.getAccountQuotaWindows(globalState, activeId, 'claude_gpt');
-      const cgPct = cgWins.win5h && cgWins.win5h.estimated_remaining_pct != null ? Math.round(Number(cgWins.win5h.estimated_remaining_pct)) : 100;
+      const cgBlocked = activeWkBlocked || Boolean(cgWins.win5h && cgWins.win5h.blocked_by_weekly);
+      const cgPct = cgBlocked ? 0 : (cgWins.win5h && cgWins.win5h.estimated_remaining_pct != null ? Math.round(Number(cgWins.win5h.estimated_remaining_pct)) : 100);
       const activeName = core.accountLabel(globalState, activeId);
-      surplusEl.innerHTML = `
-        <div class="p-row-between">
-          <span style="font-size:12px;font-weight:600">Cota sobrando antes do reset</span>
-          <span class="p-pill p-pill-ok">Oportunidade</span>
-        </div>
-        <p class="p-muted" style="margin:0;font-size:12px;line-height:1.5">
-          O pool <strong style="color:var(--ink)">Claude / GPT</strong> de ${core.esc(activeName)} está em <strong style="color:var(--ink)">${cgPct}%</strong>. Use esse espaço em revisões complexas sem encostar no pool Gemini.
-        </p>
-      `;
+      if (cgBlocked) {
+        const readyBackup = accounts.find((a) => {
+          const id = a.id || a.account_id || '';
+          if (id === activeId) return false;
+          const w = core.getAccountQuotaWindows(globalState, id, 'gemini');
+          const w5 = w.win5h || {};
+          const wWk = w.winWeekly || {};
+          const wkZero = wWk.estimated_remaining_pct != null && Number(wWk.estimated_remaining_pct) <= 0;
+          return !w5.blocked_by_weekly && !wkZero && Number(w5.estimated_remaining_pct || 0) > 10;
+        });
+        const backupMsg = readyBackup
+          ? `Alternativa disponível: <strong style="color:var(--ink)">${core.esc(readyBackup.label || readyBackup.name || readyBackup.id)}</strong>.`
+          : 'Nenhuma conta reserva com cota semanal disponível no momento.';
+        surplusEl.innerHTML = `
+          <div class="p-row-between">
+            <span style="font-size:12px;font-weight:600">Cota semanal esgotada</span>
+            <span class="p-pill p-pill-danger">Bloqueada</span>
+          </div>
+          <p class="p-muted" style="margin:0;font-size:12px;line-height:1.5">
+            A conta <strong style="color:var(--ink)">${core.esc(activeName)}</strong> está com a cota semanal zerada, bloqueando o ciclo de 5h. ${backupMsg}
+          </p>
+        `;
+      } else {
+        surplusEl.innerHTML = `
+          <div class="p-row-between">
+            <span style="font-size:12px;font-weight:600">Cota sobrando antes do reset</span>
+            <span class="p-pill p-pill-ok">Oportunidade</span>
+          </div>
+          <p class="p-muted" style="margin:0;font-size:12px;line-height:1.5">
+            O pool <strong style="color:var(--ink)">Claude / GPT</strong> de ${core.esc(activeName)} está em <strong style="color:var(--ink)">${cgPct}%</strong>. Use esse espaço em revisões complexas sem encostar no pool Gemini.
+          </p>
+        `;
+      }
     }
 
     if (plansEl) {
@@ -2603,7 +2770,7 @@
         const category = (root.querySelector('#sim-cat-sel') || {}).value || '';
         const complexity = (root.querySelector('#sim-complexity-sel') || {}).value || 'auto';
         const execMode = (root.querySelector('#sim-exec-sel') || {}).value || 'auto';
-        const priorityProfile = (root.querySelector('#sim-priority-sel') || {}).value || 'balanced';
+        const priorityProfile = (root.querySelector('#sim-priority-sel') || {}).value || 'auto';
 
         if (!ctx.transport) return;
         const payload = {
@@ -2665,7 +2832,7 @@
 
     root.addEventListener('change', async (ev) => {
       if (ev.target && (ev.target.id === 'models-priority-sel' || ev.target.id === 'sim-priority-sel') && ctx.transport) {
-        const profile = ev.target.value || 'balanced';
+        const profile = ev.target.value || 'auto';
         const otherId = ev.target.id === 'sim-priority-sel' ? '#models-priority-sel' : '#sim-priority-sel';
         const otherEl = root.querySelector(otherId);
         if (otherEl) otherEl.value = profile;
@@ -2737,6 +2904,10 @@
   var filterProject = '';
   var filterArchetype = '';
   var searchQuery = '';
+  var chartsExpanded = false;
+  var expandedGroups = {};
+  var expandedSteps = {};
+  var expandedTasks = {};
   var cachedExplorer = null;
   var cachedLongTerm = null;
 
@@ -2744,6 +2915,48 @@
     if (p === '6m') return '6m';
     if (p === 'all') return 'all';
     return '12m';
+  }
+
+  function _bucketKey(isoStr, pKey) {
+    var s = String(isoStr || '');
+    if (!s) return '';
+    if (pKey === 'today') return s.slice(11, 13) ? (s.slice(11, 13) + 'h') : 'hoje';
+    if (pKey === '6m' || pKey === '12m') return s.slice(0, 7);
+    return s.slice(5, 10);
+  }
+
+  function _fbButtonHtml(attrs, val, currentRating, source) {
+    var active = Number(currentRating) === val;
+    var isUp = val > 0;
+    var bg = active ? (isUp ? 'var(--ok)' : 'var(--danger)') : 'transparent';
+    var fg = active ? '#fff' : 'var(--ink-3)';
+    var bd = active ? (isUp ? 'var(--ok)' : 'var(--danger)') : 'var(--line)';
+    var title = isUp
+      ? (active ? 'Marcada como útil (' + (source || 'salvo') + ')' : 'Marcar como útil')
+      : (active ? 'Marcada como ruim (' + (source || 'salvo') + ')' : 'Marcar como ruim / ajuste');
+    var icon = (ns.icons && ns.icons.svg(isUp ? 'thumbs-up' : 'thumbs-down', { size: 12 })) || (isUp ? '+1' : '-1');
+    return (
+      '<button type="button" class="p-btn p-btn-ghost" ' + attrs +
+      ' data-fb-val="' + val + '" aria-pressed="' + (active ? 'true' : 'false') + '" aria-label="' + core.esc(title) + '" title="' + core.esc(title) + '"' +
+      ' style="padding:3px 6px;min-height:24px;line-height:1;border:1px solid ' + bd + ';background:' + bg + ';color:' + fg + ';border-radius:6px">' +
+      icon +
+      '</button>'
+    );
+  }
+
+  function _quotaCellHtml(qPct, usd, pool, usdPer1Pct) {
+    var poolLbl = pool === 'claude_gpt' ? 'Claude/GPT' : 'Gemini';
+    var rateTip = usdPer1Pct > 0
+      ? ('Pool ' + poolLbl + ' · ~$' + Number(usdPer1Pct).toFixed(2) + ' por 1% da cota 5h')
+      : ('Pool ' + poolLbl);
+    return (
+      '<span title="' + core.esc(rateTip) + '">' +
+      '<strong style="color:' + (qPct >= 5 ? 'var(--warn)' : 'var(--ink)') + '">' +
+      (qPct > 0 ? ('-' + qPct.toFixed(1) + '%') : core.fmtUsd(usd)) +
+      '</strong>' +
+      (qPct > 0 ? (' <span class="p-subtle">· ' + core.fmtUsd(usd) + '</span>') : '') +
+      '</span>'
+    );
   }
 
   function template() {
@@ -2759,17 +2972,20 @@
       '  <div class="p-panel-head">' +
       '    <div>' +
       '      <h2 class="p-panel-title">Histórico e evolução</h2>' +
-      '      <p class="p-section-sub">Tendência de longo prazo e lista detalhada de tarefas no mesmo lugar.</p>' +
+      '      <p class="p-section-sub">Tendência de consumo, economia e lista hierárquica de tarefas no mesmo lugar.</p>' +
       '    </div>' +
-      '    <div class="p-seg" id="hist-period-bar" role="group" aria-label="Período do histórico">' +
+      '    <div class="p-row-actions" style="flex-wrap:wrap">' +
+      '      <div class="p-seg" id="hist-period-bar" role="group" aria-label="Período do histórico">' +
       periods.map(function (p) {
         return '<button type="button" class="p-seg-btn' + (p.k === periodKey ? ' active is-active' : '') + '" data-period="' + p.k + '">' + p.label + '</button>';
       }).join('') +
+      '      </div>' +
+      '      <button type="button" class="p-btn" id="hist-toggle-charts-btn" aria-expanded="false">Expandir gráficos</button>' +
       '    </div>' +
       '  </div>' +
       '  <div class="p-grid-3" id="hist-charts">' +
       '    <div class="p-sub p-stack-sm">' +
-      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted">Horas ativas</span><strong id="hist-hours-total" class="tabular">—</strong></div>' +
+      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted">Cota 5h e horas ativas</span><strong id="hist-hours-total" class="tabular">—</strong></div>' +
       '      <div id="hist-chart-hours"></div>' +
       '    </div>' +
       '    <div class="p-sub p-stack-sm">' +
@@ -2777,8 +2993,26 @@
       '      <div id="hist-chart-savings"></div>' +
       '    </div>' +
       '    <div class="p-sub p-stack-sm">' +
-      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted">Mix de modelos</span><strong id="hist-mix-total" class="tabular">—</strong></div>' +
+      '      <div class="p-row-between" style="font-size:12px"><span class="p-muted">Mix de modelos e 1ª tentativa</span><strong id="hist-mix-total" class="tabular">—</strong></div>' +
       '      <div id="hist-chart-mix"></div>' +
+      '    </div>' +
+      '  </div>' +
+      '  <div id="hist-charts-expanded" class="p-grid-2" hidden>' +
+      '    <div class="p-sub p-stack-sm">' +
+      '      <div class="p-row-between" style="font-size:12px"><strong>Cota consumida por modelo</strong><span class="p-subtle" id="hist-exp-model-sub">Top 6 no período</span></div>' +
+      '      <div id="hist-chart-by-model"></div>' +
+      '    </div>' +
+      '    <div class="p-sub p-stack-sm">' +
+      '      <div class="p-row-between" style="font-size:12px"><strong>Cota consumida por projeto</strong><span class="p-subtle" id="hist-exp-proj-sub">Top 6 no período</span></div>' +
+      '      <div id="hist-chart-by-project"></div>' +
+      '    </div>' +
+      '    <div class="p-sub p-stack-sm">' +
+      '      <div class="p-row-between" style="font-size:12px"><strong>Distribuição por tipo de tarefa</strong><span class="p-subtle">Arquétipos e retrabalho</span></div>' +
+      '      <div id="hist-chart-by-arch"></div>' +
+      '    </div>' +
+      '    <div class="p-sub p-stack-sm">' +
+      '      <div class="p-row-between" style="font-size:12px"><strong>Acerto de 1ª × Retrabalho</strong><span class="p-subtle" id="hist-exp-fp-sub">Evolução no período</span></div>' +
+      '      <div id="hist-chart-fp-trend"></div>' +
       '    </div>' +
       '  </div>' +
       '  <div class="p-grid-6">' +
@@ -2824,6 +3058,17 @@
         loadData(ctx);
       });
     }
+    var toggleChartsBtn = root.querySelector('#hist-toggle-charts-btn');
+    if (toggleChartsBtn) {
+      toggleChartsBtn.addEventListener('click', function () {
+        chartsExpanded = !chartsExpanded;
+        toggleChartsBtn.setAttribute('aria-expanded', chartsExpanded ? 'true' : 'false');
+        toggleChartsBtn.textContent = chartsExpanded ? 'Recolher gráficos' : 'Expandir gráficos';
+        var exp = root.querySelector('#hist-charts-expanded');
+        if (exp) exp.hidden = !chartsExpanded;
+        if (chartsExpanded) render(ctx, ctx.state);
+      });
+    }
     var groupBar = root.querySelector('#hist-group-mode');
     if (groupBar) {
       groupBar.addEventListener('click', function (e) {
@@ -2858,17 +3103,89 @@
     var tbody = root.querySelector('#hist-tbody');
     if (tbody) {
       tbody.addEventListener('click', function (e) {
-        var btn = e.target.closest('[data-fb-id]');
-        if (!btn || !ctx.transport || !ctx.transport.submitTaskFeedback) return;
-        var tid = btn.getAttribute('data-fb-id');
-        var val = Number(btn.getAttribute('data-fb-val'));
-        if (!tid) return;
-        ctx.transport.submitTaskFeedback(Number(tid), val).then(function () {
-          if (ctx.showToast) ctx.showToast('Avaliação registrada', 'ok');
-          loadData(ctx);
-        }).catch(function () {
-          if (ctx.showToast) ctx.showToast('Erro ao registrar avaliação', 'danger');
-        });
+        // 1) Feedback buttons (prompt / checklist / task)
+        var fbBtn = e.target.closest('[data-fb-scope]');
+        if (fbBtn && ctx.transport && ctx.transport.submitTaskFeedback) {
+          e.stopPropagation();
+          var scope = fbBtn.getAttribute('data-fb-scope') || 'task';
+          var val = Number(fbBtn.getAttribute('data-fb-val') || 0);
+          var payload = { scope_level: scope, rating: val };
+          if (scope === 'prompt') {
+            payload.conversation_id = fbBtn.getAttribute('data-fb-conv') || '';
+            payload.root_task_seq = Number(fbBtn.getAttribute('data-fb-rseq') || 0);
+            if (!payload.conversation_id) return;
+          } else if (scope === 'checklist') {
+            payload.checklist_step_id = Number(fbBtn.getAttribute('data-fb-step') || 0);
+            if (!payload.checklist_step_id) return;
+          } else {
+            payload.task_id = Number(fbBtn.getAttribute('data-fb-id') || 0);
+            if (!payload.task_id) return;
+          }
+          // Immediate visual fill on the clicked pair
+          var wrap = fbBtn.parentElement;
+          if (wrap) {
+            wrap.querySelectorAll('[data-fb-scope]').forEach(function (b) {
+              var isMe = b === fbBtn;
+              var bVal = Number(b.getAttribute('data-fb-val') || 0);
+              b.setAttribute('aria-pressed', isMe ? 'true' : 'false');
+              b.style.background = isMe ? (bVal > 0 ? 'var(--ok)' : 'var(--danger)') : 'transparent';
+              b.style.color = isMe ? '#fff' : 'var(--ink-3)';
+              b.style.borderColor = isMe ? (bVal > 0 ? 'var(--ok)' : 'var(--danger)') : 'var(--line)';
+            });
+          }
+          ctx.transport.submitTaskFeedback(payload).then(function () {
+            if (ctx.showToast) {
+              ctx.showToast({
+                title: val > 0 ? 'Avaliação positiva salva' : 'Marcada para melhoria',
+                body: 'Feedback registrado e incorporado nas recomendações de modelo.',
+                tone: val > 0 ? 'ok' : 'warn'
+              });
+            }
+            loadData(ctx);
+          }).catch(function () {
+            if (ctx.showToast) {
+              ctx.showToast({
+                title: 'Erro ao registrar avaliação',
+                body: 'Tente novamente em alguns instantes.',
+                tone: 'danger'
+              });
+            }
+          });
+          return;
+        }
+
+        // 2) Step expand toggle inside an expanded group
+        var stepToggle = e.target.closest('[data-toggle-step]');
+        if (stepToggle) {
+          e.stopPropagation();
+          var sk = stepToggle.getAttribute('data-toggle-step');
+          if (sk) {
+            expandedSteps[sk] = !expandedSteps[sk];
+            render(ctx, ctx.state);
+          }
+          return;
+        }
+
+        // 3) Group expand toggle (chevron button or row click)
+        var grpToggle = e.target.closest('[data-toggle-group]');
+        if (grpToggle) {
+          var gk = grpToggle.getAttribute('data-toggle-group');
+          if (gk) {
+            expandedGroups[gk] = !expandedGroups[gk];
+            render(ctx, ctx.state);
+          }
+          return;
+        }
+
+        // 4) Detailed task row expand toggle
+        var taskToggle = e.target.closest('[data-toggle-task]');
+        if (taskToggle) {
+          var tk = taskToggle.getAttribute('data-toggle-task');
+          if (tk) {
+            expandedTasks[tk] = !expandedTasks[tk];
+            render(ctx, ctx.state);
+          }
+        }
       });
     }
   }
@@ -2878,7 +3195,7 @@
       render(ctx, ctx.state);
       return Promise.resolve();
     }
-    var params = { period: periodKey, limit: 60 };
+    var params = { period: periodKey, limit: 120 };
     if (filterModel) params.model_id = filterModel;
     if (filterAccount) params.account_id = filterAccount;
     if (filterProject) params.project_name = filterProject;
@@ -2894,39 +3211,319 @@
     });
   }
 
-  function _renderBarsSvg(items) {
+  function _renderBarsSvg(items, unit) {
     if (!items || !items.length) return '<div class="p-subtle" style="font-size:12px">Sem dados no período.</div>';
     var max = Math.max.apply(null, items.map(function (x) { return Number(x.val || 0); }).concat([0.01]));
-    var w = 220, h = 64;
+    var w = 260, h = 82, plotH = 56;
     var n = items.length;
-    var bw = Math.max(12, Math.min(28, Math.floor((w - 16) / n) - 6));
-    var gap = Math.max(4, Math.floor((w - 16 - bw * n) / Math.max(1, n - 1)));
-    var rects = items.map(function (x, i) {
-      var bh = Math.max(6, Math.round((Number(x.val || 0) / max) * (h - 12)));
-      var xp = 8 + i * (bw + gap);
-      var yp = h - bh - 4;
-      var op = (0.45 + (0.55 * (i + 1)) / Math.max(1, n)).toFixed(2);
-      return '<rect x="' + xp + '" y="' + yp + '" width="' + bw + '" height="' + bh + '" rx="5" fill="var(--brand)" opacity="' + op + '"><title>' + core.esc(x.label) + ': ' + Number(x.val || 0).toFixed(1) + 'h</title></rect>';
+    var bw = Math.max(10, Math.min(28, Math.floor((w - 16) / n) - 4));
+    var totalW = bw * n + Math.max(0, n - 1) * 4;
+    var startX = Math.max(8, Math.floor((w - totalW) / 2));
+    var step = n > 1 ? Math.floor((w - 16 - bw) / (n - 1)) : 0;
+    var labelEvery = n > 7 ? Math.ceil(n / 5) : 1;
+    var bars = items.map(function (x, i) {
+      var val = Number(x.val || 0);
+      var bh = Math.max(4, Math.round((val / max) * (plotH - 6)));
+      var xp = n === 1 ? Math.floor((w - bw) / 2) : (8 + i * step);
+      var yp = plotH - bh + 6;
+      var op = (0.55 + (0.45 * (i + 1)) / Math.max(1, n)).toFixed(2);
+      var lbl = (i === 0 || i === n - 1 || i % labelEvery === 0)
+        ? '<text x="' + (xp + bw / 2) + '" y="' + (h - 4) + '" text-anchor="middle" font-size="9" fill="var(--ink-3)">' + core.esc(String(x.short || x.label).slice(0, 6)) + '</text>'
+        : '';
+      var tip = core.esc(x.label) + ': ' + val.toFixed(1) + (unit || '') + (x.extra ? (' (' + core.esc(x.extra) + ')') : '');
+      return '<rect x="' + xp + '" y="' + yp + '" width="' + bw + '" height="' + bh + '" rx="4" fill="var(--brand)" opacity="' + op + '"><title>' + tip + '</title></rect>' + lbl;
     }).join('');
-    return '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;height:64px;display:block">' + rects + '</svg>';
+    return '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;height:82px;display:block">' + bars + '</svg>';
   }
 
-  function _renderLineSvg(items) {
-    if (!items || !items.length) return '<div class="p-subtle" style="font-size:12px">Sem economia registrada.</div>';
-    var pts = items.length === 1 ? [{ label: '', val: 0 }, items[0]] : items;
+  function _renderLineSvg(items, unit) {
+    if (!items || !items.length) return '<div class="p-subtle" style="font-size:12px">Sem economia registrada no período.</div>';
+    var pts = items.length === 1 ? [{ label: 'Início', short: '', val: 0 }, items[0]] : items;
     var max = Math.max.apply(null, pts.map(function (x) { return Number(x.val || 0); }).concat([0.01]));
-    var w = 220, h = 64;
+    var w = 260, h = 82, plotH = 56;
     var coords = pts.map(function (x, i) {
-      var px = Math.round(10 + (i / Math.max(1, pts.length - 1)) * (w - 20));
-      var py = Math.round((h - 10) - (Number(x.val || 0) / max) * (h - 22));
-      return px + ',' + py;
+      var px = Math.round(12 + (i / Math.max(1, pts.length - 1)) * (w - 24));
+      var py = Math.round((plotH + 4) - (Number(x.val || 0) / max) * (plotH - 10));
+      return { x: px, y: py, item: x };
     });
-    var last = coords[coords.length - 1].split(',');
+    var poly = coords.map(function (c) { return c.x + ',' + c.y; }).join(' ');
+    var area = coords[0].x + ',' + (plotH + 4) + ' ' + poly + ' ' + coords[coords.length - 1].x + ',' + (plotH + 4);
+    var dots = coords.map(function (c) {
+      var tip = core.esc(c.item.label) + ': ' + Number(c.item.val || 0).toFixed(1) + (unit || '');
+      return '<circle cx="' + c.x + '" cy="' + c.y + '" r="3.5" fill="var(--ok)"><title>' + tip + '</title></circle>';
+    }).join('');
+    var firstLbl = core.esc(String(pts[0].short || pts[0].label || '').slice(0, 8));
+    var lastLbl = core.esc(String(pts[pts.length - 1].short || pts[pts.length - 1].label || '').slice(0, 8));
     return (
-      '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;height:64px;display:block">' +
-      '  <polyline fill="none" stroke="var(--ok)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="' + coords.join(' ') + '" />' +
-      '  <circle cx="' + last[0] + '" cy="' + last[1] + '" r="4" fill="var(--ok)" />' +
+      '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;height:82px;display:block">' +
+      '  <polygon fill="var(--ok)" opacity="0.14" points="' + area + '" />' +
+      '  <polyline fill="none" stroke="var(--ok)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="' + poly + '" />' +
+      dots +
+      '  <text x="12" y="' + (h - 4) + '" font-size="9" fill="var(--ink-3)">' + firstLbl + '</text>' +
+      '  <text x="' + (w - 12) + '" y="' + (h - 4) + '" text-anchor="end" font-size="9" fill="var(--ink-3)">' + lastLbl + '</text>' +
       '</svg>'
+    );
+  }
+
+  function _renderHorizontalBars(entries, colorVar) {
+    if (!entries || !entries.length) {
+      return '<div class="p-subtle" style="font-size:12px">Sem dados suficientes neste período.</div>';
+    }
+    var maxVal = Math.max.apply(null, entries.map(function (e) { return Number(e.val || 0); }).concat([0.01]));
+    return '<div class="p-stack-sm">' + entries.map(function (e) {
+      var pct = Math.max(3, Math.round((Number(e.val || 0) / maxVal) * 100));
+      return (
+        '<div class="p-stack-xs" style="gap:3px">' +
+        '  <div class="p-row-between" style="font-size:12px">' +
+        '    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:58%" title="' + core.esc(e.label) + '">' + core.esc(e.label) + '</span>' +
+        '    <span class="tabular p-subtle">' + e.rightHtml + '</span>' +
+        '  </div>' +
+        '  <div style="height:7px;border-radius:999px;background:var(--surface-2);overflow:hidden">' +
+        '    <div style="height:100%;width:' + pct + '%;background:' + (e.color || colorVar || 'var(--brand)') + ';border-radius:999px"></div>' +
+        '  </div>' +
+        '</div>'
+      );
+    }).join('') + '</div>';
+  }
+
+  function _renderStackedFpSvg(buckets) {
+    if (!buckets || !buckets.length) {
+      return '<div class="p-subtle" style="font-size:12px">Sem dados no período.</div>';
+    }
+    var maxTot = Math.max.apply(null, buckets.map(function (b) { return (b.ok || 0) + (b.err || 0); }).concat([1]));
+    var w = 320, h = 104, plotH = 74;
+    var n = buckets.length;
+    var bw = Math.max(12, Math.min(30, Math.floor((w - 20) / n) - 5));
+    var step = n > 1 ? Math.floor((w - 20 - bw) / (n - 1)) : 0;
+    var labelEvery = n > 7 ? Math.ceil(n / 5) : 1;
+    var cols = buckets.map(function (b, i) {
+      var ok = Number(b.ok || 0);
+      var err = Number(b.err || 0);
+      var tot = ok + err;
+      var totH = Math.max(4, Math.round((tot / maxTot) * (plotH - 6)));
+      var errH = err > 0 ? Math.max(3, Math.round((err / Math.max(1, tot)) * totH)) : 0;
+      var okH = Math.max(0, totH - errH);
+      var xp = n === 1 ? Math.floor((w - bw) / 2) : (10 + i * step);
+      var yOk = plotH - okH + 6;
+      var yErr = yOk - errH;
+      var fpPct = tot > 0 ? Math.round((ok / tot) * 100) : 100;
+      var tip = core.esc(b.label) + ': ' + ok + ' de 1ª, ' + err + ' com ajuste (' + fpPct + '% ok)';
+      var lbl = (i === 0 || i === n - 1 || i % labelEvery === 0)
+        ? '<text x="' + (xp + bw / 2) + '" y="' + (h - 4) + '" text-anchor="middle" font-size="9" fill="var(--ink-3)">' + core.esc(String(b.short || b.label).slice(0, 6)) + '</text>'
+        : '';
+      return (
+        '<g><title>' + tip + '</title>' +
+        (okH > 0 ? '<rect x="' + xp + '" y="' + yOk + '" width="' + bw + '" height="' + okH + '" rx="3" fill="var(--ok)" opacity="0.85" />' : '') +
+        (errH > 0 ? '<rect x="' + xp + '" y="' + yErr + '" width="' + bw + '" height="' + errH + '" rx="3" fill="var(--warn)" opacity="0.9" />' : '') +
+        lbl + '</g>'
+      );
+    }).join('');
+    return (
+      '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;height:104px;display:block">' + cols + '</svg>' +
+      '<div class="p-row p-subtle" style="gap:12px;font-size:11.5px">' +
+      '  <span><span style="color:var(--ok)">●</span> 1ª tentativa</span>' +
+      '  <span><span style="color:var(--warn)">●</span> Com ajuste / erro</span>' +
+      '</div>'
+    );
+  }
+
+  function _renderExpandedCharts(root, rawRows) {
+    var byModelEl = root.querySelector('#hist-chart-by-model');
+    var byProjEl = root.querySelector('#hist-chart-by-project');
+    var byArchEl = root.querySelector('#hist-chart-by-arch');
+    var fpTrendEl = root.querySelector('#hist-chart-fp-trend');
+    if (!byModelEl && !byProjEl && !byArchEl && !fpTrendEl) return;
+
+    var mMap = {}, pMap = {}, aMap = {}, tMap = {};
+    rawRows.forEach(function (r) {
+      var q = Number(r.quota_pct_5h || 0);
+      var u = Number(r.total_usd || r.usd_equivalent || 0);
+      var isErr = Boolean(Number(r.tool_error_count || 0) > 0 || Number(r.user_correction_flag || 0) > 0);
+
+      var mid = String(r.model_id || 'desconhecido');
+      if (!mMap[mid]) mMap[mid] = { q: 0, u: 0, n: 0, ok: 0 };
+      mMap[mid].q += q; mMap[mid].u += u; mMap[mid].n++; if (!isErr) mMap[mid].ok++;
+
+      var proj = String(r.repo_name || r.project_name || 'Sem projeto');
+      if (!pMap[proj]) pMap[proj] = { q: 0, u: 0, n: 0 };
+      pMap[proj].q += q; pMap[proj].u += u; pMap[proj].n++;
+
+      var arch = String(r.task_archetype || 'code_edit');
+      if (!aMap[arch]) aMap[arch] = { q: 0, u: 0, n: 0, err: 0 };
+      aMap[arch].q += q; aMap[arch].u += u; aMap[arch].n++; if (isErr) aMap[arch].err++;
+
+      var bk = _bucketKey(r.started_at || r.ended_at, periodKey) || 'hoje';
+      if (!tMap[bk]) tMap[bk] = { ok: 0, err: 0 };
+      if (isErr) tMap[bk].err++; else tMap[bk].ok++;
+    });
+
+    if (byModelEl) {
+      var mList = Object.keys(mMap).map(function (k) {
+        var v = mMap[k];
+        var fp = v.n ? Math.round((v.ok / v.n) * 100) : 100;
+        return {
+          label: core.modelLabel(k),
+          val: v.q > 0 ? v.q : v.u,
+          rightHtml: '<strong>' + (v.q > 0 ? core.fmtQuota(v.q) : core.fmtUsd(v.u)) + '</strong> · ' + v.n + ' tar · ' + fp + '% ok'
+        };
+      }).sort(function (a, b) { return b.val - a.val; }).slice(0, 6);
+      byModelEl.innerHTML = _renderHorizontalBars(mList, 'var(--brand)');
+    }
+
+    if (byProjEl) {
+      var pList = Object.keys(pMap).map(function (k) {
+        var v = pMap[k];
+        return {
+          label: k,
+          val: v.q > 0 ? v.q : v.u,
+          rightHtml: '<strong>' + (v.q > 0 ? core.fmtQuota(v.q) : core.fmtUsd(v.u)) + '</strong> · ' + core.fmtUsd(v.u) + ' · ' + v.n + ' tar'
+        };
+      }).sort(function (a, b) { return b.val - a.val; }).slice(0, 6);
+      byProjEl.innerHTML = _renderHorizontalBars(pList, 'var(--pred)');
+    }
+
+    if (byArchEl) {
+      var aList = Object.keys(aMap).map(function (k) {
+        var v = aMap[k];
+        var errPct = v.n ? Math.round((v.err / v.n) * 100) : 0;
+        return {
+          label: copy.humanizeArchetype(k),
+          val: v.n,
+          color: errPct >= 30 ? 'var(--warn)' : 'var(--ok)',
+          rightHtml: '<strong>' + v.n + ' tar</strong> · ' + (v.q > 0 ? core.fmtQuota(v.q) : core.fmtUsd(v.u)) + (errPct > 0 ? (' · ' + errPct + '% ajuste') : '')
+        };
+      }).sort(function (a, b) { return b.val - a.val; }).slice(0, 6);
+      byArchEl.innerHTML = _renderHorizontalBars(aList, 'var(--ok)');
+    }
+
+    if (fpTrendEl) {
+      var keys = Object.keys(tMap).sort().slice(-10);
+      var buckets = keys.map(function (k) { return { label: k, short: k, ok: tMap[k].ok, err: tMap[k].err }; });
+      fpTrendEl.innerHTML = _renderStackedFpSvg(buckets);
+    }
+  }
+
+  function _renderGroupDetailHtml(g) {
+    var steps = Array.isArray(g.checklist_steps) ? g.checklist_steps : [];
+    var unassigned = Array.isArray(g.unassigned_tasks) ? g.unassigned_tasks : [];
+    var archs = Array.isArray(g.archetypes) && g.archetypes.length
+      ? g.archetypes.map(function (a) { return '<span class="p-pill p-pill-neutral">' + core.esc(copy.humanizeArchetype(a)) + '</span>'; }).join(' ')
+      : '';
+    var qWk = Number(g.quota_pct_weekly || 0);
+    var metaHtml =
+      '<div class="p-row-between" style="flex-wrap:wrap;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--line)">' +
+      '  <div class="p-row" style="gap:6px;flex-wrap:wrap">' +
+      '    <span class="p-subtle" style="font-size:11.5px">Arquétipos:</span>' + (archs || '<span class="p-subtle">—</span>') +
+      '  </div>' +
+      '  <div class="p-subtle tabular" style="font-size:11.5px">' +
+      g.task_count + ' turno(s)' +
+      (steps.length ? (' · ' + steps.length + ' etapa(s) do checklist') : '') +
+      (qWk > 0 ? (' · Semanal: -' + qWk.toFixed(1) + '%') : '') +
+      '  </div>' +
+      '</div>';
+
+    var stepsHtml = '';
+    if (steps.length) {
+      stepsHtml = '<div class="p-stack-xs" style="margin-top:8px"><div class="p-subtle" style="font-size:11.5px;font-weight:600">Etapas do checklist</div>' +
+        steps.map(function (st) {
+          var sKey = String(g.group_key) + ':s:' + String(st.checklist_step_id);
+          var isStepOpen = Boolean(expandedSteps[sKey]);
+          var sTasks = Array.isArray(st.tasks) ? st.tasks : [];
+          var sArchs = Array.isArray(st.archetypes) ? st.archetypes.map(copy.humanizeArchetype).join(', ') : '';
+          var sMods = Array.isArray(st.models) && st.models.length ? st.models.map(core.modelLabel).join(' + ') : '—';
+          var sFbAttrs = 'data-fb-scope="checklist" data-fb-step="' + core.esc(st.checklist_step_id) + '"';
+          var sFb = _fbButtonHtml(sFbAttrs, 1, st.effective_rating, st.rating_source) + ' ' +
+                    _fbButtonHtml(sFbAttrs, -1, st.effective_rating, st.rating_source);
+          var childTasksHtml = '';
+          if (isStepOpen && sTasks.length) {
+            childTasksHtml = '<div class="p-stack-xs" style="margin-top:6px;padding-left:18px;border-left:2px solid var(--line)">' +
+              sTasks.map(function (ct) { return _renderMiniTaskRow(ct); }).join('') +
+              '</div>';
+          }
+          return (
+            '<div class="p-panel p-panel-compact" style="background:var(--surface-2);padding:8px 10px">' +
+            '  <div class="p-row-between" style="gap:8px;flex-wrap:wrap">' +
+            '    <div class="p-row" style="gap:6px;flex:1;min-width:200px">' +
+            (sTasks.length ? ('<button type="button" class="p-link-btn" data-toggle-step="' + core.esc(sKey) + '" style="font-size:12px;padding:0 4px">' + (isStepOpen ? '▾' : '▸') + '</button>') : '<span class="p-subtle" style="padding:0 4px">·</span>') +
+            '      <strong style="font-size:12.5px">' + core.esc(st.title || ('Etapa #' + st.checklist_step_id)) + '</strong>' +
+            (sArchs ? (' <span class="p-pill p-pill-neutral">' + core.esc(sArchs) + '</span>') : '') +
+            '    </div>' +
+            '    <div class="p-row tabular" style="gap:8px;font-size:12px">' +
+            '      <span class="p-muted">' + core.esc(sMods) + '</span>' +
+            '      <span>' + _quotaCellHtml(Number(st.quota_pct_5h || 0), Number(st.total_usd || 0), g.quota_pool, Number(g.quota_usd_per_1pct || 0)) + '</span>' +
+            '      <span class="p-row" style="gap:4px">' + sFb + '</span>' +
+            '    </div>' +
+            '  </div>' +
+            childTasksHtml +
+            '</div>'
+          );
+        }).join('') + '</div>';
+    }
+
+    var unassignedHtml = '';
+    if (unassigned.length) {
+      unassignedHtml = '<div class="p-stack-xs" style="margin-top:8px"><div class="p-subtle" style="font-size:11.5px;font-weight:600">' +
+        (steps.length ? 'Turnos fora do checklist' : 'Turnos / Subtarefas executadas') +
+        '</div>' + unassigned.map(function (ut) { return _renderMiniTaskRow(ut); }).join('') + '</div>';
+    }
+
+    return '<tr class="hist-detail-row"><td colspan="6" style="background:var(--surface-1);padding:10px 14px 12px 28px">' +
+      metaHtml + stepsHtml + unassignedHtml +
+      '</td></tr>';
+  }
+
+  function _renderMiniTaskRow(t) {
+    var dt = core.fmtSpDateTime(t.started_at || t.ended_at || '');
+    var arch = copy.humanizeArchetype(t.task_archetype || 'code_edit');
+    var mod = core.modelLabel(t.model_id || '');
+    var dur = Number(t.duration_sec || 0);
+    var durStr = dur >= 60 ? (Math.round(dur / 60) + 'm') : (Math.round(dur) + 's');
+    var errs = Number(t.tool_error_count || 0);
+    var calls = Number(t.inference_calls || 1);
+    var title = t.checklist_step_title || t.effective_prompt || t.prompt_preview || arch;
+    var fbAttrs = 'data-fb-scope="task" data-fb-id="' + core.esc(t.id || '') + '"';
+    var fb = _fbButtonHtml(fbAttrs, 1, t.effective_rating, t.rating_source) + ' ' +
+             _fbButtonHtml(fbAttrs, -1, t.effective_rating, t.rating_source);
+    return (
+      '<div class="p-row-between" style="gap:8px;padding:5px 8px;border-radius:6px;background:var(--surface-2);font-size:12px;flex-wrap:wrap">' +
+      '  <div class="p-row" style="gap:6px;flex:1;min-width:200px">' +
+      '    <span class="p-subtle">' + core.esc(dt) + '</span>' +
+      '    <span class="p-pill p-pill-neutral">' + core.esc(arch) + '</span>' +
+      '    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px" title="' + core.esc(title) + '">' + core.esc(title) + '</span>' +
+      '  </div>' +
+      '  <div class="p-row tabular" style="gap:8px">' +
+      '    <span class="p-muted">' + core.esc(mod) + ' · ' + calls + 'x · ' + durStr + '</span>' +
+      (errs > 0 ? ('<span class="p-pill p-pill-warn">' + errs + ' erro' + (errs > 1 ? 's' : '') + '</span>') : '') +
+      '    <span>' + _quotaCellHtml(Number(t.quota_pct_5h || 0), Number(t.total_usd || 0), t.quota_pool, Number(t.quota_usd_per_1pct || 0)) + '</span>' +
+      '    <span class="p-row" style="gap:4px">' + fb + '</span>' +
+      '  </div>' +
+      '</div>'
+    );
+  }
+
+  function _renderTaskDetailHtml(t) {
+    var promptFull = t.effective_prompt || t.prompt_preview || t.checklist_step_title || '—';
+    var arch = copy.humanizeArchetype(t.task_archetype || 'code_edit');
+    var dur = Number(t.duration_sec || 0);
+    var durStr = dur >= 60 ? ((dur / 60).toFixed(1) + ' min') : (Math.round(dur) + ' s');
+    var peakCtx = Number(t.peak_context_tokens || 0);
+    var calls = Number(t.inference_calls || 1);
+    var errs = Number(t.tool_error_count || 0);
+    var rate = Number(t.quota_usd_per_1pct || 0);
+    return (
+      '<tr class="hist-detail-row"><td colspan="6" style="background:var(--surface-1);padding:10px 14px 12px 28px">' +
+      '  <div class="p-stack-xs" style="font-size:12px">' +
+      '    <div><strong>Resumo da tarefa:</strong> <span class="p-muted">' + core.esc(promptFull) + '</span></div>' +
+      '    <div class="p-row tabular" style="gap:12px;flex-wrap:wrap;color:var(--ink-2)">' +
+      '      <span>Tipo: <strong>' + core.esc(arch) + '</strong></span>' +
+      '      <span>Chamadas: <strong>' + calls + '</strong></span>' +
+      '      <span>Duração: <strong>' + durStr + '</strong></span>' +
+      (peakCtx > 0 ? ('<span>Pico de contexto: <strong>' + (peakCtx / 1000).toFixed(1) + 'k</strong></span>') : '') +
+      '      <span>Erros de ferramenta: <strong>' + errs + '</strong></span>' +
+      (rate > 0 ? ('<span>Conversão atual: <strong>~$' + rate.toFixed(2) + ' / 1% cota 5h</strong></span>') : '') +
+      '    </div>' +
+      '  </div>' +
+      '</td></tr>'
     );
   }
 
@@ -2940,7 +3537,7 @@
     var baseItems = (groupMode === 'grouped' && rawGroups.length) ? rawGroups : rawRows;
     var items = searchQuery
       ? baseItems.filter(function (t) {
-          var hay = ((t.prompt_title || '') + ' ' + (t.checklist_step_title || '') + ' ' + (t.project_name || '') + ' ' + (t.chat_label || '') + ' ' + (t.model_id || '')).toLowerCase();
+          var hay = ((t.prompt_title || '') + ' ' + (t.checklist_step_title || '') + ' ' + (t.project_name || '') + ' ' + (t.repo_name || '') + ' ' + (t.chat_label || '') + ' ' + (t.model_id || '')).toLowerCase();
           return hay.indexOf(searchQuery) >= 0;
         })
       : baseItems;
@@ -2964,50 +3561,72 @@
     var months = Array.isArray(lt.months) && lt.months.length ? lt.months : Array.isArray(state.monthly_rollups) ? state.monthly_rollups : [];
     var sum = ex.summary || {};
     var totH = sum.total_hours != null ? Number(sum.total_hours) : Number((state.kpis && state.kpis.total_active_hours) || 0);
+    var totQ5 = sum.total_quota_5h_pct != null ? Number(sum.total_quota_5h_pct) : 0;
     var totSav = sum.total_savings_usd != null ? Number(sum.total_savings_usd) : Number((state.kpis && state.kpis.total_savings_usd) || 0);
     var totSavQ = sum.total_savings_quota_pct_5h != null ? Number(sum.total_savings_quota_pct_5h) : Number((state.kpis && state.kpis.total_savings_quota_pct_5h) || 0);
+    var fpRate = sum.first_pass_rate != null ? Math.round(Number(sum.first_pass_rate) * 100) : null;
 
     var elH = root.querySelector('#hist-hours-total');
-    if (elH) elH.textContent = totH.toFixed(1) + 'h';
+    if (elH) elH.textContent = (totQ5 > 0 ? (core.fmtQuota(totQ5) + ' · ') : '') + totH.toFixed(1) + 'h';
     var elS = root.querySelector('#hist-savings-total');
     if (elS) elS.textContent = totSavQ > 0 ? (core.fmtQuota(totSavQ) + ' · ' + core.fmtUsd(totSav)) : core.fmtUsd(totSav);
 
-    var chartHours = root.querySelector('#hist-chart-hours');
-    var chartSavings = root.querySelector('#hist-chart-savings');
-    var hSeries = months.map(function (m) { return { label: m.month_key || '', val: m.total_hours || 0 }; });
-    var sSeries = months.map(function (m) { return { label: m.month_key || '', val: m.total_savings_usd || 0 }; });
-    if (hSeries.length < 2 && rawRows.length) {
-      var byDay = {};
-      rawRows.forEach(function (r) {
-        var day = String(r.started_at || r.ended_at || '').slice(0, 10) || 'hoje';
-        if (!byDay[day]) byDay[day] = { h: 0, s: 0 };
-        byDay[day].h += Number(r.duration_sec || 0) / 3600;
-        byDay[day].s += Number(r.savings_usd || 0);
+    // Build period-reactive time series from filtered rawRows (fallback to months for 6m/12m)
+    var hSeries = [];
+    var sSeries = [];
+    var useMonths = (periodKey === '6m' || periodKey === '12m') && months.length >= 2;
+    if (useMonths) {
+      hSeries = months.map(function (m) {
+        return { label: m.month_key || '', short: String(m.month_key || '').slice(5), val: Number(m.total_hours || 0), extra: (m.task_count || 0) + ' tar' };
       });
-      var days = Object.keys(byDay).sort().slice(-6);
-      if (days.length) {
-        hSeries = days.map(function (d) { return { label: d, val: Math.max(0.1, byDay[d].h) }; });
-        sSeries = days.map(function (d) { return { label: d, val: byDay[d].s }; });
-      }
+      sSeries = months.map(function (m) {
+        return { label: m.month_key || '', short: String(m.month_key || '').slice(5), val: Number(m.total_savings_usd || 0) };
+      });
+    } else if (rawRows.length) {
+      var byBucket = {};
+      rawRows.forEach(function (r) {
+        var bk = _bucketKey(r.started_at || r.ended_at, periodKey) || 'hoje';
+        if (!byBucket[bk]) byBucket[bk] = { q: 0, h: 0, sq: 0, su: 0, n: 0 };
+        byBucket[bk].q += Number(r.quota_pct_5h || 0);
+        byBucket[bk].h += Number(r.duration_sec || 0) / 3600;
+        byBucket[bk].sq += Number(r.savings_quota_pct_5h || 0);
+        byBucket[bk].su += Number(r.savings_usd_vs_baseline || 0);
+        byBucket[bk].n++;
+      });
+      var bKeys = Object.keys(byBucket).sort().slice(-10);
+      hSeries = bKeys.map(function (k) {
+        var b = byBucket[k];
+        return { label: k, short: k, val: b.q > 0 ? b.q : Math.max(0.1, b.h), extra: b.h.toFixed(1) + 'h · ' + b.n + ' tar' };
+      });
+      sSeries = bKeys.map(function (k) {
+        var b = byBucket[k];
+        return { label: k, short: k, val: b.sq > 0 ? b.sq : b.su };
+      });
     }
+
+    var chartHours = root.querySelector('#hist-chart-hours');
     if (chartHours) {
-      chartHours.innerHTML = _renderBarsSvg(hSeries);
+      var hUnit = (!useMonths && totQ5 > 0) ? '% cota' : 'h';
+      chartHours.innerHTML = _renderBarsSvg(hSeries, hUnit);
     }
+    var chartSavings = root.querySelector('#hist-chart-savings');
     if (chartSavings) {
       var cum = 0;
-      chartSavings.innerHTML = _renderLineSvg(sSeries.map(function (m) { cum += Number(m.val || 0); return { label: m.label, val: cum }; }));
+      var sUnit = (!useMonths && totSavQ > 0) ? '% cota' : ' USD';
+      chartSavings.innerHTML = _renderLineSvg(sSeries.map(function (m) { cum += Number(m.val || 0); return { label: m.label, short: m.short, val: cum }; }), sUnit);
     }
+
     var chartMix = root.querySelector('#hist-chart-mix');
     var mixTotalEl = root.querySelector('#hist-mix-total');
     if (chartMix) {
       var tc = { T1: 0, T2: 0, T3: 0, T4: 0 };
-      if (months.length) {
+      if (rawRows.length) {
+        rawRows.forEach(function (r) { var t = r.tier || 'T2'; if (tc[t] !== undefined) tc[t]++; });
+      } else if (months.length) {
         months.forEach(function (m) {
           var c = m.tier_counts || {};
           tc.T1 += Number(c.T1 || 0); tc.T2 += Number(c.T2 || 0); tc.T3 += Number(c.T3 || 0); tc.T4 += Number(c.T4 || 0);
         });
-      } else {
-        rawRows.forEach(function (r) { var t = r.tier || 'T2'; if (tc[t] !== undefined) tc[t]++; });
       }
       var totT = tc.T1 + tc.T2 + tc.T3 + tc.T4;
       if (totT > 0) {
@@ -3015,16 +3634,16 @@
         var p2 = Math.round((tc.T2 / totT) * 100);
         var p3 = Math.round((tc.T3 / totT) * 100);
         var p4 = Math.max(0, 100 - p1 - p2 - p3);
-        if (mixTotalEl) mixTotalEl.textContent = (p2 + p3 + p4) + '% eficientes';
+        if (mixTotalEl) mixTotalEl.textContent = fpRate != null ? (fpRate + '% de 1ª') : ((p2 + p3 + p4) + '% eficientes');
         chartMix.innerHTML =
-          '<div class="p-stack-sm" style="padding-top:8px">' +
+          '<div class="p-stack-sm" style="padding-top:10px">' +
           '  <div class="p-mix-bar">' +
-          (p1 ? '<div style="width:' + p1 + '%;background:var(--pred)" title="Máxima capacidade"></div>' : '') +
-          (p2 ? '<div style="width:' + p2 + '%;background:var(--brand)" title="Equilibrado"></div>' : '') +
-          (p3 ? '<div style="width:' + p3 + '%;background:var(--ok)" title="Rápido"></div>' : '') +
-          (p4 ? '<div style="width:' + p4 + '%;background:var(--ink-3)" title="Ultra leve"></div>' : '') +
+          (p1 ? '<div style="width:' + p1 + '%;background:var(--pred)" title="Máxima capacidade (' + p1 + '%)"></div>' : '') +
+          (p2 ? '<div style="width:' + p2 + '%;background:var(--brand)" title="Equilibrado (' + p2 + '%)"></div>' : '') +
+          (p3 ? '<div style="width:' + p3 + '%;background:var(--ok)" title="Rápido (' + p3 + '%)"></div>' : '') +
+          (p4 ? '<div style="width:' + p4 + '%;background:var(--ink-3)" title="Ultra leve (' + p4 + '%)"></div>' : '') +
           '  </div>' +
-          '  <div class="p-row p-subtle" style="gap:10px;font-size:12px">' +
+          '  <div class="p-row p-subtle" style="gap:10px;font-size:11.5px;flex-wrap:wrap">' +
           '    <span><span style="color:var(--brand)">●</span> Equil. ' + p2 + '%</span>' +
           '    <span><span style="color:var(--ok)">●</span> Rápido ' + p3 + '%</span>' +
           '    <span><span style="color:var(--pred)">●</span> Máx ' + p1 + '%</span>' +
@@ -3036,9 +3655,14 @@
       }
     }
 
+    if (chartsExpanded) {
+      _renderExpandedCharts(root, rawRows);
+    }
+
     var sub = root.querySelector('#hist-table-sub');
     if (sub) {
-      sub.textContent = items.length + ' registro(s) exibido(s) · ' + (groupMode === 'grouped' ? 'Agrupado por tarefa' : 'Lista detalhada');
+      sub.textContent = items.length + ' registro(s) exibido(s) · ' +
+        (groupMode === 'grouped' ? 'Agrupado por tarefa (clique na linha para abrir etapas e subtarefas)' : 'Lista detalhada (clique na linha para ver detalhes)');
     }
 
     var tbody = root.querySelector('#hist-tbody');
@@ -3048,7 +3672,9 @@
       } else {
         tbody.innerHTML = items.slice(0, 60).map(function (t) {
           var isGroup = Boolean(t.group_key);
-          var tid = core.esc(t.id || t.task_id || '');
+          var gKey = String(t.group_key || '');
+          var tKey = String(t.id || t.task_id || '');
+          var isOpen = isGroup ? Boolean(expandedGroups[gKey]) : Boolean(expandedTasks[tKey]);
           var dt = core.fmtSpDateTime(t.started_at || t.ended_at || '');
           var proj = t.repo_name || t.project_name || core.accountLabel(state, t.account_id || '');
           var chatLbl = t.chat_label && t.chat_label !== proj ? (' · ' + t.chat_label) : '';
@@ -3062,21 +3688,34 @@
           var resPill = isErr ? '<span class="p-pill p-pill-warn">Com ajuste</span>' : '<span class="p-pill p-pill-ok">1ª tentativa</span>';
           var subCnt = Number(t.subagent_count || 0);
           var subBadge = subCnt > 0
-            ? ' <span class="p-pill p-pill-brand">+' + subCnt + ' subagente' + (subCnt > 1 ? 's' : '') + '</span>'
-            : ' <span class="p-pill p-pill-neutral">Só principal</span>';
-          return (
-            '<tr>' +
-            '<td class="p-muted">' + core.esc(dt) + '</td>' +
+            ? ' <span class="p-pill p-pill-brand">+' + subCnt + ' sub</span>'
+            : '';
+          var countBadges = '';
+          if (isGroup) {
+            var parts = [];
+            if (Number(t.checklist_count || 0) > 0) parts.push(t.checklist_count + ' etapa' + (t.checklist_count > 1 ? 's' : ''));
+            if (Number(t.task_count || 0) > 1) parts.push(t.task_count + ' turnos');
+            if (parts.length) countBadges = ' <span class="p-pill p-pill-neutral">' + core.esc(parts.join(' · ')) + '</span>';
+          }
+          var fbAttrs = isGroup
+            ? ('data-fb-scope="prompt" data-fb-conv="' + core.esc(t.conversation_id || '') + '" data-fb-rseq="' + core.esc(t.root_task_seq || 0) + '"')
+            : ('data-fb-scope="task" data-fb-id="' + core.esc(tKey) + '"');
+          var fbHtml = _fbButtonHtml(fbAttrs, 1, t.effective_rating, t.rating_source) + ' ' +
+                       _fbButtonHtml(fbAttrs, -1, t.effective_rating, t.rating_source);
+          var toggleAttr = isGroup
+            ? ('data-toggle-group="' + core.esc(gKey) + '"')
+            : ('data-toggle-task="' + core.esc(tKey) + '"');
+          var mainRow =
+            '<tr ' + toggleAttr + ' style="cursor:pointer">' +
+            '<td class="p-muted"><span style="display:inline-block;width:14px;color:var(--ink-3)">' + (isOpen ? '▾' : '▸') + '</span>' + core.esc(dt) + '</td>' +
             '<td><strong>' + core.esc(proj) + '</strong><span class="p-subtle">' + core.esc(chatLbl) + '</span></td>' +
-            '<td>' + core.esc(title) + '</td>' +
+            '<td>' + core.esc(title) + countBadges + '</td>' +
             '<td>' + core.esc(mod) + subBadge + '</td>' +
-            '<td><strong style="color:' + (qPct >= 2.5 ? 'var(--warn)' : 'var(--ink)') + '">' + (qPct > 0 ? '-' + qPct.toFixed(1) + '%' : core.fmtUsd(usd)) + '</strong>' + (qPct > 0 ? ' <span class="p-subtle">· ' + core.fmtUsd(usd) + '</span>' : '') + '</td>' +
-            '<td>' + resPill +
-            ' <button type="button" class="p-link-btn" data-fb-id="' + core.esc(t.id || '') + '" data-fb-val="1" aria-label="Útil">' + ((ns.icons && ns.icons.svg('thumbs-up', { size: 13 })) || '+1') + '</button>' +
-            ' <button type="button" class="p-link-btn" data-fb-id="' + core.esc(t.id || '') + '" data-fb-val="-1" aria-label="Ruim">' + ((ns.icons && ns.icons.svg('thumbs-down', { size: 13 })) || '-1') + '</button>' +
-            '</td>' +
-            '</tr>'
-          );
+            '<td>' + _quotaCellHtml(qPct, usd, t.quota_pool, Number(t.quota_usd_per_1pct || 0)) + '</td>' +
+            '<td><div class="p-row" style="gap:4px;flex-wrap:nowrap">' + resPill + ' ' + fbHtml + '</div></td>' +
+            '</tr>';
+          var detailRow = isOpen ? (isGroup ? _renderGroupDetailHtml(t) : _renderTaskDetailHtml(t)) : '';
+          return mainRow + detailRow;
         }).join('');
       }
     }
@@ -4271,7 +4910,7 @@
       '        </div>' +
       '        <div class="p-setting-row">' +
       '          <div><div style="font-size:12.5px;font-weight:600">Prioridade das recomendações</div><div class="p-subtle" style="font-size:12px">Equilíbrio entre economizar cota e qualidade</div></div>' +
-      '          <select class="p-select" id="set-lambdaProfile"><option value="frugal">Economizar cota</option><option value="balanced">Equilibrado</option><option value="quality">Máxima qualidade</option></select>' +
+      '          <select class="p-select" id="set-lambdaProfile"><option value="auto">Auto (inteligente)</option><option value="balanced">Equilibrado</option><option value="frugal">Economizar cota</option><option value="quality">Máxima qualidade</option></select>' +
       '        </div>' +
       '        <div class="p-setting-row">' +
       '          <div><div style="font-size:12.5px;font-weight:600">Abrir Popup HUD automaticamente</div><div class="p-subtle" style="font-size:12px">Inicia a janela flutuante junto com o Antigravity</div></div>' +
@@ -4344,10 +4983,26 @@
       '    </div>' +
       '    <div class="p-grid-2" style="gap:10px">' +
       '      <label class="p-field"><span>Provedor</span><select class="p-select" id="set-refiner-provider" aria-label="Provedor"><option value="ollama">Ollama (Local)</option><option value="gemini_api">Gemini API</option><option value="openai_compatible">OpenAI-compatible</option></select></label>' +
-      '      <label class="p-field"><span>Modelo</span><div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" style="flex:1" placeholder="qwen2.5:3b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div></label>' +
-      '      <label class="p-field"><span>Endereço (Ollama / OpenAI-compatible)</span><input class="p-input" id="set-refiner-endpoint" placeholder="127.0.0.1:11434" aria-label="Endereço" /></label>' +
-      '      <label class="p-field"><span>Variável de ambiente da API key (nuvem)</span><input class="p-input" id="set-refiner-apikey-env" placeholder="GEMINI_API_KEY" aria-label="Variável de ambiente da API key" /></label>' +
+      '      <label class="p-field"><span>Modelo</span><div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" style="flex:1" placeholder="qwen2.5:1.5b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div></label>' +
+      '      <label class="p-field" id="set-refiner-endpoint-wrap"><span>Endereço (Ollama / OpenAI-compatible)</span><input class="p-input" id="set-refiner-endpoint" placeholder="127.0.0.1:11434" aria-label="Endereço" /></label>' +
+      '      <div class="p-field" id="set-refiner-apikey-wrap" style="grid-column:1 / -1;display:none">' +
+      '        <div class="p-row-between" style="margin-bottom:4px">' +
+      '          <span id="set-refiner-apikey-label">API Key (Gemini API)</span>' +
+      '          <span id="set-refiner-apikey-badge" class="p-pill p-pill-neutral" style="font-size:11px">Não configurada</span>' +
+      '        </div>' +
+      '        <div class="p-row-nowrap" style="gap:8px">' +
+      '          <input type="password" class="p-input" id="set-refiner-apikey" style="flex:1" autocomplete="off" spellcheck="false" placeholder="Cole sua API key (fica oculta e protegida após salvar)" aria-label="API Key" />' +
+      '          <button type="button" class="p-btn p-btn-sm" id="set-refiner-apikey-clear" style="display:none">Remover chave</button>' +
+      '        </div>' +
+      '        <div id="set-refiner-apikey-status" class="p-subtle" style="font-size:11.5px;margin-top:4px">Salva localmente de forma protegida (criptografada no usuário do sistema) e nunca reexibida em texto plano.</div>' +
+      '      </div>' +
       '    </div>' +
+      '    <details id="set-refiner-adv-wrap" style="margin-top:2px;font-size:12px">' +
+      '      <summary class="p-subtle" style="cursor:pointer;user-select:none">Opções avançadas (variável de ambiente como fallback)</summary>' +
+      '      <div style="margin-top:8px;max-width:360px">' +
+      '        <label class="p-field"><span>Variável de ambiente da API key</span><input class="p-input" id="set-refiner-apikey-env" placeholder="GEMINI_API_KEY" aria-label="Variável de ambiente da API key" /></label>' +
+      '      </div>' +
+      '    </details>' +
       '  </section>' +
       '  <section class="p-panel p-stack" id="ajustes-advanced-slot" style="border-style:dashed;border-color:var(--border-strong)">' +
       '    <div class="p-row-between">' +
@@ -4365,14 +5020,101 @@
     );
   }
 
+  function _syncRefinerProviderUI(root, refinerState, userChanged) {
+    var provEl = root.querySelector('#set-refiner-provider');
+    var prov = String((provEl && provEl.value) || 'ollama').toLowerCase();
+    var endpointWrap = root.querySelector('#set-refiner-endpoint-wrap');
+    var apiKeyWrap = root.querySelector('#set-refiner-apikey-wrap');
+    var apiKeyLabel = root.querySelector('#set-refiner-apikey-label');
+    var apiKeyInput = root.querySelector('#set-refiner-apikey');
+    var apiKeyBadge = root.querySelector('#set-refiner-apikey-badge');
+    var apiKeyStatus = root.querySelector('#set-refiner-apikey-status');
+    var apiKeyClear = root.querySelector('#set-refiner-apikey-clear');
+    var advWrap = root.querySelector('#set-refiner-adv-wrap');
+    var modelEl = root.querySelector('#set-refiner-model');
+
+    var isGemini = prov === 'gemini_api';
+    var isCloud = isGemini || prov === 'openai_compatible';
+    if (endpointWrap) endpointWrap.style.display = isGemini ? 'none' : '';
+    if (apiKeyWrap) apiKeyWrap.style.display = isCloud ? '' : 'none';
+    if (advWrap) advWrap.style.display = isCloud ? '' : 'none';
+    if (apiKeyLabel) {
+      apiKeyLabel.textContent = isGemini ? 'API Key (Gemini API)' : 'API Key (OpenAI-compatible · opcional)';
+    }
+    if (modelEl) {
+      modelEl.placeholder = isGemini ? 'gemini-2.5-flash' : (prov === 'openai_compatible' ? 'gpt-4o-mini' : 'qwen2.5:1.5b');
+      if (userChanged) {
+        var curModel = String(modelEl.value || '').trim().toLowerCase();
+        if (isGemini && (!curModel || curModel.indexOf('qwen') === 0 || curModel.indexOf('llama') === 0)) {
+          modelEl.value = 'gemini-2.5-flash';
+        } else if (prov === 'ollama' && (!curModel || curModel.indexOf('gemini-') === 0)) {
+          modelEl.value = 'qwen2.5:1.5b';
+        }
+      }
+    }
+
+    var ref = refinerState || {};
+    var hasKey = Boolean(ref.hasApiKey);
+    var hint = String(ref.apiKeyHint || '');
+    var storage = String(ref.apiKeyStorage || 'none');
+    var envName = String(ref.apiKeyEnvVar || 'GEMINI_API_KEY');
+    var envPresent = Boolean(ref.envKeyPresent);
+
+    if (apiKeyClear) apiKeyClear.style.display = hasKey ? '' : 'none';
+    if (apiKeyInput) {
+      apiKeyInput.placeholder = hasKey
+        ? ('Chave salva (' + (hint || '••••') + ') — cole outra para substituir')
+        : (isGemini ? 'Cole sua chave Gemini API (ex: AIza...)' : 'Cole sua API key (fica oculta após salvar)');
+    }
+    if (apiKeyBadge) {
+      if (hasKey) {
+        apiKeyBadge.textContent = 'Chave salva · oculta';
+        apiKeyBadge.className = 'p-pill p-pill-ok';
+      } else if (envPresent) {
+        apiKeyBadge.textContent = 'Via ' + envName;
+        apiKeyBadge.className = 'p-pill p-pill-ok';
+      } else {
+        apiKeyBadge.textContent = 'Não configurada';
+        apiKeyBadge.className = 'p-pill p-pill-warn';
+      }
+    }
+    if (apiKeyStatus) {
+      if (hasKey) {
+        var protLabel = storage === 'dpapi' ? 'protegida via criptografia do sistema (DPAPI)' : 'protegida localmente';
+        apiKeyStatus.textContent = 'Chave ativa (' + (hint || '••••') + ') · ' + protLabel + '. Nunca é reexibida em texto plano.';
+      } else if (envPresent) {
+        apiKeyStatus.textContent = 'Detectada na variável de ambiente ' + envName + '. Você também pode colar uma chave acima para sobrescrever.';
+      } else {
+        apiKeyStatus.textContent = 'Cole sua API key acima e clique em Salvar IA. Ela fica oculta e protegida localmente.';
+      }
+    }
+  }
+
   function _collectSettingsPayload(root, ctx) {
     var curNotif = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
     var curPred = (ctx.state && ctx.state.settings && ctx.state.settings.predictor) || {};
     var hotkeyVal = String((root.querySelector('#set-globalHotkey') || {}).value || '').trim();
     var soundPreset = (root.querySelector('#set-soundPreset') || {}).value || 'soft';
+    var typedApiKey = String((root.querySelector('#set-refiner-apikey') || {}).value || '').trim();
+    var refinerPatch = Object.assign({}, curPred.llmRefiner || {}, {
+      enabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked),
+      provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
+      endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
+      model: (root.querySelector('#set-refiner-model') || {}).value || '',
+      apiKeyEnvVar: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
+    });
+    delete refinerPatch.hasApiKey;
+    delete refinerPatch.apiKeyStorage;
+    delete refinerPatch.envKeyPresent;
+    delete refinerPatch.clearApiKey;
+    if (typedApiKey) {
+      refinerPatch.apiKey = typedApiKey;
+    } else {
+      delete refinerPatch.apiKey;
+    }
     return {
       themeMode: (root.querySelector('#set-themeMode') || {}).value || 'auto',
-      lambdaProfile: (root.querySelector('#set-lambdaProfile') || {}).value || 'balanced',
+      lambdaProfile: (root.querySelector('#set-lambdaProfile') || {}).value || 'auto',
       inlineFooterMode: (root.querySelector('#set-inlineFooterMode') || {}).value || 'alerts_only',
       autoLaunchPopup: Boolean((root.querySelector('#set-autoLaunchPopup') || {}).checked),
       globalHotkeyEnabled: Boolean(hotkeyVal),
@@ -4396,13 +5138,7 @@
         })
       }),
       predictor: Object.assign({}, curPred, {
-        llmRefiner: Object.assign({}, curPred.llmRefiner || {}, {
-          enabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked),
-          provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
-          endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
-          model: (root.querySelector('#set-refiner-model') || {}).value || '',
-          apiKeyEnvVar: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
-        })
+        llmRefiner: refinerPatch
       })
     };
   }
@@ -4414,12 +5150,37 @@
       if (ctx.applyTheme) ctx.applyTheme(payload.themeMode);
       if (!ctx.transport || !ctx.transport.updateSettings) return;
       ctx.transport.updateSettings(payload).then(function () {
+        var keyEl = root.querySelector('#set-refiner-apikey');
+        if (keyEl) keyEl.value = '';
         if (ctx.showToast) ctx.showToast({ title: title, body: 'Aplicadas no Dashboard, Side Panel e Popup.', tone: 'ok' });
         ctx.refresh();
       }).catch(function () {
-        if (ctx.showToast) ctx.showToast('Erro ao salvar preferências', 'danger');
+        if (ctx.showToast) ctx.showToast({ title: 'Erro ao salvar preferências', body: 'Tente novamente em instantes.', tone: 'danger' });
       });
     };
+
+    var provSel = root.querySelector('#set-refiner-provider');
+    if (provSel) {
+      provSel.addEventListener('change', function () {
+        var curRef = (ctx.state && ctx.state.settings && ctx.state.settings.predictor && ctx.state.settings.predictor.llmRefiner) || {};
+        _syncRefinerProviderUI(root, curRef, true);
+      });
+    }
+
+    var clearKeyBtn = root.querySelector('#set-refiner-apikey-clear');
+    if (clearKeyBtn) {
+      clearKeyBtn.addEventListener('click', function () {
+        if (!ctx.transport || !ctx.transport.updateSettings) return;
+        ctx.transport.updateSettings({ predictor: { llmRefiner: { clearApiKey: true } } }).then(function () {
+          var keyEl = root.querySelector('#set-refiner-apikey');
+          if (keyEl) keyEl.value = '';
+          if (ctx.showToast) ctx.showToast({ title: 'API key removida', body: 'A chave salva localmente foi apagada.', tone: 'ok' });
+          ctx.refresh();
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast({ title: 'Erro ao remover chave', body: 'Não foi possível atualizar as configurações.', tone: 'danger' });
+        });
+      });
+    }
 
     var saveBtn = root.querySelector('#set-save-btn');
     if (saveBtn) saveBtn.addEventListener('click', function () { saveHandler('Preferências salvas'); });
@@ -4465,16 +5226,20 @@
     if (testRefiner) {
       testRefiner.addEventListener('click', function () {
         if (!ctx.transport || !ctx.transport.testLlmRefiner) return;
-        ctx.transport.testLlmRefiner({
+        var typedKey = String((root.querySelector('#set-refiner-apikey') || {}).value || '').trim();
+        var reqPayload = {
           provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
           endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
           model: (root.querySelector('#set-refiner-model') || {}).value || '',
-          api_key_env_var: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY',
-          apiKeyEnvVar: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
-        }).then(function (res) {
+          api_key_env_var: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
+        };
+        if (typedKey) {
+          reqPayload.api_key = typedKey;
+        }
+        ctx.transport.testLlmRefiner(reqPayload).then(function (res) {
           if (ctx.showToast) ctx.showToast({ title: res && res.ok ? 'Conexão OK' : 'Sem resposta', body: (res && (res.message || res.error)) || 'Teste concluído.', tone: res && res.ok ? 'ok' : 'warn' });
         }).catch(function () {
-          if (ctx.showToast) ctx.showToast('Falha ao testar conexão de IA', 'danger');
+          if (ctx.showToast) ctx.showToast({ title: 'Falha ao testar conexão de IA', body: 'Verifique o provedor, modelo e chave configurada.', tone: 'danger' });
         });
       });
     }
@@ -4492,7 +5257,7 @@
 
     var themeVal = s.themeMode || 'auto';
     setVal('set-themeMode', themeVal === 'system' ? 'auto' : themeVal);
-    setVal('set-lambdaProfile', s.lambdaProfile || 'balanced');
+    setVal('set-lambdaProfile', s.lambdaProfile || 'auto');
     setVal('set-inlineFooterMode', s.inlineFooterMode || 'alerts_only');
     setChk('set-autoLaunchPopup', s.autoLaunchPopup);
     setVal('set-globalHotkey', s.globalHotkey || 'Ctrl+Alt+P');
@@ -4520,6 +5285,7 @@
     setVal('set-refiner-endpoint', refiner.endpoint || '');
     setVal('set-refiner-model', refiner.model || '');
     setVal('set-refiner-apikey-env', refiner.apiKeyEnvVar || 'GEMINI_API_KEY');
+    _syncRefinerProviderUI(root, refiner, false);
 
     var ttlBadge = root.querySelector('#matrix-ttl-badge');
     if (ttlBadge && state.model_matrix_health) {

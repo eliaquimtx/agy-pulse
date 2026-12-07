@@ -113,6 +113,12 @@
     if (!win || typeof win !== 'object') {
       return { text: 'Sem dados ainda', tone: 'neutral' };
     }
+    if (win.blocked_by_weekly) {
+      return { text: 'Bloqueada (semanal 0%)', tone: 'danger' };
+    }
+    if (win.estimated_remaining_pct != null && Number(win.estimated_remaining_pct) <= 0) {
+      return { text: 'Esgotada (0%)', tone: 'danger' };
+    }
     const source = String(win.reset_source || '').toLowerCase();
     if (source === 'awaiting_first_drop') {
       return { text: 'Cheia (100%)', tone: 'ok' };

@@ -9,8 +9,10 @@ from datetime import datetime, timezone
 from core import orchestration, pricing, quota, taxonomy
 
 LAMBDA_PROFILES: dict[str, float] = {
-    "economic": 0.60,
-    "balanced": 0.35,
+    "frugal": 0.72,
+    "economic": 0.72,
+    "balanced": 0.48,
+    "quality": 0.15,
     "max_quality": 0.15,
 }
 

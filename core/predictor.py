@@ -705,7 +705,16 @@ def _model_success_posterior(
     model_id: str,
     tier: str,
 ) -> float:
-    """Read Beta posterior success probability from bandit_hierarchy_state, falling back to tier prior."""
+    """Empirical Bayes posterior success probability anchored on _TIER_PRIOR_SUCCESS.
+
+    Bandit rows start with an uninformative Beta(1, 1) prior, so raw alpha/(alpha+beta)
+    would penalize a low-sample T1 model with 2/2 successes down to ~73%. Subtracting the
+    uninformative prior (alpha-1, beta-1) and shrinking toward the tier prior with k=6
+    keeps small-sample T1 models accurate while still flagging genuine rework risks.
+    """
+    prior_pct = _TIER_PRIOR_SUCCESS.get(tier, 78.0)
+    p0 = _clamp(prior_pct / 100.0, 0.25, 0.98)
+    k_prior = 6.0
     try:
         row = conn.execute(
             """
@@ -718,12 +727,27 @@ def _model_success_posterior(
             (category, context_bucket, model_id, context_bucket),
         ).fetchone()
         if row is not None and int(row["n_samples"] or 0) > 0:
-            a = max(0.5, _safe_float(row["alpha"], 2.0))
+            n_samp = int(row["n_samples"] or 0)
+            a = max(0.5, _safe_float(row["alpha"], 1.0))
             b = max(0.5, _safe_float(row["beta"], 1.0))
-            return round(_clamp((a / (a + b)) * 100.0, 10.0, 99.0), 1)
+            if n_samp >= 10:
+                return round(_clamp((a / (a + b)) * 100.0, 10.0, 99.0), 1)
+            s_obs = max(0.0, a - 1.0)
+            f_obs = max(0.0, b - 1.0)
+            post = (s_obs + k_prior * p0) / (s_obs + f_obs + k_prior)
+            return round(_clamp(post * 100.0, 15.0, 99.0), 1)
     except sqlite3.OperationalError:
         pass
-    return _TIER_PRIOR_SUCCESS.get(tier, 75.0)
+    return prior_pct
+
+
+_EFFORT_OUTPUT_MULTIPLIERS: dict[str, float] = {
+    "low": 0.72,
+    "medium": 1.0,
+    "high": 1.32,
+    "xhigh": 1.68,
+    "max": 1.80,
+}
 
 
 def _prior_usd_for_spec(
@@ -737,6 +761,7 @@ def _prior_usd_for_spec(
         category, _CATEGORY_TOKEN_PRIORS["backend_logic"]
     )
     scale_mult = _SCALE_MULTIPLIERS.get(scale, 1.0)
+    effort_mult = _EFFORT_OUTPUT_MULTIPLIERS.get(str(spec.effort or "").strip().lower(), 1.0)
     # Context inflation: larger active context adds cached prefill tokens per step
     ctx = max(0, int(context_tokens))
     extra_cached = max(0, ctx - 30_000) * 3.0
@@ -744,12 +769,12 @@ def _prior_usd_for_spec(
         spec,
         int(cold_in * scale_mult),
         int((cached_in + extra_cached) * scale_mult),
-        int(out_tok * scale_mult),
+        int(out_tok * scale_mult * effort_mult),
     )
     if usd <= 0.0:
         # Fallback if model has 0 pricing in matrix
-        usd = 0.08 * scale_mult
-    dur = base_dur * (0.65 + 0.35 * scale_mult)
+        usd = 0.08 * scale_mult * effort_mult
+    dur = base_dur * (0.65 + 0.35 * scale_mult) * (0.85 + 0.15 * effort_mult)
     return usd, dur
 
 
@@ -1077,31 +1102,52 @@ def simulate_prompt(
             }
         )
 
-    # Pick recommended model via unified DecisionEngine (respecting poolPreference)
-    pool_pref = str((settings_cfg or {}).get("poolPreference") or "gemini_first")
-    de_rec = decision_engine.recommend_decision(
-        conn,
-        matrix,
-        conversation_id="",
-        current_model_id=current_model_id or (model_rows[0]["model_id"] if model_rows else ""),
-        prompt_text=prompt_text,
-        context_tokens=context_tokens,
-        settings_cfg=settings_cfg,
+    # Pick recommended model using Cost-per-Resolved-Task utility honoring lambdaProfile & poolPreference
+    cfg = settings_cfg if isinstance(settings_cfg, dict) else {}
+    pool_pref = str(cfg.get("poolPreference") or "gemini_first").strip().lower()
+    raw_profile = str(cfg.get("lambdaProfile") or "balanced").strip().lower()
+    if raw_profile in ("frugal", "economic"):
+        priority_profile = "frugal"
+        cost_weight = 0.55
+        min_safe_acc = 78.0
+    elif raw_profile in ("quality", "max_quality"):
+        priority_profile = "quality"
+        cost_weight = 0.06
+        min_safe_acc = 85.0
+    else:
+        priority_profile = "balanced"
+        cost_weight = 0.22
+        min_safe_acc = 80.0
+
+    pool_candidates = (
+        [m for m in model_rows if m["pool"] == "gemini" and m["viability"] != "breach"]
+        if pool_pref == "gemini_first"
+        else [m for m in model_rows if m["viability"] != "breach"]
     )
-    de_mid = str(de_rec.get("recommended_model_id") or "")
-    recommended = next((m for m in model_rows if m["model_id"] == de_mid), None)
-    if recommended is None:
-        pool_candidates = (
-            [m for m in model_rows if m["pool"] == "gemini" and m["viability"] != "breach"]
-            if pool_pref == "gemini_first"
-            else [m for m in model_rows if m["viability"] != "breach"]
-        )
-        if not pool_candidates:
-            pool_candidates = [m for m in model_rows if m["viability"] != "breach"] or model_rows
-        recommended = max(
-            pool_candidates,
-            key=lambda m: float(m["predicted_success_pct"]) - float(m["quota_5h_p50"]) * 0.6,
-        )
+    if not pool_candidates:
+        pool_candidates = [m for m in model_rows if m["viability"] != "breach"] or model_rows
+
+    reliable_candidates = [m for m in pool_candidates if float(m["predicted_success_pct"]) >= min_safe_acc]
+    scoring_pool = reliable_candidates or pool_candidates
+
+    # Expected quota cost to succeed (Cost per Resolved Task = cost / P(success))
+    def _expected_cost(m: dict[str, Any]) -> float:
+        p_ok = max(0.35, float(m["predicted_success_pct"]) / 100.0)
+        return max(0.05, float(m["quota_5h_p50"])) / p_ok
+
+    max_exp_cost = max((_expected_cost(m) for m in scoring_pool), default=1.0)
+    min_exp_cost = min((_expected_cost(m) for m in scoring_pool), default=0.1)
+    cost_span = max(0.1, max_exp_cost - min_exp_cost)
+
+    def _utility(m: dict[str, Any]) -> float:
+        acc_norm = float(m["predicted_success_pct"]) / 100.0
+        cost_norm = (_expected_cost(m) - min_exp_cost) / cost_span
+        return acc_norm - cost_weight * cost_norm
+
+    recommended = max(scoring_pool, key=_utility)
+    for m in model_rows:
+        m["recommended"] = (m["model_id"] == recommended["model_id"])
+        m["expected_quota_to_resolve_5h"] = round(_expected_cost(m), 2)
 
     # Execution mode comparison anchored on the recommended model
     rec_base_usd_p50 = float(recommended["usd_p50"]) / max(0.1, mode_cost_mult)
@@ -1160,6 +1206,7 @@ def simulate_prompt(
     return {
         "classification": {k: v for k, v in cls.items() if k != "similar_tasks"},
         "similar_tasks": similar,
+        "priority_profile": priority_profile,
         "recommended_model_id": str(recommended["model_id"]),
         "recommended_model_name": str(recommended["display_name"]),
         "recommended_mode": eff_mode,

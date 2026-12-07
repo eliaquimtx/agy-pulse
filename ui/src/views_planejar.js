@@ -106,10 +106,15 @@
               </label>
             </div>
 
-            <div class="p-row-between">
-              <div class="p-row-actions">
+            <div class="p-row-between" style="flex-wrap:wrap;gap:10px">
+              <div class="p-row-actions" style="flex-wrap:wrap">
                 <button type="button" id="sim-run-free-btn" class="p-btn p-btn-primary">Estimar agora (grátis)</button>
                 <button type="button" id="sim-run-ai-btn" class="p-btn" style="border-color:var(--pred-border);color:var(--pred)">Análise profunda com IA</button>
+                <select id="sim-priority-sel" class="p-select" aria-label="Prioridade da recomendação" title="Como escolher o modelo recomendado">
+                  <option value="balanced">Prioridade: Custo-benefício</option>
+                  <option value="frugal">Prioridade: Economizar cota</option>
+                  <option value="quality">Prioridade: Máxima precisão</option>
+                </select>
               </div>
               <span id="sim-status-hint" class="p-subtle" style="font-size:12px">Estimativa pronta · 0 tokens gastos</span>
             </div>
@@ -316,12 +321,18 @@
       const mFpRaw = m.predicted_success_pct ?? m.first_pass_rate;
       const mFp = mFpRaw != null ? Math.round(Number(mFpRaw) <= 1 ? Number(mFpRaw) * 100 : Number(mFpRaw)) : 85;
       let verdictHtml = '<span class="p-pill p-pill-neutral">Alternativa</span>';
+      const activePrio = String(data.priority_profile || (state.settings && state.settings.lambdaProfile) || 'balanced').toLowerCase();
+      const recLabel = activePrio === 'frugal' || activePrio === 'economic'
+        ? 'Mais econômico'
+        : (activePrio === 'quality' || activePrio === 'max_quality' ? 'Máxima precisão' : 'Melhor custo-benefício');
       if (isRec) {
-        verdictHtml = '<span class="p-pill p-pill-brand">Melhor equilíbrio</span>';
+        verdictHtml = `<span class="p-pill p-pill-brand">${recLabel}</span>`;
       } else if (mFp < 78) {
         verdictHtml = '<span class="p-pill p-pill-warn">Risco de retrabalho</span>';
       } else if (q50 > 0 && mQ50 > q50 * 1.25) {
         verdictHtml = `<span class="p-pill p-pill-neutral">Custa ${(mQ50 / q50).toFixed(1)}x mais</span>`;
+      } else if (q50 > 0 && mQ50 < q50 * 0.85) {
+        verdictHtml = '<span class="p-pill p-pill-ok">Mais barato</span>';
       }
       const fpColor = mFp >= 88 ? 'var(--ok)' : mFp < 78 ? 'var(--warn)' : 'var(--ink)';
       return `
@@ -423,8 +434,12 @@
     const sub = root.querySelector('#recommendations-sub');
     const badge = root.querySelector('#bandit-progress-badge');
     const prioSel = root.querySelector('#models-priority-sel');
-    if (prioSel && globalState && globalState.settings && globalState.settings.lambdaProfile) {
-      prioSel.value = globalState.settings.lambdaProfile;
+    const simPrioSel = root.querySelector('#sim-priority-sel');
+    if (globalState && globalState.settings && globalState.settings.lambdaProfile) {
+      const lp = String(globalState.settings.lambdaProfile).toLowerCase();
+      const uiLp = lp === 'economic' ? 'frugal' : (lp === 'max_quality' ? 'quality' : lp);
+      if (prioSel) prioSel.value = uiLp;
+      if (simPrioSel) simPrioSel.value = uiLp;
     }
 
     const detail = ctx.state.modelsDetail || 'task';
@@ -751,6 +766,7 @@
         const category = (root.querySelector('#sim-cat-sel') || {}).value || '';
         const complexity = (root.querySelector('#sim-complexity-sel') || {}).value || 'auto';
         const execMode = (root.querySelector('#sim-exec-sel') || {}).value || 'auto';
+        const priorityProfile = (root.querySelector('#sim-priority-sel') || {}).value || 'balanced';
 
         if (!ctx.transport) return;
         const payload = {
@@ -760,6 +776,7 @@
           context_tokens: ctxTokens,
           category,
           execution_mode: execMode,
+          priority_profile: priorityProfile,
           use_llm_refiner: useAi,
         };
         if (mode === 'batch') {
@@ -795,11 +812,20 @@
     });
 
     root.addEventListener('change', async (ev) => {
-      if (ev.target && ev.target.id === 'models-priority-sel' && ctx.transport) {
+      if (ev.target && (ev.target.id === 'models-priority-sel' || ev.target.id === 'sim-priority-sel') && ctx.transport) {
         const profile = ev.target.value || 'balanced';
+        const otherId = ev.target.id === 'sim-priority-sel' ? '#models-priority-sel' : '#sim-priority-sel';
+        const otherEl = root.querySelector(otherId);
+        if (otherEl) otherEl.value = profile;
         try {
           await ctx.transport.updateSettings({ lambdaProfile: profile });
-          if (ctx.refresh) await ctx.refresh();
+          if (ev.target.id === 'sim-priority-sel') {
+            const runBtn = root.querySelector('#sim-run-free-btn');
+            const hasPrompt = Boolean(((root.querySelector('#sim-prompt-text') || {}).value || '').trim());
+            if (runBtn && hasPrompt) runBtn.click();
+          } else if (ctx.refresh) {
+            await ctx.refresh();
+          }
         } catch (_) {}
       }
     });

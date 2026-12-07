@@ -103,14 +103,16 @@
         if (saveBtn) {
           var accId = saveBtn.getAttribute('data-rename-save');
           var inpEl = chips.querySelector('#contas-rename-input');
+          var planEl = chips.querySelector('#contas-plan-select');
           var newName = inpEl ? inpEl.value.trim() : '';
+          var newPlan = planEl ? planEl.value : 'pro';
           if (accId && newName && ctx.transport && ctx.transport.upsertAccount) {
-            ctx.transport.upsertAccount({ account_id: accId, label: newName }).then(function () {
+            ctx.transport.upsertAccount({ account_id: accId, label: newName, plan_tier: newPlan }).then(function () {
               editingAccountId = null;
-              if (ctx.showToast) ctx.showToast({ title: 'Conta renomeada', body: 'Nome atualizado para "' + newName + '".', tone: 'ok' });
+              if (ctx.showToast) ctx.showToast({ title: 'Conta atualizada', body: '"' + newName + '" (' + newPlan.toUpperCase() + ').', tone: 'ok' });
               ctx.refresh();
             }).catch(function () {
-              if (ctx.showToast) ctx.showToast('Erro ao renomear conta', 'danger');
+              if (ctx.showToast) ctx.showToast('Erro ao atualizar conta', 'danger');
             });
           }
           return;
@@ -259,10 +261,19 @@
           var id = acc.id || acc.account_id || '';
           var isAct = id === activeId;
           var label = acc.label || acc.name || id;
+          var planRaw = String(acc.plan_tier || 'pro').toLowerCase();
+          var planLabels = { free: 'Free', pro: 'Pro', team: 'Team', ultra: 'Ultra' };
+          var planLbl = planLabels[planRaw] || 'Pro';
           if (editingAccountId === id) {
             return (
-              '<div class="p-sub p-row" style="gap:6px;padding:6px 10px">' +
+              '<div class="p-sub p-row" style="gap:6px;padding:6px 10px;flex-wrap:wrap">' +
               '  <input id="contas-rename-input" class="p-input" style="width:120px;padding:4px 8px" value="' + core.esc(label) + '" maxlength="40">' +
+              '  <select id="contas-plan-select" class="p-select" style="padding:4px 6px;font-size:11.5px" aria-label="Plano da conta">' +
+              '    <option value="free"' + (planRaw === 'free' ? ' selected' : '') + '>Free</option>' +
+              '    <option value="pro"' + (planRaw === 'pro' ? ' selected' : '') + '>Pro</option>' +
+              '    <option value="team"' + (planRaw === 'team' ? ' selected' : '') + '>Team</option>' +
+              '    <option value="ultra"' + (planRaw === 'ultra' ? ' selected' : '') + '>Ultra</option>' +
+              '  </select>' +
               '  <button type="button" class="p-btn p-btn-primary p-btn-xs" data-rename-save="' + core.esc(id) + '">Salvar</button>' +
               '  <button type="button" class="p-btn p-btn-xs" data-rename-cancel="1" aria-label="Cancelar">' + ((ns.icons && ns.icons.svg('x', { size: 14 })) || 'X') + '</button>' +
               '</div>'
@@ -272,7 +283,8 @@
             '<div class="p-sub p-row" style="gap:8px;padding:6px 12px;' + (isAct ? 'border-color:var(--brand)' : '') + '">' +
             '  <span class="p-acc-dot" style="width:8px;height:8px;background:' + core.esc(colorByAcc[id]) + '"></span>' +
             '  <button type="button" class="p-link-btn" style="color:var(--ink);text-decoration:none" data-switch-acc="' + core.esc(id) + '">' + core.esc(label) + (isAct ? ' (ativa)' : '') + '</button>' +
-            '  <button type="button" class="p-link-btn" style="color:var(--ink-3);text-decoration:none" data-rename-acc="' + core.esc(id) + '" title="Renomear conta">' + ((ns.icons && ns.icons.svg('pencil', { size: 14 })) || 'Editar') + '</button>' +
+            '  <span class="p-pill p-pill-neutral" style="font-size:10px;padding:1px 6px">' + core.esc(planLbl) + '</span>' +
+            '  <button type="button" class="p-link-btn" style="color:var(--ink-3);text-decoration:none" data-rename-acc="' + core.esc(id) + '" title="Editar nome e plano">' + ((ns.icons && ns.icons.svg('pencil', { size: 14 })) || 'Editar') + '</button>' +
             '</div>'
           );
         }).join('');

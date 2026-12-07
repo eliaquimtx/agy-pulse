@@ -1482,7 +1482,7 @@ def estimate_task_quota_pct(
     return None, "uncalibrated"
 
 
-# Conservative fallback burn rates (% per USD equiv) when only 1 calibration snapshot exists
+# Conservative fallback burn rates (% per USD equiv) by plan_tier when no calibration exists
 _FALLBACK_PCT_PER_USD: dict[tuple[str, str], float] = {
     ("gemini", "5h"): 0.8,
     ("gemini", "weekly"): 0.18,
@@ -1490,21 +1490,63 @@ _FALLBACK_PCT_PER_USD: dict[tuple[str, str], float] = {
     ("claude_gpt", "weekly"): 0.65,
 }
 
+_FALLBACK_BY_PLAN_TIER: dict[str, dict[tuple[str, str], float]] = {
+    "free": {
+        ("gemini", "5h"): 12.0,
+        ("gemini", "weekly"): 3.0,
+        ("claude_gpt", "5h"): 14.0,
+        ("claude_gpt", "weekly"): 3.5,
+    },
+    "pro": {
+        ("gemini", "5h"): 3.2,
+        ("gemini", "weekly"): 0.85,
+        ("claude_gpt", "5h"): 3.5,
+        ("claude_gpt", "weekly"): 0.90,
+    },
+    "team": {
+        ("gemini", "5h"): 1.6,
+        ("gemini", "weekly"): 0.42,
+        ("claude_gpt", "5h"): 1.75,
+        ("claude_gpt", "weekly"): 0.45,
+    },
+    "ultra": {
+        ("gemini", "5h"): 0.65,
+        ("gemini", "weekly"): 0.17,
+        ("claude_gpt", "5h"): 0.70,
+        ("claude_gpt", "weekly"): 0.18,
+    },
+}
+
+
+def _account_plan_tier(conn: sqlite3.Connection, account_id: str) -> str:
+    acc_row = conn.execute(
+        "SELECT plan_tier FROM accounts WHERE id = ?", (account_id,)
+    ).fetchone()
+    raw = str(acc_row["plan_tier"]).strip().lower() if acc_row and acc_row["plan_tier"] else "pro"
+    return raw if raw in _FALLBACK_BY_PLAN_TIER else "pro"
+
+
+def _fallback_rate_for_account(
+    conn: sqlite3.Connection, account_id: str, pool: str, window_type: str
+) -> float:
+    tier = _account_plan_tier(conn, account_id)
+    tier_map = _FALLBACK_BY_PLAN_TIER.get(tier)
+    if tier_map and (pool, window_type) in tier_map:
+        return tier_map[(pool, window_type)]
+    return _FALLBACK_PCT_PER_USD.get((pool, window_type), 0.8)
+
 
 def _compute_plan_shared_ewma_pct_per_usd(
     conn: sqlite3.Connection, account_id: str, pool: str, window_type: str
 ) -> float | None:
-    """Share calibrated burn rates across sibling accounts on the same plan_tier."""
+    """Share calibrated burn rates across sibling accounts on the same plan_tier (case-insensitive)."""
     ck = _conn_cache_key(conn, "plan_shared_ewma", account_id, pool, window_type)
     hit, cached = _conn_cache_get(ck)
     if hit:
         return cached  # type: ignore[return-value]
-    acc_row = conn.execute(
-        "SELECT plan_tier FROM accounts WHERE id = ?", (account_id,)
-    ).fetchone()
-    plan_tier = str(acc_row["plan_tier"]) if acc_row else "pro"
+    plan_tier = _account_plan_tier(conn, account_id)
     siblings = conn.execute(
-        "SELECT id FROM accounts WHERE plan_tier = ? AND id != ?",
+        "SELECT id FROM accounts WHERE LOWER(COALESCE(plan_tier, 'pro')) = ? AND id != ?",
         (plan_tier, account_id),
     ).fetchall()
     rates: list[float] = []
@@ -1513,6 +1555,62 @@ def _compute_plan_shared_ewma_pct_per_usd(
         if r is not None and r > 0.0:
             rates.append(r)
     res = (sum(rates) / len(rates)) if rates else None
+    _conn_cache_set(ck, res)
+    return res
+
+
+def get_historical_pct_per_usd(
+    conn: sqlite3.Connection, account_id: str, pool: str, window_type: str = "5h"
+) -> tuple[float, str, str]:
+    """Volume-weighted historical %/USD for accurate 30-day cycle accounting per (account, plan_tier, pool).
+
+    Unlike short-term EWMA (tuned for immediate live-window reactivity), historical reporting
+    aggregates sum(pct_drop) / sum(interval_usd) across all calibrated blocks on the account
+    and its same-plan siblings so multi-week totals match real observed cycles without recency bias.
+    """
+    ck = _conn_cache_key(conn, "hist_pct_per_usd", account_id, pool, window_type)
+    hit, cached = _conn_cache_get(ck)
+    if hit:
+        return cached  # type: ignore[return-value]
+
+    plan_tier = _account_plan_tier(conn, account_id)
+    own_blocks = _merge_micro_intervals(
+        _collect_calibration_intervals(conn, account_id, pool, window_type),
+        min_drop_pct=2.0,
+    )
+    own_drop = sum(float(b["pct_drop"]) for b in own_blocks)
+    own_usd = sum(float(b["interval_usd"]) for b in own_blocks)
+
+    sib_rows = conn.execute(
+        "SELECT id FROM accounts WHERE LOWER(COALESCE(plan_tier, 'pro')) = ? AND id != ?",
+        (plan_tier, account_id),
+    ).fetchall()
+    sib_drop = 0.0
+    sib_usd = 0.0
+    for sr in sib_rows:
+        s_blocks = _merge_micro_intervals(
+            _collect_calibration_intervals(conn, str(sr["id"]), pool, window_type),
+            min_drop_pct=2.0,
+        )
+        sib_drop += sum(float(b["pct_drop"]) for b in s_blocks)
+        sib_usd += sum(float(b["interval_usd"]) for b in s_blocks)
+
+    if own_usd > 0.5 and len(own_blocks) >= 6:
+        rate = own_drop / own_usd
+        src = "calibrated_hist"
+    elif (own_usd + sib_usd) > 0.5:
+        rate = (own_drop + sib_drop) / (own_usd + sib_usd)
+        src = "plan_calibrated_hist"
+    else:
+        rate = _fallback_rate_for_account(conn, account_id, pool, window_type)
+        src = "plan_fallback"
+
+    if window_type == "weekly":
+        r5, _, _ = get_historical_pct_per_usd(conn, account_id, pool, "5h")
+        if r5 > 0.0 and rate > r5 * 0.55:
+            rate = r5 * 0.55
+
+    res = (round(max(0.05, rate), 4), src, plan_tier)
     _conn_cache_set(ck, res)
     return res
 
@@ -1543,7 +1641,7 @@ def _resolve_burn_rate(
     elif shared is not None and shared > 0.0:
         res = (shared, "plan_shared_est")
     else:
-        res = (_FALLBACK_PCT_PER_USD.get((pool, window_type), 0.8), "fallback_est")
+        res = (_fallback_rate_for_account(conn, account_id, pool, window_type), "fallback_est")
 
     # Physical invariant: weekly %/USD can never exceed 55% of the same pool's 5h %/USD
     if window_type == "weekly":
@@ -1583,8 +1681,17 @@ def estimate_task_quota_deltas(
     if mid:
         m5 = estimate_model_burn_rates(conn, account_id, pool, "5h")
         if mid in m5:
-            rate_5h = float(m5[mid]["rate_gt200k"] if is_long_ctx else m5[mid]["rate"])
-            src_5h = str(m5[mid]["source"])
+            n_int5 = int(m5[mid].get("intervals") or 0)
+            raw_m5_rate = float(m5[mid]["rate_gt200k"] if is_long_ctx else m5[mid]["rate"])
+            # Shrink small-sample per-model Ridge rates (<5 intervals) toward pool rate so
+            # noisy 1-3 sample models cannot invert effort-tier cost ordering
+            if n_int5 >= 5:
+                rate_5h = raw_m5_rate
+                src_5h = str(m5[mid]["source"])
+            elif n_int5 >= 2:
+                w_m = n_int5 / (n_int5 + 4.0)
+                rate_5h = w_m * raw_m5_rate + (1.0 - w_m) * rate_5h
+                src_5h = str(m5[mid]["source"])
             fit_mae_5h = m5[mid]["fit_mae_pct"]  # type: ignore[assignment]
             out_w_5h = float(m5[mid].get("output_weight_pct_per_mtok") or 0.0)
             call_w_5h = float(m5[mid].get("call_weight_pct") or 0.0)

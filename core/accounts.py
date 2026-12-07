@@ -39,14 +39,23 @@ def get_active_account_id(conn: sqlite3.Connection) -> str:
     return str(first["id"]) if first is not None else "acc-1"
 
 
+_VALID_PLAN_TIERS = {"free", "pro", "team", "ultra"}
+
+
+def normalize_plan_tier(raw: str | None) -> str:
+    val = str(raw or "pro").strip().lower()
+    return val if val in _VALID_PLAN_TIERS else "pro"
+
+
 def upsert_account(
     conn: sqlite3.Connection,
     account_id: str,
     label: str,
     color_token: str,
-    plan_tier: str = "Pro",
+    plan_tier: str = "pro",
 ) -> dict[str, object]:
     now = _utc_now_iso()
+    norm_tier = normalize_plan_tier(plan_tier)
     conn.execute(
         """
         INSERT INTO accounts(id, label, color_token, plan_tier, is_active, created_at)
@@ -56,7 +65,7 @@ def upsert_account(
             color_token = excluded.color_token,
             plan_tier = excluded.plan_tier
         """,
-        (account_id, label, color_token, plan_tier, now),
+        (account_id, label, color_token, norm_tier, now),
     )
     conn.commit()
     row = conn.execute(

@@ -224,27 +224,60 @@ def advise_context_action(
     }
 
 
+def _pool_for_model(model_id: str) -> str:
+    low = str(model_id or "").lower()
+    if any(tok in low for tok in ("claude", "gpt", "o1", "o3", "o4")):
+        return "claude_gpt"
+    return "gemini"
+
+
+def _build_hist_rate_lookup(conn: sqlite3.Connection) -> tuple[dict[tuple[str, str], float], list[str], str]:
+    """Return {(account_id, pool): hist_pct_per_usd_5h}, plan_tiers_present, and human plan label."""
+    rate_cache: dict[tuple[str, str], float] = {}
+    plans_seen: list[str] = []
+    for row in conn.execute("SELECT id, plan_tier FROM accounts ORDER BY id").fetchall():
+        aid = str(row["id"])
+        pt = str(row["plan_tier"] or "pro").strip().lower()
+        if pt not in plans_seen:
+            plans_seen.append(pt)
+        for pool in ("gemini", "claude_gpt"):
+            r, _, _ = quota.get_historical_pct_per_usd(conn, aid, pool, "5h")
+            rate_cache[(aid, pool)] = float(r)
+    label_map = {"free": "Free", "pro": "Pro", "team": "Team", "ultra": "Ultra"}
+    plan_label = " + ".join(label_map.get(p, p.capitalize()) for p in plans_seen) if plans_seen else "Pro"
+    return rate_cache, plans_seen, plan_label
+
+
 def compute_waste_anatomy(
     conn: sqlite3.Connection,
     *,
     days: int = 30,
 ) -> dict[str, Any]:
-    """4. Waste Anatomy: 6 slices summing to 100% + top 2 recovery tips."""
+    """4. Waste Anatomy: 6 slices summing to 100% + per-task (account, plan, pool) quota % + top 2 recovery tips."""
     since = _cutoff_iso(days)
     rows = conn.execute(
         """
-        SELECT usd_equivalent, context_after_tokens, tool_error_count,
+        SELECT account_id, model_id, usd_equivalent, context_after_tokens, tool_error_count,
                semantic_correction_flag, edited_files_json, tier, task_archetype, extra_json
         FROM tasks
         WHERE started_at >= ?
         """,
         (since,),
     ).fetchall()
+    rate_map, _plans_seen, plan_label = _build_hist_rate_lookup(conn)
+    fallback_rate = next(iter(rate_map.values()), 3.2)
+
+    def _task_rate(aid: str, mid: str) -> float:
+        return rate_map.get((aid, _pool_for_model(mid)), fallback_rate)
 
     total_usd = sum(_safe_float(r["usd_equivalent"]) for r in rows)
+    total_q = sum(
+        _safe_float(r["usd_equivalent"]) * _task_rate(str(r["account_id"] or ""), str(r["model_id"] or ""))
+        for r in rows
+    )
     if total_usd <= 0.0:
         empty_slices = [
-            {"key": k, "label": lbl, "usd": 0.0, "pct": 0.0}
+            {"key": k, "label": lbl, "usd": 0.0, "quota_pct_5h": 0.0, "pct": 0.0}
             for k, lbl in (
                 ("productive", "Trabalho produtivo"),
                 ("long_context", "Contexto >200k"),
@@ -254,24 +287,50 @@ def compute_waste_anatomy(
                 ("over_tiering", "Over-tiering"),
             )
         ]
-        return {"days": days, "total_usd": 0.0, "waste_usd": 0.0, "slices": empty_slices, "recovery_tips": []}
+        return {
+            "days": days,
+            "total_usd": 0.0,
+            "waste_usd": 0.0,
+            "total_quota_pct_5h": 0.0,
+            "waste_quota_pct_5h": 0.0,
+            "plan_label": plan_label,
+            "slices": empty_slices,
+            "recovery_tips": [],
+        }
 
-    cache_miss_row = conn.execute(
-        "SELECT COALESCE(SUM(step_usd), 0.0) AS usd FROM steps_rollup WHERE ts >= ? AND cache_miss = 1",
+    cache_miss_rows = conn.execute(
+        """
+        SELECT s.account_id, sr.model_id, COALESCE(SUM(sr.step_usd), 0.0) AS usd
+        FROM steps_rollup sr
+        LEFT JOIN sessions s ON s.conversation_id = sr.conversation_id
+        WHERE sr.ts >= ? AND sr.cache_miss = 1
+        GROUP BY s.account_id, sr.model_id
+        """,
         (since,),
-    ).fetchone()
-    raw_cache_miss = _safe_float(cache_miss_row["usd"] if cache_miss_row else 0.0)
+    ).fetchall()
+    raw_cache_miss = sum(_safe_float(r["usd"]) for r in cache_miss_rows)
+    raw_cache_miss_q = sum(
+        _safe_float(r["usd"]) * _task_rate(str(r["account_id"] or ""), str(r["model_id"] or ""))
+        for r in cache_miss_rows
+    )
 
     long_ctx = 0.0
+    long_ctx_q = 0.0
     rework = 0.0
+    rework_q = 0.0
     thrash = 0.0
+    thrash_q = 0.0
     over_tier = 0.0
+    over_tier_q = 0.0
     for r in rows:
         u = _safe_float(r["usd_equivalent"])
+        q = u * _task_rate(str(r["account_id"] or ""), str(r["model_id"] or ""))
         if _safe_int(r["context_after_tokens"]) > 200_000:
             long_ctx += u * 0.25
+            long_ctx_q += q * 0.25
         if _safe_int(r["tool_error_count"]) > 0 or _safe_int(r["semantic_correction_flag"]) > 0:
             rework += u * 0.20
+            rework_q += q * 0.20
         thr_cnt = 0
         try:
             ex = json.loads(str(r["extra_json"] or "{}"))
@@ -288,11 +347,17 @@ def compute_waste_anatomy(
                 pass
         if thr_cnt >= 3:
             thrash += u * 0.15
+            thrash_q += q * 0.15
         if str(r["tier"] or "").upper() == "T1" and str(r["task_archetype"] or "") in ("tests", "docs", "quick_fix"):
             over_tier += u * 0.20
+            over_tier_q += q * 0.20
 
     cache_miss = min(raw_cache_miss, total_usd * 0.35)
+    cm_ratio = (cache_miss / raw_cache_miss) if raw_cache_miss > 0.0 else 0.0
+    cache_miss_q = raw_cache_miss_q * cm_ratio
+
     waste_raw = long_ctx + rework + thrash + cache_miss + over_tier
+    waste_raw_q = long_ctx_q + rework_q + thrash_q + cache_miss_q + over_tier_q
     if waste_raw > total_usd * 0.90:
         scale = (total_usd * 0.90) / waste_raw
         long_ctx *= scale
@@ -300,20 +365,33 @@ def compute_waste_anatomy(
         thrash *= scale
         cache_miss *= scale
         over_tier *= scale
+        long_ctx_q *= scale
+        rework_q *= scale
+        thrash_q *= scale
+        cache_miss_q *= scale
+        over_tier_q *= scale
         waste_raw = long_ctx + rework + thrash + cache_miss + over_tier
+        waste_raw_q = long_ctx_q + rework_q + thrash_q + cache_miss_q + over_tier_q
 
     productive = max(0.0, total_usd - waste_raw)
+    productive_q = max(0.0, total_q - waste_raw_q)
     raw_slices = [
-        ("productive", "Trabalho produtivo", productive),
-        ("long_context", "Contexto >200k", long_ctx),
-        ("rework_errors", "Retrabalho / erros", rework),
-        ("file_thrash", "Thrash de arquivos", thrash),
-        ("cache_miss", "Cache miss", cache_miss),
-        ("over_tiering", "Over-tiering", over_tier),
+        ("productive", "Trabalho produtivo", productive, productive_q),
+        ("long_context", "Contexto >200k", long_ctx, long_ctx_q),
+        ("rework_errors", "Retrabalho / erros", rework, rework_q),
+        ("file_thrash", "Thrash de arquivos", thrash, thrash_q),
+        ("cache_miss", "Cache miss", cache_miss, cache_miss_q),
+        ("over_tiering", "Over-tiering", over_tier, over_tier_q),
     ]
     slices = [
-        {"key": k, "label": lbl, "usd": round(u, 4), "pct": round((u / total_usd) * 100.0, 1)}
-        for k, lbl, u in raw_slices
+        {
+            "key": k,
+            "label": lbl,
+            "usd": round(u, 4),
+            "quota_pct_5h": round(q_val, 1),
+            "pct": round((u / total_usd) * 100.0, 1),
+        }
+        for k, lbl, u, q_val in raw_slices
     ]
     # Normalize rounding drift on the largest slice so sum == 100.0
     diff = round(100.0 - sum(s["pct"] for s in slices), 1)
@@ -328,7 +406,7 @@ def compute_waste_anatomy(
         "over_tiering": "Roteie testes, docs e ajustes simples para T3 (Hydrogen) em vez de T1.",
     }
     ranked_waste = sorted(
-        [(k, u) for k, _, u in raw_slices if k != "productive" and u > 0.0],
+        [(k, u) for k, _, u, _ in raw_slices if k != "productive" and u > 0.0],
         key=lambda kv: kv[1],
         reverse=True,
     )
@@ -338,6 +416,9 @@ def compute_waste_anatomy(
         "days": days,
         "total_usd": round(total_usd, 4),
         "waste_usd": round(waste_raw, 4),
+        "total_quota_pct_5h": round(total_q, 1),
+        "waste_quota_pct_5h": round(waste_raw_q, 1),
+        "plan_label": plan_label,
         "slices": slices,
         "recovery_tips": tips,
     }
@@ -690,26 +771,28 @@ def build_diagnostics_overview(
     days: int = 30,
     settings_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Aggregate all 10 diagnostic reports plus drift seismograph, account rotation, and quota % equivalents."""
-    rate_5h, rate_src = quota._resolve_burn_rate(conn, account_id, "gemini", "5h")
+    """Aggregate all 10 diagnostic reports plus drift seismograph, account rotation, and per-plan quota % equivalents."""
+    rate_5h, rate_src, _plan_tier = quota.get_historical_pct_per_usd(conn, account_id, "gemini", "5h")
     rate_5h_f = max(0.0, float(rate_5h or 0.0))
+    rate_map, plans_seen, plan_label = _build_hist_rate_lookup(conn)
 
-    def _to_q(usd_val: Any) -> float:
-        return round(max(0.0, _safe_float(usd_val, 0.0)) * rate_5h_f, 1)
+    def _to_q(usd_val: Any, acc_override: str = "", pool: str = "gemini") -> float:
+        r = rate_map.get((acc_override or account_id, pool), rate_5h_f)
+        return round(max(0.0, _safe_float(usd_val, 0.0)) * r, 1)
 
     ctx_tax = compute_context_tax(conn, context_report, days=days)
     ctx_tax["est_period_tax_quota_pct_5h"] = _to_q(ctx_tax.get("est_period_tax_usd"))
 
     waste = compute_waste_anatomy(conn, days=days)
-    waste["total_quota_pct_5h"] = _to_q(waste.get("total_usd"))
-    waste["waste_quota_pct_5h"] = _to_q(waste.get("waste_usd"))
-    for sl in waste.get("slices") or []:
-        if isinstance(sl, dict):
-            sl["quota_pct_5h"] = _to_q(sl.get("usd"))
 
     autopsies = compute_session_autopsies(conn, limit=10)
+    sess_acc_map = {
+        str(r["conversation_id"]): str(r["account_id"] or account_id)
+        for r in conn.execute("SELECT conversation_id, account_id FROM sessions").fetchall()
+    }
     for a in autopsies:
-        a["quota_pct_5h"] = _to_q(a.get("total_usd"))
+        s_acc = sess_acc_map.get(str(a.get("conversation_id") or ""), account_id)
+        a["quota_pct_5h"] = _to_q(a.get("total_usd"), acc_override=s_acc)
 
     dc = compute_delivery_and_circadian(conn, days=days)
     if isinstance(dc.get("space"), dict):
@@ -731,6 +814,8 @@ def build_diagnostics_overview(
         "conversation_id": conversation_id,
         "quota_rate_5h_pct_per_usd": round(rate_5h_f, 4),
         "quota_rate_source": rate_src,
+        "quota_plan_tiers": plans_seen,
+        "quota_plan_label": plan_label,
         "context_tax": ctx_tax,
         "context_action": advise_context_action(conn, conversation_id, context_report),
         "context_rot": compute_context_rot_curves(conn, days=max(days, 60)),

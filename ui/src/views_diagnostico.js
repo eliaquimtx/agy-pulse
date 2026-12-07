@@ -83,6 +83,7 @@
         ? 'Pontos de atenção encontrados para economizar cota hoje'
         : 'Uso saudável — nenhum desvio crítico detectado nos últimos ' + Number(diag.days || 30) + ' dias';
 
+    const planTag = diag.quota_plan_label || anatomy.plan_label || 'Pro';
     return (
       '<section class="p-panel p-diag-hero">' +
       '  <div class="p-row-between" style="flex-wrap:wrap;gap:8px">' +
@@ -91,9 +92,9 @@
       ico('stethoscope', 16) +
       '        <strong style="font-size:13.5px">' + core.esc(headline) + '</strong>' +
       '      </div>' +
-      '      <p class="p-diag-explain" style="margin-top:4px">Este painel analisa seus últimos ' +
+      '      <p class="p-diag-explain" style="margin-top:4px">Análise dos últimos ' +
       Number(diag.days || 30) +
-      ' dias de uso para mostrar onde a cota foi desperdiçada, se algum modelo piorou e como render mais por ciclo.</p>' +
+      ' dias calculada pela taxa calibrada real de cada conta e plano (<strong>' + core.esc(planTag) + '</strong>).</p>' +
       '    </div>' +
       '    <button type="button" class="p-btn p-btn-xs" data-diag-refresh="1">' +
       ico('refresh-cw', 13) +
@@ -260,7 +261,7 @@
       advisorCard +
       '<div class="p-grid-2">' +
       '  <section class="p-panel p-stack-sm">' +
-      '    <h3 class="p-card-title">' + ico('flame', 16) + ' Para onde foi sua cota (30 dias)</h3>' +
+      '    <h3 class="p-card-title">' + ico('flame', 16) + ' Para onde foi sua cota (30 dias · ' + core.esc(diag.quota_plan_label || anatomy.plan_label || 'Pro') + ')</h3>' +
       '    <p class="p-diag-explain">Separa o trabalho produtivo do gasto extra com contexto muito longo, cache frio ou tentativas repetidas.</p>' +
       slicesHtml +
       '  </section>' +

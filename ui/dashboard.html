@@ -2874,10 +2874,15 @@ body {
               </label>
             </div>
 
-            <div class="p-row-between">
-              <div class="p-row-actions">
+            <div class="p-row-between" style="flex-wrap:wrap;gap:10px">
+              <div class="p-row-actions" style="flex-wrap:wrap">
                 <button type="button" id="sim-run-free-btn" class="p-btn p-btn-primary">Estimar agora (grátis)</button>
                 <button type="button" id="sim-run-ai-btn" class="p-btn" style="border-color:var(--pred-border);color:var(--pred)">Análise profunda com IA</button>
+                <select id="sim-priority-sel" class="p-select" aria-label="Prioridade da recomendação" title="Como escolher o modelo recomendado">
+                  <option value="balanced">Prioridade: Custo-benefício</option>
+                  <option value="frugal">Prioridade: Economizar cota</option>
+                  <option value="quality">Prioridade: Máxima precisão</option>
+                </select>
               </div>
               <span id="sim-status-hint" class="p-subtle" style="font-size:12px">Estimativa pronta · 0 tokens gastos</span>
             </div>
@@ -3084,12 +3089,18 @@ body {
       const mFpRaw = m.predicted_success_pct ?? m.first_pass_rate;
       const mFp = mFpRaw != null ? Math.round(Number(mFpRaw) <= 1 ? Number(mFpRaw) * 100 : Number(mFpRaw)) : 85;
       let verdictHtml = '<span class="p-pill p-pill-neutral">Alternativa</span>';
+      const activePrio = String(data.priority_profile || (state.settings && state.settings.lambdaProfile) || 'balanced').toLowerCase();
+      const recLabel = activePrio === 'frugal' || activePrio === 'economic'
+        ? 'Mais econômico'
+        : (activePrio === 'quality' || activePrio === 'max_quality' ? 'Máxima precisão' : 'Melhor custo-benefício');
       if (isRec) {
-        verdictHtml = '<span class="p-pill p-pill-brand">Melhor equilíbrio</span>';
+        verdictHtml = `<span class="p-pill p-pill-brand">${recLabel}</span>`;
       } else if (mFp < 78) {
         verdictHtml = '<span class="p-pill p-pill-warn">Risco de retrabalho</span>';
       } else if (q50 > 0 && mQ50 > q50 * 1.25) {
         verdictHtml = `<span class="p-pill p-pill-neutral">Custa ${(mQ50 / q50).toFixed(1)}x mais</span>`;
+      } else if (q50 > 0 && mQ50 < q50 * 0.85) {
+        verdictHtml = '<span class="p-pill p-pill-ok">Mais barato</span>';
       }
       const fpColor = mFp >= 88 ? 'var(--ok)' : mFp < 78 ? 'var(--warn)' : 'var(--ink)';
       return `
@@ -3191,8 +3202,12 @@ body {
     const sub = root.querySelector('#recommendations-sub');
     const badge = root.querySelector('#bandit-progress-badge');
     const prioSel = root.querySelector('#models-priority-sel');
-    if (prioSel && globalState && globalState.settings && globalState.settings.lambdaProfile) {
-      prioSel.value = globalState.settings.lambdaProfile;
+    const simPrioSel = root.querySelector('#sim-priority-sel');
+    if (globalState && globalState.settings && globalState.settings.lambdaProfile) {
+      const lp = String(globalState.settings.lambdaProfile).toLowerCase();
+      const uiLp = lp === 'economic' ? 'frugal' : (lp === 'max_quality' ? 'quality' : lp);
+      if (prioSel) prioSel.value = uiLp;
+      if (simPrioSel) simPrioSel.value = uiLp;
     }
 
     const detail = ctx.state.modelsDetail || 'task';
@@ -3519,6 +3534,7 @@ body {
         const category = (root.querySelector('#sim-cat-sel') || {}).value || '';
         const complexity = (root.querySelector('#sim-complexity-sel') || {}).value || 'auto';
         const execMode = (root.querySelector('#sim-exec-sel') || {}).value || 'auto';
+        const priorityProfile = (root.querySelector('#sim-priority-sel') || {}).value || 'balanced';
 
         if (!ctx.transport) return;
         const payload = {
@@ -3528,6 +3544,7 @@ body {
           context_tokens: ctxTokens,
           category,
           execution_mode: execMode,
+          priority_profile: priorityProfile,
           use_llm_refiner: useAi,
         };
         if (mode === 'batch') {
@@ -3563,11 +3580,20 @@ body {
     });
 
     root.addEventListener('change', async (ev) => {
-      if (ev.target && ev.target.id === 'models-priority-sel' && ctx.transport) {
+      if (ev.target && (ev.target.id === 'models-priority-sel' || ev.target.id === 'sim-priority-sel') && ctx.transport) {
         const profile = ev.target.value || 'balanced';
+        const otherId = ev.target.id === 'sim-priority-sel' ? '#models-priority-sel' : '#sim-priority-sel';
+        const otherEl = root.querySelector(otherId);
+        if (otherEl) otherEl.value = profile;
         try {
           await ctx.transport.updateSettings({ lambdaProfile: profile });
-          if (ctx.refresh) await ctx.refresh();
+          if (ev.target.id === 'sim-priority-sel') {
+            const runBtn = root.querySelector('#sim-run-free-btn');
+            const hasPrompt = Boolean(((root.querySelector('#sim-prompt-text') || {}).value || '').trim());
+            if (runBtn && hasPrompt) runBtn.click();
+          } else if (ctx.refresh) {
+            await ctx.refresh();
+          }
         } catch (_) {}
       }
     });
@@ -4081,14 +4107,16 @@ body {
         if (saveBtn) {
           var accId = saveBtn.getAttribute('data-rename-save');
           var inpEl = chips.querySelector('#contas-rename-input');
+          var planEl = chips.querySelector('#contas-plan-select');
           var newName = inpEl ? inpEl.value.trim() : '';
+          var newPlan = planEl ? planEl.value : 'pro';
           if (accId && newName && ctx.transport && ctx.transport.upsertAccount) {
-            ctx.transport.upsertAccount({ account_id: accId, label: newName }).then(function () {
+            ctx.transport.upsertAccount({ account_id: accId, label: newName, plan_tier: newPlan }).then(function () {
               editingAccountId = null;
-              if (ctx.showToast) ctx.showToast({ title: 'Conta renomeada', body: 'Nome atualizado para "' + newName + '".', tone: 'ok' });
+              if (ctx.showToast) ctx.showToast({ title: 'Conta atualizada', body: '"' + newName + '" (' + newPlan.toUpperCase() + ').', tone: 'ok' });
               ctx.refresh();
             }).catch(function () {
-              if (ctx.showToast) ctx.showToast('Erro ao renomear conta', 'danger');
+              if (ctx.showToast) ctx.showToast('Erro ao atualizar conta', 'danger');
             });
           }
           return;
@@ -4237,10 +4265,19 @@ body {
           var id = acc.id || acc.account_id || '';
           var isAct = id === activeId;
           var label = acc.label || acc.name || id;
+          var planRaw = String(acc.plan_tier || 'pro').toLowerCase();
+          var planLabels = { free: 'Free', pro: 'Pro', team: 'Team', ultra: 'Ultra' };
+          var planLbl = planLabels[planRaw] || 'Pro';
           if (editingAccountId === id) {
             return (
-              '<div class="p-sub p-row" style="gap:6px;padding:6px 10px">' +
+              '<div class="p-sub p-row" style="gap:6px;padding:6px 10px;flex-wrap:wrap">' +
               '  <input id="contas-rename-input" class="p-input" style="width:120px;padding:4px 8px" value="' + core.esc(label) + '" maxlength="40">' +
+              '  <select id="contas-plan-select" class="p-select" style="padding:4px 6px;font-size:11.5px" aria-label="Plano da conta">' +
+              '    <option value="free"' + (planRaw === 'free' ? ' selected' : '') + '>Free</option>' +
+              '    <option value="pro"' + (planRaw === 'pro' ? ' selected' : '') + '>Pro</option>' +
+              '    <option value="team"' + (planRaw === 'team' ? ' selected' : '') + '>Team</option>' +
+              '    <option value="ultra"' + (planRaw === 'ultra' ? ' selected' : '') + '>Ultra</option>' +
+              '  </select>' +
               '  <button type="button" class="p-btn p-btn-primary p-btn-xs" data-rename-save="' + core.esc(id) + '">Salvar</button>' +
               '  <button type="button" class="p-btn p-btn-xs" data-rename-cancel="1" aria-label="Cancelar">' + ((ns.icons && ns.icons.svg('x', { size: 14 })) || 'X') + '</button>' +
               '</div>'
@@ -4250,7 +4287,8 @@ body {
             '<div class="p-sub p-row" style="gap:8px;padding:6px 12px;' + (isAct ? 'border-color:var(--brand)' : '') + '">' +
             '  <span class="p-acc-dot" style="width:8px;height:8px;background:' + core.esc(colorByAcc[id]) + '"></span>' +
             '  <button type="button" class="p-link-btn" style="color:var(--ink);text-decoration:none" data-switch-acc="' + core.esc(id) + '">' + core.esc(label) + (isAct ? ' (ativa)' : '') + '</button>' +
-            '  <button type="button" class="p-link-btn" style="color:var(--ink-3);text-decoration:none" data-rename-acc="' + core.esc(id) + '" title="Renomear conta">' + ((ns.icons && ns.icons.svg('pencil', { size: 14 })) || 'Editar') + '</button>' +
+            '  <span class="p-pill p-pill-neutral" style="font-size:10px;padding:1px 6px">' + core.esc(planLbl) + '</span>' +
+            '  <button type="button" class="p-link-btn" style="color:var(--ink-3);text-decoration:none" data-rename-acc="' + core.esc(id) + '" title="Editar nome e plano">' + ((ns.icons && ns.icons.svg('pencil', { size: 14 })) || 'Editar') + '</button>' +
             '</div>'
           );
         }).join('');
@@ -4514,6 +4552,7 @@ body {
         ? 'Pontos de atenção encontrados para economizar cota hoje'
         : 'Uso saudável — nenhum desvio crítico detectado nos últimos ' + Number(diag.days || 30) + ' dias';
 
+    const planTag = diag.quota_plan_label || anatomy.plan_label || 'Pro';
     return (
       '<section class="p-panel p-diag-hero">' +
       '  <div class="p-row-between" style="flex-wrap:wrap;gap:8px">' +
@@ -4522,9 +4561,9 @@ body {
       ico('stethoscope', 16) +
       '        <strong style="font-size:13.5px">' + core.esc(headline) + '</strong>' +
       '      </div>' +
-      '      <p class="p-diag-explain" style="margin-top:4px">Este painel analisa seus últimos ' +
+      '      <p class="p-diag-explain" style="margin-top:4px">Análise dos últimos ' +
       Number(diag.days || 30) +
-      ' dias de uso para mostrar onde a cota foi desperdiçada, se algum modelo piorou e como render mais por ciclo.</p>' +
+      ' dias calculada pela taxa calibrada real de cada conta e plano (<strong>' + core.esc(planTag) + '</strong>).</p>' +
       '    </div>' +
       '    <button type="button" class="p-btn p-btn-xs" data-diag-refresh="1">' +
       ico('refresh-cw', 13) +
@@ -4691,7 +4730,7 @@ body {
       advisorCard +
       '<div class="p-grid-2">' +
       '  <section class="p-panel p-stack-sm">' +
-      '    <h3 class="p-card-title">' + ico('flame', 16) + ' Para onde foi sua cota (30 dias)</h3>' +
+      '    <h3 class="p-card-title">' + ico('flame', 16) + ' Para onde foi sua cota (30 dias · ' + core.esc(diag.quota_plan_label || anatomy.plan_label || 'Pro') + ')</h3>' +
       '    <p class="p-diag-explain">Separa o trabalho produtivo do gasto extra com contexto muito longo, cache frio ou tentativas repetidas.</p>' +
       slicesHtml +
       '  </section>' +

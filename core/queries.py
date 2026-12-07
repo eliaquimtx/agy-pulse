@@ -1955,7 +1955,10 @@ def handle_simulate_prompt(
     db_path: Path | None = None,
     settings_path: Path | None = None,
 ) -> dict[str, object]:
-    cfg = settings.load_settings(settings_path)
+    cfg = dict(settings.load_settings(settings_path))
+    req_profile = str(payload.get("priority_profile") or payload.get("lambda_profile") or "").strip().lower()
+    if req_profile in ("frugal", "economic", "balanced", "quality", "max_quality"):
+        cfg["lambdaProfile"] = req_profile
     matrix = pricing.load_matrix()
     db.init_db(db_path)
     conn = db.connect(db_path)

@@ -484,6 +484,199 @@ def _pool_sql_expr(alias: str, has_pool_col: bool = False) -> str:
     )
 
 
+def _query_interval_features(
+    conn: sqlite3.Connection,
+    account_id: str,
+    pool: str,
+    since_ts: str,
+    until_ts: str | None = None,
+) -> dict[str, object]:
+    """Extract multi-factor spend features in (since_ts, until_ts] separating <=200k vs >200k context,
+    output tokens (MTok), call count, and subagent spend."""
+    has_step_cols = _has_steps_pricing_cols(conn)
+    by_model_le200k: dict[str, float] = {}
+    by_model_gt200k: dict[str, float] = {}
+    subagent_usd = 0.0
+    output_tokens_sum = 0.0
+    call_count = 0
+    last_ts_seen: str | None = None
+
+    def _bump_ts(lts: str | None) -> None:
+        nonlocal last_ts_seen
+        if lts and (last_ts_seen is None or lts > last_ts_seen):
+            last_ts_seen = lts
+
+    if has_step_cols:
+        step_pool_expr = _pool_sql_expr("sr", has_pool_col=True)
+        step_params: list[object] = [account_id, since_ts]
+        step_upper = ""
+        if until_ts:
+            step_upper = "AND sr.ts <= ?"
+            step_params.append(until_ts)
+        step_params.append(pool)
+        try:
+            s_rows = conn.execute(
+                f"""
+                SELECT
+                    LOWER(TRIM(sr.model_id)) AS mid,
+                    COUNT(*) AS step_cnt,
+                    COALESCE(SUM(CASE WHEN COALESCE(sr.context_tokens, 0) > 200000 THEN sr.step_usd ELSE 0.0 END), 0.0) AS usd_gt200k,
+                    COALESCE(SUM(CASE WHEN COALESCE(sr.context_tokens, 0) <= 200000 THEN sr.step_usd ELSE 0.0 END), 0.0) AS usd_le200k,
+                    COALESCE(SUM(COALESCE(sr.output_tokens, 0)), 0) AS out_tok,
+                    MAX(sr.ts) AS last_ts
+                FROM steps_rollup sr
+                LEFT JOIN tasks t
+                    ON t.conversation_id = sr.conversation_id AND t.task_seq = sr.task_seq
+                LEFT JOIN sessions s
+                    ON s.conversation_id = sr.conversation_id
+                WHERE COALESCE(s.is_subagent, 0) = 0
+                  AND COALESCE(NULLIF(sr.account_id, ''), t.account_id, s.account_id, 'acc-1') = ?
+                  AND sr.ts > ?
+                  {step_upper}
+                  AND ({step_pool_expr}) = ?
+                  AND sr.step_usd > 0.0
+                GROUP BY LOWER(TRIM(sr.model_id))
+                """,
+                step_params,
+            ).fetchall()
+            for r in s_rows:
+                mid = str(r["mid"] or "")
+                u_gt = float(r["usd_gt200k"] or 0.0)
+                u_le = float(r["usd_le200k"] or 0.0)
+                if mid:
+                    if u_le > 0.0:
+                        by_model_le200k[mid] = by_model_le200k.get(mid, 0.0) + u_le
+                    if u_gt > 0.0:
+                        by_model_gt200k[mid] = by_model_gt200k.get(mid, 0.0) + u_gt
+                output_tokens_sum += float(r["out_tok"] or 0.0)
+                call_count += int(r["step_cnt"] or 0)
+                _bump_ts(str(r["last_ts"] or "") or None)
+
+            sub_params: list[object] = [account_id, since_ts]
+            sub_upper = ""
+            if until_ts:
+                sub_upper = "AND COALESCE(t.ended_at, t.started_at) <= ?"
+                sub_params.append(until_ts)
+            task_pool_expr = _pool_sql_expr("t", has_pool_col=False)
+            sub_rows = conn.execute(
+                f"""
+                SELECT
+                    LOWER(TRIM(t.model_id)) AS mid,
+                    COALESCE(t.subagent_usd_equivalent, 0.0) AS sub_usd,
+                    COALESCE(t.input_tokens, 0) + COALESCE(t.cache_read_tokens, 0) AS ctx_tok,
+                    t.extra_json AS extra_json,
+                    ({task_pool_expr}) AS task_pool,
+                    COALESCE(t.ended_at, t.started_at) AS last_ts
+                FROM tasks t
+                LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+                WHERE COALESCE(s.is_subagent, 0) = 0
+                  AND t.account_id = ?
+                  AND COALESCE(t.ended_at, t.started_at) > ?
+                  {sub_upper}
+                  AND COALESCE(t.subagent_usd_equivalent, 0.0) > 0.0
+                  AND EXISTS (
+                      SELECT 1 FROM steps_rollup sr
+                      WHERE sr.conversation_id = t.conversation_id
+                        AND sr.task_seq = t.task_seq
+                        AND sr.step_usd > 0.0
+                  )
+                """,
+                sub_params,
+            ).fetchall()
+            for r in sub_rows:
+                u = 0.0
+                used_pool_map = False
+                raw_ex = r["extra_json"]
+                if raw_ex:
+                    try:
+                        parsed_ex = json.loads(str(raw_ex))
+                        if isinstance(parsed_ex, dict):
+                            by_pool = parsed_ex.get("subagent_usd_by_pool")
+                            if isinstance(by_pool, dict) and by_pool:
+                                used_pool_map = True
+                                u = float(by_pool.get(pool) or 0.0)
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        pass
+                if not used_pool_map and str(r["task_pool"] or "") == pool:
+                    u = float(r["sub_usd"] or 0.0)
+                if u > 0.0:
+                    subagent_usd += u
+                    mid = str(r["mid"] or "")
+                    if mid:
+                        if int(r["ctx_tok"] or 0) > 200_000:
+                            by_model_gt200k[mid] = by_model_gt200k.get(mid, 0.0) + u
+                        else:
+                            by_model_le200k[mid] = by_model_le200k.get(mid, 0.0) + u
+                    _bump_ts(str(r["last_ts"] or "") or None)
+        except sqlite3.OperationalError:
+            has_step_cols = False
+
+    # Fallback: task-level attribution for tasks WITHOUT priced steps_rollup rows
+    task_pool_expr = _pool_sql_expr("t", has_pool_col=False)
+    t_params: list[object] = [account_id, since_ts]
+    t_upper = ""
+    if until_ts:
+        t_upper = "AND COALESCE(t.ended_at, t.started_at) <= ?"
+        t_params.append(until_ts)
+    t_params.append(pool)
+    no_priced_steps_clause = (
+        """
+        AND NOT EXISTS (
+            SELECT 1 FROM steps_rollup sr
+            WHERE sr.conversation_id = t.conversation_id
+              AND sr.task_seq = t.task_seq
+              AND sr.step_usd > 0.0
+        )
+        """
+        if has_step_cols
+        else ""
+    )
+    t_rows = conn.execute(
+        f"""
+        SELECT
+            LOWER(TRIM(t.model_id)) AS mid,
+            COUNT(*) AS task_cnt,
+            COALESCE(SUM(CASE WHEN (COALESCE(t.input_tokens, 0) + COALESCE(t.cache_read_tokens, 0)) > 200000 THEN t.usd_equivalent + COALESCE(t.subagent_usd_equivalent, 0.0) ELSE 0.0 END), 0.0) AS usd_gt200k,
+            COALESCE(SUM(CASE WHEN (COALESCE(t.input_tokens, 0) + COALESCE(t.cache_read_tokens, 0)) <= 200000 THEN t.usd_equivalent + COALESCE(t.subagent_usd_equivalent, 0.0) ELSE 0.0 END), 0.0) AS usd_le200k,
+            COALESCE(SUM(COALESCE(t.subagent_usd_equivalent, 0.0)), 0.0) AS sub_usd,
+            COALESCE(SUM(COALESCE(t.output_tokens, 0)), 0) AS out_tok,
+            MAX(COALESCE(t.ended_at, t.started_at)) AS last_ts
+        FROM tasks t
+        LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+        WHERE COALESCE(s.is_subagent, 0) = 0
+          AND t.account_id = ?
+          AND COALESCE(t.ended_at, t.started_at) > ?
+          {t_upper}
+          AND ({task_pool_expr}) = ?
+          {no_priced_steps_clause}
+        GROUP BY LOWER(TRIM(t.model_id))
+        """,
+        t_params,
+    ).fetchall()
+    for r in t_rows:
+        mid = str(r["mid"] or "")
+        u_gt = float(r["usd_gt200k"] or 0.0)
+        u_le = float(r["usd_le200k"] or 0.0)
+        if mid:
+            if u_le > 0.0:
+                by_model_le200k[mid] = by_model_le200k.get(mid, 0.0) + u_le
+            if u_gt > 0.0:
+                by_model_gt200k[mid] = by_model_gt200k.get(mid, 0.0) + u_gt
+        subagent_usd += float(r["sub_usd"] or 0.0)
+        output_tokens_sum += float(r["out_tok"] or 0.0)
+        call_count += int(r["task_cnt"] or 0)
+        _bump_ts(str(r["last_ts"] or "") or None)
+
+    return {
+        "by_model_usd_le200k": by_model_le200k,
+        "by_model_usd_gt200k": by_model_gt200k,
+        "subagent_usd": round(subagent_usd, 6),
+        "output_mtok": round(output_tokens_sum / 1_000_000.0, 6),
+        "call_count": call_count,
+        "last_ts": last_ts_seen,
+    }
+
+
 def _query_interval_spend_by_model(
     conn: sqlite3.Connection,
     account_id: str,
@@ -918,6 +1111,9 @@ def _collect_calibration_intervals(
         by_model_raw, _ = _query_interval_spend_by_model(
             conn, account_id, pool, prev_ts, until_ts=curr_ts
         )
+        feats = _query_interval_features(
+            conn, account_id, pool, prev_ts, until_ts=curr_ts
+        )
         by_model = {
             mid: float(info["usd"])
             for mid, info in by_model_raw.items()
@@ -939,6 +1135,11 @@ def _collect_calibration_intervals(
                 "pct_drop": pct_drop,
                 "interval_usd": interval_usd,
                 "by_model_usd": by_model,
+                "by_model_usd_le200k": dict(feats["by_model_usd_le200k"]),  # type: ignore[arg-type]
+                "by_model_usd_gt200k": dict(feats["by_model_usd_gt200k"]),  # type: ignore[arg-type]
+                "subagent_usd": float(feats["subagent_usd"]),
+                "output_mtok": float(feats["output_mtok"]),
+                "call_count": int(feats["call_count"]),
             }
         )
     _conn_cache_set(ck, intervals)
@@ -953,21 +1154,36 @@ def _merge_micro_intervals(
     acc_drop = 0.0
     acc_usd = 0.0
     acc_models: dict[str, float] = {}
+    acc_le200k: dict[str, float] = {}
+    acc_gt200k: dict[str, float] = {}
+    acc_sub_usd = 0.0
+    acc_out_mtok = 0.0
+    acc_calls = 0
     acc_run: int | None = None
 
     def _flush() -> None:
-        nonlocal acc_drop, acc_usd, acc_models, acc_run
+        nonlocal acc_drop, acc_usd, acc_models, acc_le200k, acc_gt200k, acc_sub_usd, acc_out_mtok, acc_calls, acc_run
         if (acc_drop > 0.0 and acc_usd > 0.001) or (acc_drop == 0.0 and acc_usd >= 0.25):
             merged.append(
                 {
                     "pct_drop": acc_drop,
                     "interval_usd": acc_usd,
                     "by_model_usd": dict(acc_models),
+                    "by_model_usd_le200k": dict(acc_le200k),
+                    "by_model_usd_gt200k": dict(acc_gt200k),
+                    "subagent_usd": acc_sub_usd,
+                    "output_mtok": acc_out_mtok,
+                    "call_count": acc_calls,
                 }
             )
         acc_drop = 0.0
         acc_usd = 0.0
         acc_models = {}
+        acc_le200k = {}
+        acc_gt200k = {}
+        acc_sub_usd = 0.0
+        acc_out_mtok = 0.0
+        acc_calls = 0
         acc_run = None
 
     for it in intervals:
@@ -979,6 +1195,13 @@ def _merge_micro_intervals(
         acc_usd += float(it["interval_usd"])
         for mid, u in dict(it["by_model_usd"]).items():  # type: ignore[arg-type]
             acc_models[mid] = acc_models.get(mid, 0.0) + float(u)
+        for mid, u in dict(it.get("by_model_usd_le200k") or {}).items():  # type: ignore[arg-type]
+            acc_le200k[mid] = acc_le200k.get(mid, 0.0) + float(u)
+        for mid, u in dict(it.get("by_model_usd_gt200k") or {}).items():  # type: ignore[arg-type]
+            acc_gt200k[mid] = acc_gt200k.get(mid, 0.0) + float(u)
+        acc_sub_usd += float(it.get("subagent_usd") or 0.0)
+        acc_out_mtok += float(it.get("output_mtok") or 0.0)
+        acc_calls += int(it.get("call_count") or 0)
         if acc_drop >= min_drop_pct and acc_usd > 0.001:
             _flush()
     _flush()
@@ -1024,7 +1247,8 @@ def _compute_ewma_pct_per_usd(
 def estimate_model_burn_rates(
     conn: sqlite3.Connection, account_id: str, pool: str, window_type: str
 ) -> dict[str, dict[str, object]]:
-    """Estimate per-model burn rates (%/USD) via Non-Negative Ridge Regression anchored on the pool prior."""
+    """Estimate per-model burn rates (%/USD) via Multi-Factor Non-Negative Ridge Regression
+    separating <=200k vs >200k context, output MTok weight, and call count weight."""
     base_rate, base_src = _resolve_burn_rate(conn, account_id, pool, window_type)
     raw = _collect_calibration_intervals(conn, account_id, pool, window_type)
     blocks = _merge_micro_intervals(raw, min_drop_pct=2.0)
@@ -1037,28 +1261,47 @@ def estimate_model_burn_rates(
     if not models:
         return {}
 
-    # Shrinkage Ridge toward pool prior mu0 with bounded projected coordinate descent
+    # Hierarchical Multi-Factor Ridge with projected coordinate descent (30 iters)
     mu0 = max(0.05, float(base_rate))
     w = {m: mu0 for m in models}
+    w_long = {m: min(mu0 * 4.5, mu0 * 1.5) for m in models}
+    beta_out = 0.0
+    beta_calls = 0.0
+
     lam = 2.0
-    lo, hi = mu0 * 0.25, mu0 * 3.5
+    lam_long = 3.0
+    lam_out = 4.0
+    lam_calls = 5.0
+    lo, hi = mu0 * 0.25, mu0 * 4.5
+
     n_blocks = len(blocks)
     weights = [
         (0.88 ** (n_blocks - 1 - idx)) * min(5.0, max(1.0, float(b["pct_drop"])))
         for idx, b in enumerate(blocks)
     ]
 
-    for _ in range(25):
+    def _block_le_gt(b: dict[str, object]) -> tuple[dict[str, float], dict[str, float]]:
+        le = dict(b.get("by_model_usd_le200k") or {})  # type: ignore[arg-type]
+        gt = dict(b.get("by_model_usd_gt200k") or {})  # type: ignore[arg-type]
+        if not le and not gt:
+            le = dict(b["by_model_usd"])  # type: ignore[arg-type]
+        return le, gt
+
+    for _ in range(30):
+        # 1) Update w[m] (<=200k rate)
         for m in models:
             num = lam * mu0
             den = lam
             for idx, b in enumerate(blocks):
-                bm = dict(b["by_model_usd"])  # type: ignore[arg-type]
-                xm = float(bm.get(m, 0.0))
+                le, gt = _block_le_gt(b)
+                xm = float(le.get(m, 0.0))
                 if xm <= 0.0:
                     continue
-                pred_other = sum(
-                    float(u) * w[om] for om, u in bm.items() if om != m
+                pred_other = (
+                    sum(float(u) * w[om] for om, u in le.items() if om != m)
+                    + sum(float(u) * w_long[om] for om, u in gt.items())
+                    + float(b.get("output_mtok") or 0.0) * beta_out
+                    + float(b.get("call_count") or 0) * beta_calls
                 )
                 residual = float(b["pct_drop"]) - pred_other
                 wt = weights[idx]
@@ -1066,26 +1309,101 @@ def estimate_model_burn_rates(
                 den += wt * xm * xm
             w[m] = max(lo, min(hi, num / den)) if den > 0.0 else mu0
 
-    # Compute fit MAE (%) across blocks and per-model interval counts
-    errors: list[float] = []
+        # 2) Update w_long[m] (>200k rate anchored to 1.5 * w[m])
+        for m in models:
+            prior_long = min(hi, w[m] * 1.5)
+            num = lam_long * prior_long
+            den = lam_long
+            for idx, b in enumerate(blocks):
+                le, gt = _block_le_gt(b)
+                xm = float(gt.get(m, 0.0))
+                if xm <= 0.0:
+                    continue
+                pred_other = (
+                    sum(float(u) * w[om] for om, u in le.items())
+                    + sum(float(u) * w_long[om] for om, u in gt.items() if om != m)
+                    + float(b.get("output_mtok") or 0.0) * beta_out
+                    + float(b.get("call_count") or 0) * beta_calls
+                )
+                residual = float(b["pct_drop"]) - pred_other
+                wt = weights[idx]
+                num += wt * xm * residual
+                den += wt * xm * xm
+            w_long[m] = max(lo, min(hi, num / den)) if den > 0.0 else prior_long
+
+        # 3) Update beta_out (%/MTok output, anchored to 0.0)
+        num_o = 0.0
+        den_o = lam_out
+        for idx, b in enumerate(blocks):
+            xo = float(b.get("output_mtok") or 0.0)
+            if xo <= 0.0:
+                continue
+            le, gt = _block_le_gt(b)
+            pred_other = (
+                sum(float(u) * w[om] for om, u in le.items())
+                + sum(float(u) * w_long[om] for om, u in gt.items())
+                + float(b.get("call_count") or 0) * beta_calls
+            )
+            residual = float(b["pct_drop"]) - pred_other
+            wt = weights[idx]
+            num_o += wt * xo * residual
+            den_o += wt * xo * xo
+        beta_out = max(0.0, min(2.0, num_o / den_o)) if den_o > 0.0 else 0.0
+
+        # 4) Update beta_calls (%/call, anchored to 0.0)
+        num_c = 0.0
+        den_c = lam_calls
+        for idx, b in enumerate(blocks):
+            xc = float(b.get("call_count") or 0)
+            if xc <= 0.0:
+                continue
+            le, gt = _block_le_gt(b)
+            pred_other = (
+                sum(float(u) * w[om] for om, u in le.items())
+                + sum(float(u) * w_long[om] for om, u in gt.items())
+                + float(b.get("output_mtok") or 0.0) * beta_out
+            )
+            residual = float(b["pct_drop"]) - pred_other
+            wt = weights[idx]
+            num_c += wt * xc * residual
+            den_c += wt * xc * xc
+        beta_calls = max(0.0, min(0.5, num_c / den_c)) if den_c > 0.0 else 0.0
+
+    # Compute fit MAE (%) and signed bias (%) across blocks
+    abs_errors: list[float] = []
+    signed_errors: list[float] = []
     model_counts: dict[str, int] = {m: 0 for m in models}
     for b in blocks:
-        bm = dict(b["by_model_usd"])  # type: ignore[arg-type]
-        pred = sum(float(u) * w[om] for om, u in bm.items())
-        errors.append(abs(float(b["pct_drop"]) - pred))
-        for om in bm:
+        le, gt = _block_le_gt(b)
+        pred = (
+            sum(float(u) * w[om] for om, u in le.items())
+            + sum(float(u) * w_long[om] for om, u in gt.items())
+            + float(b.get("output_mtok") or 0.0) * beta_out
+            + float(b.get("call_count") or 0) * beta_calls
+        )
+        actual = float(b["pct_drop"])
+        abs_errors.append(abs(actual - pred))
+        signed_errors.append(pred - actual)
+        for om in dict(b["by_model_usd"]):  # type: ignore[arg-type]
             model_counts[om] = model_counts.get(om, 0) + 1
-    fit_mae = round(sum(errors) / len(errors), 2) if errors else None
+    fit_mae = round(sum(abs_errors) / len(abs_errors), 2) if abs_errors else None
+    bias_pct = round(sum(signed_errors) / len(signed_errors), 2) if signed_errors else 0.0
 
     out: dict[str, dict[str, object]] = {}
     for m in models:
         cnt = model_counts.get(m, 0)
         src = "calibrated_model" if (cnt >= 2 and base_src == "calibrated_est") else base_src
+        mult = round(w_long[m] / max(0.01, w[m]), 3)
         out[m] = {
             "rate": round(w[m], 4),
+            "rate_gt200k": round(w_long[m], 4),
+            "long_context_multiplier": mult,
+            "output_weight_pct_per_mtok": round(beta_out, 4),
+            "call_weight_pct": round(beta_calls, 4),
             "source": src,
             "intervals": cnt,
             "fit_mae_pct": fit_mae,
+            "bias_pct": bias_pct,
         }
     return out
 
@@ -1170,25 +1488,41 @@ def estimate_task_quota_deltas(
     pool: str,
     usd_equivalent: float,
     model_id: str | None = None,
+    *,
+    context_tokens: int = 0,
+    output_tokens: int = 0,
+    call_count: int = 0,
 ) -> dict[str, object]:
     """Translate a task's USD equivalent into estimated % of both 5h and weekly quotas."""
     usd = max(0.0, float(usd_equivalent or 0.0))
     mid = (model_id or "").strip().lower()
+    is_long_ctx = int(context_tokens or 0) > 200_000
+    out_mtok = max(0.0, float(output_tokens or 0) / 1_000_000.0)
+    calls = max(0, int(call_count or 0))
+
     rate_5h, src_5h = _resolve_burn_rate(conn, account_id, pool, "5h")
     rate_wk, src_wk = _resolve_burn_rate(conn, account_id, pool, "weekly")
+    out_w_5h = 0.0
+    call_w_5h = 0.0
+    out_w_wk = 0.0
+    call_w_wk = 0.0
     fit_mae_5h: float | None = None
     if mid:
         m5 = estimate_model_burn_rates(conn, account_id, pool, "5h")
         if mid in m5:
-            rate_5h = float(m5[mid]["rate"])
+            rate_5h = float(m5[mid]["rate_gt200k"] if is_long_ctx else m5[mid]["rate"])
             src_5h = str(m5[mid]["source"])
             fit_mae_5h = m5[mid]["fit_mae_pct"]  # type: ignore[assignment]
+            out_w_5h = float(m5[mid].get("output_weight_pct_per_mtok") or 0.0)
+            call_w_5h = float(m5[mid].get("call_weight_pct") or 0.0)
         mw = estimate_model_burn_rates(conn, account_id, pool, "weekly")
         if mid in mw:
-            rate_wk = float(mw[mid]["rate"])
+            rate_wk = float(mw[mid]["rate_gt200k"] if is_long_ctx else mw[mid]["rate"])
             src_wk = str(mw[mid]["source"])
-    pct_5h = round(min(100.0, usd * rate_5h), 3)
-    pct_wk = round(min(100.0, usd * rate_wk), 3)
+            out_w_wk = float(mw[mid].get("output_weight_pct_per_mtok") or 0.0)
+            call_w_wk = float(mw[mid].get("call_weight_pct") or 0.0)
+    pct_5h = round(min(100.0, usd * rate_5h + out_mtok * out_w_5h + calls * call_w_5h), 3)
+    pct_wk = round(min(100.0, usd * rate_wk + out_mtok * out_w_wk + calls * call_w_wk), 3)
     tasks_per_5h = int(round(100.0 / pct_5h)) if pct_5h >= 0.05 else None
     source = src_5h if src_5h != "fallback_est" else src_wk
     return {

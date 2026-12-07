@@ -245,6 +245,39 @@ def _set_win32_app_id(app_id: str = "AgyPulse.HUD.Popup") -> None:
         pass
 
 
+def _apply_win32_topmost(window: Any, enabled: bool) -> None:
+    """Explicitly toggle HWND_TOPMOST / HWND_NOTOPMOST on Win32 so pywebview respects unpinning."""
+    if sys.platform != "win32":
+        return
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = 0
+        native = getattr(window, "native", None)
+        if native is not None:
+            handle = getattr(native, "Handle", None)
+            if handle is not None:
+                try:
+                    hwnd = int(handle.ToInt64())
+                except Exception:
+                    try:
+                        hwnd = int(handle)
+                    except Exception:
+                        hwnd = 0
+        if not hwnd:
+            hwnd = int(user32.FindWindowW(None, "Agy Pulse") or 0)
+        if not hwnd:
+            return
+        HWND_TOPMOST = -1
+        HWND_NOTOPMOST = -2
+        SWP_NOMOVE = 0x0002
+        SWP_NOSIZE = 0x0001
+        SWP_NOACTIVATE = 0x0010
+        insert_after = HWND_TOPMOST if enabled else HWND_NOTOPMOST
+        user32.SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+    except Exception:
+        pass
+
+
 def _apply_win32_window_icon(window: Any, icon_path: Path | None) -> None:
     """Apply both small (title bar) and big (taskbar/Alt+Tab) Win32 icons to the WebView window."""
     if sys.platform != "win32" or icon_path is None or not icon_path.exists():
@@ -457,6 +490,10 @@ class PopupBridge:
         self._schedule_persist_state(immediate=True)
         return {"mode": normalized, "width": width, "height": height}
 
+    def get_always_on_top(self) -> dict[str, object]:
+        cfg = load_settings(self._settings_path)
+        return {"on_top": bool(cfg.get("popupAlwaysOnTop", False))}
+
     def set_always_on_top(self, enabled: bool) -> dict[str, object]:
         flag = bool(enabled)
         if self._window is not None:
@@ -464,6 +501,8 @@ class PopupBridge:
                 self._window.on_top = flag
             except Exception:
                 pass
+            _apply_win32_topmost(self._window, flag)
+        save_settings({"popupAlwaysOnTop": flag}, self._settings_path)
         return {"on_top": flag}
 
     def save_position(
@@ -622,10 +661,11 @@ def run_popup(url: str, settings_path: Path | None = None) -> int:
         initial_state=win_state,
     )
 
+    always_on_top = bool(cfg.get("popupAlwaysOnTop", False))
     kwargs: dict[str, Any] = {
         "width": width,
         "height": height,
-        "on_top": True,
+        "on_top": always_on_top,
         "frameless": False,
         "easy_drag": True,
         "maximized": want_maximized,
@@ -643,6 +683,7 @@ def run_popup(url: str, settings_path: Path | None = None) -> int:
     if shown_ev is not None:
         def _on_shown() -> None:
             _apply_win32_window_icon(window, icon_path)
+            _apply_win32_topmost(window, always_on_top)
             if want_maximized:
                 try:
                     window.maximize()

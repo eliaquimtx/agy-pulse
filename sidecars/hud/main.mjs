@@ -489,7 +489,19 @@ export async function startLoopbackServer(options = {}) {
       return runQuery('predict-refine-history', body || {}, envOverrides);
     },
     async diagnostics(body) {
-      return runQuery('diagnostics', body || {}, envOverrides);
+      const req = body && typeof body === 'object' ? { ...body } : {};
+      const effectiveCid = String(req.conversation_id || activeChat.conversationId || lastResolvedChatId || '').trim();
+      const effectiveWs = String(req.workspace || activeChat.workspace || '').trim();
+      if (effectiveCid && !req.conversation_id) req.conversation_id = effectiveCid;
+      if (effectiveCid && UUID_RE.test(effectiveCid) && !req.context_report) {
+        try {
+          const cr = await getContextReport(effectiveCid, effectiveWs);
+          if (cr && !cr.error) req.context_report = cr;
+        } catch {
+          // Proceed without live context_report if unavailable
+        }
+      }
+      return runQuery('diagnostics', req, envOverrides);
     },
     async scheduler(body) {
       return runQuery('scheduler', body || {}, envOverrides);
@@ -735,9 +747,10 @@ export async function startLoopbackServer(options = {}) {
         broadcastSync('predict_refine');
         return;
       }
-      if (method === 'GET' && pathname === '/api/diagnostics') {
-        const days = Number(parsed.searchParams.get('days') || '30') || 30;
-        const cid = parsed.searchParams.get('conversation_id') || '';
+      if ((method === 'GET' || method === 'POST') && pathname === '/api/diagnostics') {
+        const body = method === 'POST' ? await readJsonBody(req) : {};
+        const days = Number(body.days || parsed.searchParams.get('days') || '30') || 30;
+        const cid = String(body.conversation_id || parsed.searchParams.get('conversation_id') || '').trim();
         const out = await handlers.diagnostics({ days, conversation_id: cid });
         sendJson(res, 200, out);
         return;

@@ -1065,4 +1065,11 @@ body {
 .p-bar-fill { height: 100%; background: var(--brand); border-radius: 999px; }
 .p-sub-heading { font-size: 12.5px; font-weight: 600; margin: 14px 0 8px; color: var(--ink-2); }
 .p-hours-strip { display: flex; gap: 6px; flex-wrap: wrap; }
-.p-hour-chip { padding: 6px 10px; border-radius: 8px; background: var(--surface-2); font-size: 12px; display: flex; flex-direction: column; align-items: center; }
+.p-hour-chip { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); font-size: 12px; display: flex; flex-direction: column; align-items: center; min-width: 56px; }
+.p-hour-chip-good { border-color: var(--ok); background: var(--ok-soft, rgba(16, 185, 129, 0.08)); }
+.p-hour-chip-warn { border-color: var(--warn); background: var(--warn-soft, rgba(245, 158, 11, 0.08)); }
+.p-diag-hero { border-color: var(--brand); }
+.p-diag-explain { margin: 0; font-size: 12px; color: var(--ink-2); line-height: 1.45; }
+.p-diag-kpi-hint { display: block; font-size: 11px; color: var(--ink-3, var(--ink-2)); margin-top: 2px; }
+.p-diag-tip-box { margin-top: 8px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); font-size: 12px; line-height: 1.45; }
+.p-diag-item { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); }

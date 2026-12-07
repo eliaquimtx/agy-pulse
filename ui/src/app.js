@@ -268,6 +268,7 @@
           pendingPriceUpdates: prev.pendingPriceUpdates || [],
           diagSubTab: prev.diagSubTab || 'contexto',
           diagnostics: prev.diagnostics || null,
+          _diagFetched: Boolean(prev._diagFetched),
           account_schedule: prev.account_schedule || null,
           _schedLoaded: Boolean(prev._schedLoaded)
         });
@@ -282,6 +283,13 @@
           }
         }
         rerender();
+        if (!ctx.state._initialTabLoaded) {
+          ctx.state._initialTabLoaded = true;
+          var initTabObj = TABS.filter(function (t) { return t.id === activeTab; })[0];
+          if (initTabObj && initTabObj.view && initTabObj.view.loadData) {
+            initTabObj.view.loadData(ctx);
+          }
+        }
         if (!st && !retryTimer) {
           retryTimer = setTimeout(function () {
             retryTimer = null;

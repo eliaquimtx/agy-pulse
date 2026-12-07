@@ -46,7 +46,7 @@
         <span class="p-pill p-pill-brand" id="ess-active-acc">—</span>
       </div>
       <div class="p-row" style="gap:6px">
-        <button type="button" class="p-btn p-btn-xs" id="ess-pin-btn" title="Sempre no topo" aria-pressed="false">Fixar</button>
+        <button type="button" class="p-btn p-btn-xs" id="ess-pin-btn" data-pin-toggle="1" title="Manter janela sempre sobre outras janelas" aria-pressed="false">Fixar</button>
         <div class="p-seg" style="padding:2px">
           <button type="button" class="p-seg-btn" style="padding:3px 7px" data-hud-mode="compact" title="Compacto">P</button>
           <button type="button" class="p-seg-btn active" style="padding:3px 7px" data-hud-mode="essential" title="Essencial">M</button>
@@ -111,10 +111,13 @@
   <div id="hud-full-view" style="display:none">
     <div id="hud-full-modebar" class="p-row-between" style="padding:6px 12px;border-bottom:1px solid var(--border);background:var(--surface)">
       <span class="p-subtle" style="font-size:11px;font-weight:600">AGY Pulse · Modo Completo</span>
-      <div class="p-seg" role="group" aria-label="Modo do HUD">
-        <button type="button" class="p-seg-btn" data-hud-mode="compact" title="Modo Compacto">Compacto</button>
-        <button type="button" class="p-seg-btn" data-hud-mode="essential" title="Modo Essencial">Essencial</button>
-        <button type="button" class="p-seg-btn active" data-hud-mode="full" title="Modo Completo">Completo</button>
+      <div class="p-row" style="gap:8px">
+        <button type="button" class="p-btn p-btn-xs" id="full-pin-btn" data-pin-toggle="1" title="Manter janela sempre sobre outras janelas" aria-pressed="false">Fixar</button>
+        <div class="p-seg" role="group" aria-label="Modo do HUD">
+          <button type="button" class="p-seg-btn" data-hud-mode="compact" title="Modo Compacto">Compacto</button>
+          <button type="button" class="p-seg-btn" data-hud-mode="essential" title="Modo Essencial">Essencial</button>
+          <button type="button" class="p-seg-btn active" data-hud-mode="full" title="Modo Completo">Completo</button>
+        </div>
       </div>
     </div>
     <div id="pulse-app-root"></div>
@@ -162,26 +165,30 @@
         });
       }
 
+      function syncPinButtons(flag) {
+        pinned = Boolean(flag);
+        document.querySelectorAll('[data-pin-toggle]').forEach(function (btn) {
+          btn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+          btn.classList.toggle('p-btn-soft', pinned);
+          btn.textContent = pinned ? 'Fixado' : 'Fixar';
+        });
+      }
+
       document.addEventListener('click', function (e) {
+        var pBtn = e.target.closest('[data-pin-toggle]');
+        if (pBtn) {
+          syncPinButtons(!pinned);
+          if (window.pywebview && window.pywebview.api && window.pywebview.api.set_always_on_top) {
+            try { window.pywebview.api.set_always_on_top(pinned); } catch (_) {}
+          }
+          return;
+        }
         var mBtn = e.target.closest('[data-hud-mode]');
         if (mBtn) { setMode(mBtn.getAttribute('data-hud-mode'), true); return; }
         var tBtn = e.target.closest('[data-ess]');
         if (tBtn) { setEssTab(tBtn.getAttribute('data-ess')); return; }
         if (e.target.closest('#cmp-alerts-btn')) { setMode('essential', true); setEssTab('alertas'); }
       });
-
-      var pinBtn = document.getElementById('ess-pin-btn');
-      if (pinBtn) {
-        pinBtn.addEventListener('click', function () {
-          pinned = !pinned;
-          pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
-          pinBtn.classList.toggle('p-btn-soft', pinned);
-          pinBtn.textContent = pinned ? 'Fixado' : 'Fixar';
-          if (window.pywebview && window.pywebview.api && window.pywebview.api.set_always_on_top) {
-            try { window.pywebview.api.set_always_on_top(pinned); } catch (_) {}
-          }
-        });
-      }
 
       function pickNextAccount(state) {
         var accounts = (state && state.accounts) || [];
@@ -256,6 +263,9 @@
         if (!state) return;
         lastState = state;
         if (core.applyThemePreference) core.applyThemePreference((state.settings && state.settings.themeMode) || 'auto');
+        if (state.settings && state.settings.popupAlwaysOnTop !== undefined) {
+          syncPinButtons(Boolean(state.settings.popupAlwaysOnTop));
+        }
 
         var accounts = Array.isArray(state.accounts) ? state.accounts : [];
         var activeId = state.active_account_id || '';
@@ -308,23 +318,29 @@
         var insEl = document.getElementById('ess-insight-text');
         if (insEl) insEl.textContent = ins ? (ins.title || ins.body) : 'Uso equilibrado nas contas.';
 
-        var lc = (chatState && chatState.conversation_id ? chatState : null) || state.latest_chat || {};
+        var lc = (chatState && (chatState.conversation_id || (chatState.contextReport && !chatState.contextReport.error)) ? chatState : null) || state.latest_chat || {};
         var lcTasks = Array.isArray(lc.tasks) ? lc.tasks : [];
         var lastT = lcTasks.length ? lcTasks[lcTasks.length - 1] : {};
-        var ctxTok = Number(lastT.context_after_tokens || (lc.totals && lc.totals.peak_context_tokens) || 0);
+        var cr = lc.contextReport && !lc.contextReport.error ? lc.contextReport : null;
+        var ctxTok = (cr && Number(cr.used_tokens) > 0)
+          ? Number(cr.used_tokens)
+          : Number(lastT.context_after_tokens || (lc.totals && lc.totals.peak_context_tokens) || 0);
+        var ctxLimit = Number((cr && cr.limit_tokens) || lc.model_context_window || 1048576);
         var ctxTarget = Number(lc.context_compact_target_tokens || 150000);
-        var ctxPct = ctxTarget > 0 && ctxTok > 0 ? Math.min(100, Math.round((ctxTok / ctxTarget) * 100)) : 0;
-        var ctxTone = ctxPct >= 90 ? 'danger' : ctxPct >= 70 ? 'warn' : 'ok';
+        var winPct = (cr && cr.used_pct != null && Number.isFinite(Number(cr.used_pct)))
+          ? Math.max(0, Math.min(100, Number(cr.used_pct)))
+          : (ctxLimit > 0 && ctxTok > 0 ? Math.min(100, (ctxTok / ctxLimit) * 100) : 0);
+        var ctxTone = ctxTok >= ctxTarget ? 'danger' : (ctxTok >= ctxTarget * 0.75 ? 'warn' : 'ok');
         var ctxEl = document.getElementById('ess-ctx-pct');
         var ctxBar = document.getElementById('ess-ctx-bar');
         var cmpCtx = document.getElementById('cmp-ctx');
         if (ctxEl) {
-          ctxEl.textContent = ctxTok > 0 ? (core.fmtK(ctxTok) + ' · ' + ctxPct + '%') : '0%';
+          ctxEl.textContent = ctxTok > 0 ? (core.fmtK(ctxTok) + ' · ' + winPct.toFixed(1) + '%') : '0%';
           ctxEl.className = 'p-pill p-pill-' + ctxTone + ' tabular';
         }
         if (cmpCtx) cmpCtx.textContent = ctxTok > 0 ? core.fmtK(ctxTok) : '—';
         if (ctxBar) {
-          ctxBar.style.width = ctxPct + '%';
+          ctxBar.style.width = Math.max(ctxTok > 0 ? 2 : 0, winPct).toFixed(1) + '%';
           ctxBar.className = 'p-bar-fill p-fill-' + ctxTone;
         }
 

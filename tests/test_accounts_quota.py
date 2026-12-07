@@ -333,6 +333,36 @@ class TestAccountsAndQuota(unittest.TestCase):
                 conn1.close()
                 conn2.close()
 
+    def test_weekly_zero_blocks_5h_while_preserving_raw_value_and_typo_guard(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "wkblock.db"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                future_iso = (datetime.now(timezone.utc) + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                quota.record_snapshot(conn, "acc-1", "gemini", "5h", 1.0, "manual_calibration", ts=now_iso)
+                quota.record_snapshot(conn, "acc-1", "gemini", "weekly", 0.0, "manual_calibration", reset_time=future_iso, ts=now_iso)
+                live = quota.compute_live_quota_status(conn, accounts.list_accounts(conn))
+                acc1 = next(a for a in live if a["account_id"] == "acc-1")
+                w5 = next(w for w in acc1["windows"] if w["pool"] == "gemini" and w["window_type"] == "5h")
+                self.assertTrue(w5["blocked_by_weekly"])
+                self.assertEqual(w5["raw_estimated_remaining_pct"], 100.0)
+                self.assertEqual(w5["estimated_remaining_pct"], 0.0)
+                self.assertEqual(w5["effective_remaining_pct"], 0.0)
+
+                # Rapid manual typo correction (84% -> 96% in 32s) must not poison weekly burn rate
+                quota.record_snapshot(conn, "acc-3", "gemini", "weekly", 1.0, "manual_calibration", ts="2026-12-07T12:00:00Z")
+                quota.record_snapshot(conn, "acc-3", "gemini", "weekly", 0.84, "manual_calibration", ts="2026-12-07T13:53:05Z")
+                quota.record_snapshot(conn, "acc-3", "gemini", "weekly", 0.96, "manual_calibration", ts="2026-12-07T13:53:37Z")
+                r5, _ = quota._resolve_burn_rate(conn, "acc-3", "gemini", "5h")
+                rw, _ = quota._resolve_burn_rate(conn, "acc-3", "gemini", "weekly")
+                self.assertLessEqual(rw, r5 * 0.55 + 1e-6)
+            finally:
+                conn.close()
+
     def test_calibration_intervals_detects_reset_when_new_window_is_lower(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "t.db"

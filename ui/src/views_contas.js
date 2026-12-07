@@ -71,6 +71,8 @@
       var aid = acc.id || acc.account_id || '';
       if (!aid || aid === activeId) return;
       var wins = core.getAccountQuotaWindows(state, aid, 'gemini');
+      if (wins.win5h && wins.win5h.blocked_by_weekly) return;
+      if (wins.winWeekly && wins.winWeekly.calibrated && Number(wins.winWeekly.estimated_remaining_pct) <= 0) return;
       var pct = Number(wins.win5h && wins.win5h.estimated_remaining_pct);
       var score = Number.isFinite(pct) ? pct : 100;
       if (score > bestPct) { bestPct = score; bestId = aid; }
@@ -116,10 +118,25 @@
         var swBtn = e.target.closest('[data-switch-acc]');
         if (swBtn && ctx.transport && ctx.transport.switchAccount) {
           var targetId = swBtn.getAttribute('data-switch-acc');
-          ctx.transport.switchAccount({ target_account_id: targetId }).then(function () {
-            if (ctx.showToast) ctx.showToast({ title: 'Conta ativa alterada', body: 'Agora acompanhando ' + core.accountLabel(ctx.state, targetId) + '.', tone: 'ok' });
-            ctx.refresh();
-          }).catch(function () {
+          var prevActive = ctx.state.active_account_id;
+          ctx.state.active_account_id = targetId;
+          if (Array.isArray(ctx.state.accounts)) {
+            ctx.state.accounts.forEach(function (a) {
+              var aid = a.id || a.account_id || '';
+              a.is_active = aid === targetId ? 1 : 0;
+            });
+          }
+          if (ctx.rerender) ctx.rerender();
+          if (ctx.showToast) ctx.showToast({ title: 'Conta ativa alterada', body: 'Agora acompanhando ' + core.accountLabel(ctx.state, targetId) + '.', tone: 'ok' });
+          ctx.transport.switchAccount({ target_account_id: targetId }).catch(function () {
+            ctx.state.active_account_id = prevActive;
+            if (Array.isArray(ctx.state.accounts)) {
+              ctx.state.accounts.forEach(function (a) {
+                var aid = a.id || a.account_id || '';
+                a.is_active = aid === prevActive ? 1 : 0;
+              });
+            }
+            if (ctx.rerender) ctx.rerender();
             if (ctx.showToast) ctx.showToast('Erro ao trocar conta', 'danger');
           });
         }

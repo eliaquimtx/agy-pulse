@@ -217,19 +217,33 @@
       if (switchAccBtn) {
         const accountId = switchAccBtn.getAttribute('data-switch-account');
         if (!accountId || !ctx.transport) return;
-        switchAccBtn.disabled = true;
+        // Optimistic instant UI update so switching feels instantaneous
+        const prevActive = ctx.state.active_account_id;
+        ctx.state.active_account_id = accountId;
+        if (Array.isArray(ctx.state.accounts)) {
+          ctx.state.accounts.forEach((a) => {
+            const aid = a.id || a.account_id || '';
+            a.is_active = aid === accountId ? 1 : 0;
+          });
+        }
+        if (ctx.rerender) ctx.rerender();
+        if (ctx.showToast) {
+          ctx.showToast({ title: 'Conta ativa alterada', body: `Agora acompanhando ${ns.core.accountLabel(ctx.state, accountId)}.`, tone: 'ok' });
+        }
         try {
           await ctx.transport.switchAccount({ target_account_id: accountId });
-          if (ctx.showToast) {
-            ctx.showToast({ title: 'Conta ativa alterada', body: `Agora acompanhando ${ns.core.accountLabel(ctx.state, accountId)}.`, tone: 'ok' });
-          }
-          if (ctx.refresh) await ctx.refresh();
         } catch (err) {
+          ctx.state.active_account_id = prevActive;
+          if (Array.isArray(ctx.state.accounts)) {
+            ctx.state.accounts.forEach((a) => {
+              const aid = a.id || a.account_id || '';
+              a.is_active = aid === prevActive ? 1 : 0;
+            });
+          }
+          if (ctx.rerender) ctx.rerender();
           if (ctx.showToast) {
             ctx.showToast({ title: 'Falha ao trocar conta', body: String(err.message || err), tone: 'danger' });
           }
-        } finally {
-          switchAccBtn.disabled = false;
         }
         return;
       }
@@ -368,6 +382,13 @@
   }
 
   function _accountNote(isActive, pct5h, win5h, rwInfo, reset5h) {
+    if (win5h && win5h.blocked_by_weekly) {
+      const raw5 = win5h.raw_estimated_remaining_pct != null ? `${Math.round(Number(win5h.raw_estimated_remaining_pct))}%` : '100%';
+      return {
+        text: `Semanal zerada — ciclo de 5h (${raw5}) fica bloqueado até o reset semanal.`,
+        tone: 'danger',
+      };
+    }
     const src = String((win5h && win5h.reset_source) || '').toLowerCase();
     if (src === 'awaiting_first_drop' || (Number.isFinite(pct5h) && pct5h >= 99.9 && !win5h.reset_remaining_sec)) {
       return {
@@ -430,12 +451,16 @@
       const resetW = copy.humanizeReset(winW);
       const rwObj = isActive ? (predRunway[pool] || null) : null;
       const rwInfo = copy.humanizeRunway(rwObj, win5h);
-      const tone5h = rwInfo.tone === 'danger' ? 'danger' : rwInfo.tone === 'warn' ? 'warn' : _toneClass(pct5h);
+      const blockedByWeekly = Boolean(win5h.blocked_by_weekly);
+      const raw5hPct = win5h.raw_estimated_remaining_pct != null ? Number(win5h.raw_estimated_remaining_pct) : pct5h;
+      const tone5h = blockedByWeekly ? 'danger' : (rwInfo.tone === 'danger' ? 'danger' : rwInfo.tone === 'warn' ? 'warn' : _toneClass(pct5h));
       const note = _accountNote(isActive, pct5h, win5h, rwInfo, reset5h);
       const resetClock = win5h.reset_time ? _fmtClock(win5h.reset_time) : '';
-      const reset5hText = resetClock && !reset5h.awaiting ? `${reset5h.text} (${resetClock})` : reset5h.text;
+      const reset5hText = blockedByWeekly
+        ? `5h: ${Number.isFinite(raw5hPct) ? `${Math.round(raw5hPct)}%` : '—'} (bloq. semanal)`
+        : (resetClock && !reset5h.awaiting ? `${reset5h.text} (${resetClock})` : reset5h.text);
       const w5Fill = tone5h === 'danger' ? 'var(--danger)' : tone5h === 'warn' ? 'var(--warn)' : 'var(--ok)';
-      const wkFill = isActive ? 'var(--brand)' : 'var(--ok)';
+      const wkFill = Number.isFinite(pctW) && pctW <= 0 ? 'var(--danger)' : (isActive ? 'var(--brand)' : 'var(--ok)');
 
       return `
         <article class="p-acc ${isActive ? 'is-active' : ''}">
@@ -466,7 +491,7 @@
                 <div class="p-bar-fill" style="width:${Number.isFinite(pct5h) ? Math.max(0, Math.min(100, pct5h)) : 0}%;background:${w5Fill}"></div>
               </div>
               <div class="p-row-between tabular" style="font-size:12px">
-                <strong style="color:var(--ink)">${core.esc(rwInfo.text)}</strong>
+                <strong style="color:${blockedByWeekly ? 'var(--danger)' : 'var(--ink)'}">${core.esc(blockedByWeekly ? 'Bloqueada pela semanal' : rwInfo.text)}</strong>
                 <span class="p-subtle">${core.esc(reset5hText)}</span>
               </div>
             </button>
@@ -561,9 +586,13 @@
 
     const savedUsd = Number(kpis.total_savings_usd ?? kpis.savings_usd ?? 0);
     const savedQuotaPct = Number(kpis.total_savings_quota_pct_5h || 0);
-    const savedCycles = savedQuotaPct > 0 ? savedQuotaPct / 100 : 0;
-    setText('kpi-savings', core.fmtUsd(savedUsd));
-    setText('kpi-savings-sub', savedCycles > 0 ? `~${savedCycles.toFixed(1)} ciclos de 5h poupados` : 'Via escolha de modelo e cache');
+    setText('kpi-savings', savedQuotaPct > 0 ? core.fmtQuota(savedQuotaPct) : core.fmtUsd(savedUsd));
+    setText(
+      'kpi-savings-sub',
+      savedQuotaPct > 0
+        ? `${core.fmtUsd(savedUsd)} equiv. · escolha de modelo e cache`
+        : 'Via escolha de modelo e cache'
+    );
 
     const rawCache = kpis.avg_cache_hit_ratio ?? kpis.cache_hit_pct;
     const cachePct = rawCache != null ? (Number(rawCache) <= 1 ? Number(rawCache) * 100 : Number(rawCache)) : NaN;
@@ -698,7 +727,14 @@
     const chatCachePct = rawChatCache != null ? (Number(rawChatCache) <= 1 ? Number(rawChatCache) * 100 : Number(rawChatCache)) : NaN;
     setText('chat-kpi-compactions', String(Number(session.compaction_count || 0)));
     setText('chat-kpi-cache', Number.isFinite(chatCachePct) ? core.fmtPct(chatCachePct, 0) : '—');
-    setText('chat-kpi-cost', core.fmtUsd(totals.total_savings_usd ?? totals.total_usd_equivalent ?? 0));
+    const chatQuotaTotal = tasks.reduce((acc, t) => acc + Number(t.quota_pct_5h ?? t.quota_pct_delta ?? 0), 0);
+    const chatUsdTotal = Number(totals.total_usd_equivalent ?? 0);
+    setText(
+      'chat-kpi-cost',
+      chatQuotaTotal > 0
+        ? `${core.fmtQuota(chatQuotaTotal)} · ${core.fmtUsd(chatUsdTotal)}`
+        : core.fmtUsd(chatUsdTotal)
+    );
 
     const taskList = root.querySelector('#chat-task-list');
     if (taskList) {

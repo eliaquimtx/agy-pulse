@@ -647,6 +647,23 @@
     return `${num.toFixed(d)}%`;
   }
 
+  function fmtQuota(pct5h, opts) {
+    const num = Number(pct5h);
+    if (!Number.isFinite(num)) return '0% cota';
+    const o = opts || {};
+    const abs = Math.abs(num);
+    const sign = num < 0 ? '-' : '';
+    if (abs >= 100) {
+      const cycles = abs / 100;
+      const cycStr = cycles >= 10 ? cycles.toFixed(1) : cycles.toFixed(1);
+      return o.detailed
+        ? `${sign}${cycStr} ciclos 5h (${Math.round(abs)}%)`
+        : `${sign}${cycStr} ciclos 5h`;
+    }
+    const digits = abs >= 10 ? 0 : 1;
+    return o.short ? `${sign}${abs.toFixed(digits)}%` : `${sign}${abs.toFixed(digits)}% cota`;
+  }
+
   function fmtDurationMin(min) {
     const m = Math.max(0, Math.round(Number(min) || 0));
     const h = Math.floor(m / 60);
@@ -809,6 +826,7 @@
     fmtUsd,
     fmtMoney: fmtUsd,
     fmtPct,
+    fmtQuota,
     fmtDurationMin,
     fmtResetDuration,
     fmtSpDateTime,
@@ -1041,19 +1059,33 @@
       if (switchAccBtn) {
         const accountId = switchAccBtn.getAttribute('data-switch-account');
         if (!accountId || !ctx.transport) return;
-        switchAccBtn.disabled = true;
+        // Optimistic instant UI update so switching feels instantaneous
+        const prevActive = ctx.state.active_account_id;
+        ctx.state.active_account_id = accountId;
+        if (Array.isArray(ctx.state.accounts)) {
+          ctx.state.accounts.forEach((a) => {
+            const aid = a.id || a.account_id || '';
+            a.is_active = aid === accountId ? 1 : 0;
+          });
+        }
+        if (ctx.rerender) ctx.rerender();
+        if (ctx.showToast) {
+          ctx.showToast({ title: 'Conta ativa alterada', body: `Agora acompanhando ${ns.core.accountLabel(ctx.state, accountId)}.`, tone: 'ok' });
+        }
         try {
           await ctx.transport.switchAccount({ target_account_id: accountId });
-          if (ctx.showToast) {
-            ctx.showToast({ title: 'Conta ativa alterada', body: `Agora acompanhando ${ns.core.accountLabel(ctx.state, accountId)}.`, tone: 'ok' });
-          }
-          if (ctx.refresh) await ctx.refresh();
         } catch (err) {
+          ctx.state.active_account_id = prevActive;
+          if (Array.isArray(ctx.state.accounts)) {
+            ctx.state.accounts.forEach((a) => {
+              const aid = a.id || a.account_id || '';
+              a.is_active = aid === prevActive ? 1 : 0;
+            });
+          }
+          if (ctx.rerender) ctx.rerender();
           if (ctx.showToast) {
             ctx.showToast({ title: 'Falha ao trocar conta', body: String(err.message || err), tone: 'danger' });
           }
-        } finally {
-          switchAccBtn.disabled = false;
         }
         return;
       }
@@ -1192,6 +1224,13 @@
   }
 
   function _accountNote(isActive, pct5h, win5h, rwInfo, reset5h) {
+    if (win5h && win5h.blocked_by_weekly) {
+      const raw5 = win5h.raw_estimated_remaining_pct != null ? `${Math.round(Number(win5h.raw_estimated_remaining_pct))}%` : '100%';
+      return {
+        text: `Semanal zerada — ciclo de 5h (${raw5}) fica bloqueado até o reset semanal.`,
+        tone: 'danger',
+      };
+    }
     const src = String((win5h && win5h.reset_source) || '').toLowerCase();
     if (src === 'awaiting_first_drop' || (Number.isFinite(pct5h) && pct5h >= 99.9 && !win5h.reset_remaining_sec)) {
       return {
@@ -1254,12 +1293,16 @@
       const resetW = copy.humanizeReset(winW);
       const rwObj = isActive ? (predRunway[pool] || null) : null;
       const rwInfo = copy.humanizeRunway(rwObj, win5h);
-      const tone5h = rwInfo.tone === 'danger' ? 'danger' : rwInfo.tone === 'warn' ? 'warn' : _toneClass(pct5h);
+      const blockedByWeekly = Boolean(win5h.blocked_by_weekly);
+      const raw5hPct = win5h.raw_estimated_remaining_pct != null ? Number(win5h.raw_estimated_remaining_pct) : pct5h;
+      const tone5h = blockedByWeekly ? 'danger' : (rwInfo.tone === 'danger' ? 'danger' : rwInfo.tone === 'warn' ? 'warn' : _toneClass(pct5h));
       const note = _accountNote(isActive, pct5h, win5h, rwInfo, reset5h);
       const resetClock = win5h.reset_time ? _fmtClock(win5h.reset_time) : '';
-      const reset5hText = resetClock && !reset5h.awaiting ? `${reset5h.text} (${resetClock})` : reset5h.text;
+      const reset5hText = blockedByWeekly
+        ? `5h: ${Number.isFinite(raw5hPct) ? `${Math.round(raw5hPct)}%` : '—'} (bloq. semanal)`
+        : (resetClock && !reset5h.awaiting ? `${reset5h.text} (${resetClock})` : reset5h.text);
       const w5Fill = tone5h === 'danger' ? 'var(--danger)' : tone5h === 'warn' ? 'var(--warn)' : 'var(--ok)';
-      const wkFill = isActive ? 'var(--brand)' : 'var(--ok)';
+      const wkFill = Number.isFinite(pctW) && pctW <= 0 ? 'var(--danger)' : (isActive ? 'var(--brand)' : 'var(--ok)');
 
       return `
         <article class="p-acc ${isActive ? 'is-active' : ''}">
@@ -1290,7 +1333,7 @@
                 <div class="p-bar-fill" style="width:${Number.isFinite(pct5h) ? Math.max(0, Math.min(100, pct5h)) : 0}%;background:${w5Fill}"></div>
               </div>
               <div class="p-row-between tabular" style="font-size:12px">
-                <strong style="color:var(--ink)">${core.esc(rwInfo.text)}</strong>
+                <strong style="color:${blockedByWeekly ? 'var(--danger)' : 'var(--ink)'}">${core.esc(blockedByWeekly ? 'Bloqueada pela semanal' : rwInfo.text)}</strong>
                 <span class="p-subtle">${core.esc(reset5hText)}</span>
               </div>
             </button>
@@ -1385,9 +1428,13 @@
 
     const savedUsd = Number(kpis.total_savings_usd ?? kpis.savings_usd ?? 0);
     const savedQuotaPct = Number(kpis.total_savings_quota_pct_5h || 0);
-    const savedCycles = savedQuotaPct > 0 ? savedQuotaPct / 100 : 0;
-    setText('kpi-savings', core.fmtUsd(savedUsd));
-    setText('kpi-savings-sub', savedCycles > 0 ? `~${savedCycles.toFixed(1)} ciclos de 5h poupados` : 'Via escolha de modelo e cache');
+    setText('kpi-savings', savedQuotaPct > 0 ? core.fmtQuota(savedQuotaPct) : core.fmtUsd(savedUsd));
+    setText(
+      'kpi-savings-sub',
+      savedQuotaPct > 0
+        ? `${core.fmtUsd(savedUsd)} equiv. · escolha de modelo e cache`
+        : 'Via escolha de modelo e cache'
+    );
 
     const rawCache = kpis.avg_cache_hit_ratio ?? kpis.cache_hit_pct;
     const cachePct = rawCache != null ? (Number(rawCache) <= 1 ? Number(rawCache) * 100 : Number(rawCache)) : NaN;
@@ -1522,7 +1569,14 @@
     const chatCachePct = rawChatCache != null ? (Number(rawChatCache) <= 1 ? Number(rawChatCache) * 100 : Number(rawChatCache)) : NaN;
     setText('chat-kpi-compactions', String(Number(session.compaction_count || 0)));
     setText('chat-kpi-cache', Number.isFinite(chatCachePct) ? core.fmtPct(chatCachePct, 0) : '—');
-    setText('chat-kpi-cost', core.fmtUsd(totals.total_savings_usd ?? totals.total_usd_equivalent ?? 0));
+    const chatQuotaTotal = tasks.reduce((acc, t) => acc + Number(t.quota_pct_5h ?? t.quota_pct_delta ?? 0), 0);
+    const chatUsdTotal = Number(totals.total_usd_equivalent ?? 0);
+    setText(
+      'chat-kpi-cost',
+      chatQuotaTotal > 0
+        ? `${core.fmtQuota(chatQuotaTotal)} · ${core.fmtUsd(chatUsdTotal)}`
+        : core.fmtUsd(chatUsdTotal)
+    );
 
     const taskList = root.querySelector('#chat-task-list');
     if (taskList) {
@@ -2710,11 +2764,12 @@
     var sum = ex.summary || {};
     var totH = sum.total_hours != null ? Number(sum.total_hours) : Number((state.kpis && state.kpis.total_active_hours) || 0);
     var totSav = sum.total_savings_usd != null ? Number(sum.total_savings_usd) : Number((state.kpis && state.kpis.total_savings_usd) || 0);
+    var totSavQ = sum.total_savings_quota_pct_5h != null ? Number(sum.total_savings_quota_pct_5h) : Number((state.kpis && state.kpis.total_savings_quota_pct_5h) || 0);
 
     var elH = root.querySelector('#hist-hours-total');
     if (elH) elH.textContent = totH.toFixed(1) + 'h';
     var elS = root.querySelector('#hist-savings-total');
-    if (elS) elS.textContent = core.fmtUsd(totSav);
+    if (elS) elS.textContent = totSavQ > 0 ? (core.fmtQuota(totSavQ) + ' · ' + core.fmtUsd(totSav)) : core.fmtUsd(totSav);
 
     var chartHours = root.querySelector('#hist-chart-hours');
     var chartSavings = root.querySelector('#hist-chart-savings');
@@ -2903,6 +2958,8 @@
       var aid = acc.id || acc.account_id || '';
       if (!aid || aid === activeId) return;
       var wins = core.getAccountQuotaWindows(state, aid, 'gemini');
+      if (wins.win5h && wins.win5h.blocked_by_weekly) return;
+      if (wins.winWeekly && wins.winWeekly.calibrated && Number(wins.winWeekly.estimated_remaining_pct) <= 0) return;
       var pct = Number(wins.win5h && wins.win5h.estimated_remaining_pct);
       var score = Number.isFinite(pct) ? pct : 100;
       if (score > bestPct) { bestPct = score; bestId = aid; }
@@ -2948,10 +3005,25 @@
         var swBtn = e.target.closest('[data-switch-acc]');
         if (swBtn && ctx.transport && ctx.transport.switchAccount) {
           var targetId = swBtn.getAttribute('data-switch-acc');
-          ctx.transport.switchAccount({ target_account_id: targetId }).then(function () {
-            if (ctx.showToast) ctx.showToast({ title: 'Conta ativa alterada', body: 'Agora acompanhando ' + core.accountLabel(ctx.state, targetId) + '.', tone: 'ok' });
-            ctx.refresh();
-          }).catch(function () {
+          var prevActive = ctx.state.active_account_id;
+          ctx.state.active_account_id = targetId;
+          if (Array.isArray(ctx.state.accounts)) {
+            ctx.state.accounts.forEach(function (a) {
+              var aid = a.id || a.account_id || '';
+              a.is_active = aid === targetId ? 1 : 0;
+            });
+          }
+          if (ctx.rerender) ctx.rerender();
+          if (ctx.showToast) ctx.showToast({ title: 'Conta ativa alterada', body: 'Agora acompanhando ' + core.accountLabel(ctx.state, targetId) + '.', tone: 'ok' });
+          ctx.transport.switchAccount({ target_account_id: targetId }).catch(function () {
+            ctx.state.active_account_id = prevActive;
+            if (Array.isArray(ctx.state.accounts)) {
+              ctx.state.accounts.forEach(function (a) {
+                var aid = a.id || a.account_id || '';
+                a.is_active = aid === prevActive ? 1 : 0;
+              });
+            }
+            if (ctx.rerender) ctx.rerender();
             if (ctx.showToast) ctx.showToast('Erro ao trocar conta', 'danger');
           });
         }
@@ -3332,6 +3404,8 @@
     const anatomy = diag.waste_anatomy || {};
     const totalUsd = Number(anatomy.total_usd || 0);
     const wasteUsd = Number(anatomy.waste_usd || 0);
+    const totalQuota = Number(anatomy.total_quota_pct_5h || 0);
+    const wasteQuota = Number(anatomy.waste_quota_pct_5h || 0);
     const wastePct = totalUsd > 0 ? (wasteUsd / totalUsd) * 100 : 0;
 
     const drift = diag.drift || {};
@@ -3367,11 +3441,13 @@
       '  </div>' +
       '  <div class="p-kpi-grid" style="margin-top:10px">' +
       '    <div class="p-kpi">' +
-      '      <span class="p-kpi-lbl">Gasto evitável (30d)</span>' +
+      '      <span class="p-kpi-lbl">Desperdício de cota (30d)</span>' +
       '      <strong class="p-kpi-val" style="color:' + (wastePct >= 30 ? 'var(--warn)' : 'var(--ink)') + '">' +
-      core.fmtUsd(wasteUsd) +
-      ' <span class="p-subtle" style="font-size:11px;font-weight:500">(' + wastePct.toFixed(0) + '%)</span></strong>' +
-      '      <span class="p-diag-kpi-hint">De ' + core.fmtUsd(totalUsd) + ' equivalentes no período</span>' +
+      (wasteQuota > 0 ? core.fmtQuota(wasteQuota) : core.fmtUsd(wasteUsd)) +
+      ' <span class="p-subtle" style="font-size:11px;font-weight:500">(' + wastePct.toFixed(0) + '% do uso)</span></strong>' +
+      '      <span class="p-diag-kpi-hint">De ' +
+      (totalQuota > 0 ? core.fmtQuota(totalQuota) : core.fmtUsd(totalUsd)) +
+      ' · ' + core.fmtUsd(wasteUsd) + ' / ' + core.fmtUsd(totalUsd) + ' equiv.</span>' +
       '    </div>' +
       '    <div class="p-kpi">' +
       '      <span class="p-kpi-lbl">Saúde dos modelos</span>' +
@@ -3451,15 +3527,18 @@
           .map((s) => {
             const isProd = s.key === 'productive';
             const fillCls = isProd ? 'p-fill-ok' : Number(s.pct || 0) >= 15 ? 'p-fill-danger' : 'p-fill-warn';
+            const qVal = Number(s.quota_pct_5h || 0);
             return (
               '<div class="p-diag-row">' +
-              '  <div class="p-row-between" style="font-size:12.5px"><span>' +
+              '  <div class="p-row-between" style="font-size:12.5px;gap:8px"><span>' +
               core.esc(s.label || s.key) +
-              '</span><span class="p-mono">' +
-              core.fmtUsd(s.usd || 0) +
-              ' <strong>(' +
+              '</span><span class="p-mono"><strong>' +
+              (qVal > 0 ? core.fmtQuota(qVal) : '0% cota') +
+              '</strong> (' +
               Number(s.pct || 0).toFixed(0) +
-              '%)</strong></span></div>' +
+              '%) <span class="p-subtle">· ' +
+              core.fmtUsd(s.usd || 0) +
+              '</span></span></div>' +
               '  <div class="p-bar-track"><div class="p-bar-fill ' + fillCls + '" style="width:' +
               Math.min(100, Math.max(2, Number(s.pct || 0))) +
               '%"></div></div>' +
@@ -3484,7 +3563,11 @@
         (Number(turn0.est_period_tax_usd || 0) > 0
           ? '<p class="p-diag-explain" style="margin-top:8px">Impacto estimado desse peso fixo nos últimos 30 dias (' +
             Number(turn0.tasks_in_period || 0) +
-            ' tarefas): <strong>' + core.fmtUsd(turn0.est_period_tax_usd) + '</strong> equivalentes.</p>'
+            ' tarefas): <strong>' +
+            (Number(turn0.est_period_tax_quota_pct_5h || 0) > 0
+              ? core.fmtQuota(turn0.est_period_tax_quota_pct_5h)
+              : core.fmtUsd(turn0.est_period_tax_usd)) +
+            '</strong> <span class="p-subtle">(' + core.fmtUsd(turn0.est_period_tax_usd) + ' equiv.)</span>.</p>'
           : '')
       : '<p class="p-muted">Abra ou selecione um chat ativo do Antigravity para medir o peso exato de Regras, Skills e MCP carregados antes da 1ª mensagem.</p>';
 
@@ -3614,7 +3697,10 @@
               '      <strong class="p-truncate" style="font-size:12.5px">' + core.esc(title) + '</strong>' +
               (repo ? '<span class="p-pill p-pill-neutral" style="font-size:10.5px">' + core.esc(repo) + '</span>' : '') +
               '    </div>' +
-              '    <strong class="p-mono" style="flex-shrink:0">' + core.fmtUsd(a.total_usd || 0) + '</strong>' +
+              '    <div class="p-mono" style="flex-shrink:0;text-align:right">' +
+              '      <strong>' + (Number(a.quota_pct_5h || 0) > 0 ? core.fmtQuota(a.quota_pct_5h) : core.fmtUsd(a.total_usd || 0)) + '</strong>' +
+              '      <span class="p-subtle" style="font-size:11px;margin-left:4px">' + core.fmtUsd(a.total_usd || 0) + '</span>' +
+              '    </div>' +
               '  </div>' +
               '  <div class="p-subtle" style="font-size:11.5px;margin-top:3px">' +
               Number(a.task_count || 0) + ' tarefas · pico de ' + core.fmtK(a.peak_context_tokens || 0) + ' tokens · ' + Number(a.total_errors || 0) + ' erros</div>' +
@@ -3643,7 +3729,7 @@
       : '<p class="p-muted">Nenhum arquivo causou loops repetidos de edição nos últimos ' + Number(diag.days || 30) + ' dias.</p>';
 
     const toolsHtml = topTools.length
-      ? '<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Ferramenta</th><th>Chamadas</th><th>Erros</th><th>Custo est.</th></tr></thead><tbody>' +
+      ? '<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Ferramenta</th><th>Chamadas</th><th>Erros</th><th>Cota 5h (USD)</th></tr></thead><tbody>' +
         topTools
           .map(
             (t) =>
@@ -3653,9 +3739,11 @@
               Number(t.calls || 0) +
               '</td><td class="p-mono">' +
               Number(t.error_rate_pct || 0).toFixed(0) +
-              '%</td><td class="p-mono">' +
+              '%</td><td class="p-mono"><strong>' +
+              (Number(t.quota_pct_5h || 0) > 0 ? core.fmtQuota(t.quota_pct_5h) : '0%') +
+              '</strong> <span class="p-subtle">· ' +
               core.fmtUsd(t.usd || 0) +
-              '</td></tr>'
+              '</span></td></tr>'
           )
           .join('') +
         '</tbody></table></div>'
@@ -3700,9 +3788,15 @@
       Number(space.commit_rate_pct || 0).toFixed(0) +
       '%</strong><span class="p-diag-kpi-hint">' +
       Number(space.committed_tasks || 0) + ' de ' + Number(space.total_tasks || 0) + ' tarefas viraram commit</span></div>' +
-      '  <div class="p-kpi"><span class="p-kpi-lbl">Custo por commit</span><strong class="p-kpi-val">' +
-      (Number(space.committed_tasks || 0) > 0 ? core.fmtUsd(space.cost_per_commit_usd || 0) : '—') +
-      '</strong><span class="p-diag-kpi-hint">Média de ' + Math.round(Number(space.avg_task_duration_sec || 0)) + 's por tarefa</span></div>' +
+      '  <div class="p-kpi"><span class="p-kpi-lbl">Cota por commit</span><strong class="p-kpi-val">' +
+      (Number(space.committed_tasks || 0) > 0
+        ? (Number(space.cost_per_commit_quota_pct_5h || 0) > 0
+            ? core.fmtQuota(space.cost_per_commit_quota_pct_5h)
+            : core.fmtUsd(space.cost_per_commit_usd || 0))
+        : '—') +
+      '</strong><span class="p-diag-kpi-hint">' +
+      (Number(space.committed_tasks || 0) > 0 ? core.fmtUsd(space.cost_per_commit_usd || 0) + ' equiv. · ' : '') +
+      'média ' + Math.round(Number(space.avg_task_duration_sec || 0)) + 's/tarefa</span></div>' +
       '  <div class="p-kpi"><span class="p-kpi-lbl">Fadiga na sessão atual</span><strong class="p-kpi-val">' +
       core.esc(fatigueLabel) +
       '</strong><span class="p-diag-kpi-hint">Baseado em duração e taxa recente de erros</span></div>' +
@@ -3711,10 +3805,14 @@
     const opeHtml = Number(ope.samples || 0) > 0
       ? '<div class="p-kpi-grid">' +
         '  <div class="p-kpi"><span class="p-kpi-lbl">Aderência ao Pulse</span><strong class="p-kpi-val">' + Number(ope.adherence_pct || 0).toFixed(0) + '%</strong><span class="p-diag-kpi-hint">' + Number(ope.samples) + ' tarefas comparadas</span></div>' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">Gasto observado</span><strong class="p-kpi-val">' + core.fmtUsd(ope.observed_usd || 0) + '</strong><span class="p-diag-kpi-hint">O que foi gasto de fato</span></div>' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">Economia potencial</span><strong class="p-kpi-val" style="color:var(--ok)">' + core.fmtUsd(ope.est_savings_usd || 0) + '</strong><span class="p-diag-kpi-hint">Seguindo 100% o roteador</span></div>' +
+        '  <div class="p-kpi"><span class="p-kpi-lbl">Cota observada</span><strong class="p-kpi-val">' +
+        (Number(ope.observed_quota_pct_5h || 0) > 0 ? core.fmtQuota(ope.observed_quota_pct_5h) : core.fmtUsd(ope.observed_usd || 0)) +
+        '</strong><span class="p-diag-kpi-hint">' + core.fmtUsd(ope.observed_usd || 0) + ' equiv. gastos</span></div>' +
+        '  <div class="p-kpi"><span class="p-kpi-lbl">Economia potencial</span><strong class="p-kpi-val" style="color:var(--ok)">' +
+        (Number(ope.est_savings_quota_pct_5h || 0) > 0 ? core.fmtQuota(ope.est_savings_quota_pct_5h) : core.fmtUsd(ope.est_savings_usd || 0)) +
+        '</strong><span class="p-diag-kpi-hint">' + core.fmtUsd(ope.est_savings_usd || 0) + ' seguindo 100% o roteador</span></div>' +
         '</div>'
-      : '<div class="p-diag-tip-box">Ainda coletando tarefas com recomendação registrada para calcular o placar comparativo. Conforme você usa o Agy Pulse v2, este quadro passa a mostrar a economia real em dólares e cota.</div>';
+      : '<div class="p-diag-tip-box">Ainda coletando tarefas com recomendação registrada para calcular o placar comparativo. Conforme você usa o Agy Pulse v2, este quadro passa a mostrar a economia real em cota (% 5h) e dólares.</div>';
 
     const hoursHtml = hours.length
       ? '<div class="p-hours-strip">' +

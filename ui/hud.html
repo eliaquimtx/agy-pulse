@@ -197,7 +197,9 @@
         accounts.forEach(function (acc) {
           var aid = acc.id || acc.account_id || '';
           if (!aid || aid === activeId) return;
-          var wins = core.getAccountQuotaWindows ? core.getAccountQuotaWindows(state, aid, 'gemini') : { win5h: {} };
+          var wins = core.getAccountQuotaWindows ? core.getAccountQuotaWindows(state, aid, 'gemini') : { win5h: {}, winWeekly: {} };
+          if (wins.win5h && wins.win5h.blocked_by_weekly) return;
+          if (wins.winWeekly && wins.winWeekly.calibrated && Number(wins.winWeekly.estimated_remaining_pct) <= 0) return;
           var pct = Number(wins.win5h && wins.win5h.estimated_remaining_pct);
           var score = Number.isFinite(pct) ? pct : 100;
           if (score > bestPct) { bestPct = score; bestId = aid; }

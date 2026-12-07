@@ -34,6 +34,23 @@
     return `${num.toFixed(d)}%`;
   }
 
+  function fmtQuota(pct5h, opts) {
+    const num = Number(pct5h);
+    if (!Number.isFinite(num)) return '0% cota';
+    const o = opts || {};
+    const abs = Math.abs(num);
+    const sign = num < 0 ? '-' : '';
+    if (abs >= 100) {
+      const cycles = abs / 100;
+      const cycStr = cycles >= 10 ? cycles.toFixed(1) : cycles.toFixed(1);
+      return o.detailed
+        ? `${sign}${cycStr} ciclos 5h (${Math.round(abs)}%)`
+        : `${sign}${cycStr} ciclos 5h`;
+    }
+    const digits = abs >= 10 ? 0 : 1;
+    return o.short ? `${sign}${abs.toFixed(digits)}%` : `${sign}${abs.toFixed(digits)}% cota`;
+  }
+
   function fmtDurationMin(min) {
     const m = Math.max(0, Math.round(Number(min) || 0));
     const h = Math.floor(m / 60);
@@ -196,6 +213,7 @@
     fmtUsd,
     fmtMoney: fmtUsd,
     fmtPct,
+    fmtQuota,
     fmtDurationMin,
     fmtResetDuration,
     fmtSpDateTime,

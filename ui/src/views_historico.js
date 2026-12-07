@@ -240,11 +240,12 @@
     var sum = ex.summary || {};
     var totH = sum.total_hours != null ? Number(sum.total_hours) : Number((state.kpis && state.kpis.total_active_hours) || 0);
     var totSav = sum.total_savings_usd != null ? Number(sum.total_savings_usd) : Number((state.kpis && state.kpis.total_savings_usd) || 0);
+    var totSavQ = sum.total_savings_quota_pct_5h != null ? Number(sum.total_savings_quota_pct_5h) : Number((state.kpis && state.kpis.total_savings_quota_pct_5h) || 0);
 
     var elH = root.querySelector('#hist-hours-total');
     if (elH) elH.textContent = totH.toFixed(1) + 'h';
     var elS = root.querySelector('#hist-savings-total');
-    if (elS) elS.textContent = core.fmtUsd(totSav);
+    if (elS) elS.textContent = totSavQ > 0 ? (core.fmtQuota(totSavQ) + ' · ' + core.fmtUsd(totSav)) : core.fmtUsd(totSav);
 
     var chartHours = root.querySelector('#hist-chart-hours');
     var chartSavings = root.querySelector('#hist-chart-savings');

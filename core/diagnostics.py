@@ -690,21 +690,57 @@ def build_diagnostics_overview(
     days: int = 30,
     settings_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Aggregate all 10 diagnostic reports plus drift seismograph and account rotation."""
+    """Aggregate all 10 diagnostic reports plus drift seismograph, account rotation, and quota % equivalents."""
+    rate_5h, rate_src = quota._resolve_burn_rate(conn, account_id, "gemini", "5h")
+    rate_5h_f = max(0.0, float(rate_5h or 0.0))
+
+    def _to_q(usd_val: Any) -> float:
+        return round(max(0.0, _safe_float(usd_val, 0.0)) * rate_5h_f, 1)
+
+    ctx_tax = compute_context_tax(conn, context_report, days=days)
+    ctx_tax["est_period_tax_quota_pct_5h"] = _to_q(ctx_tax.get("est_period_tax_usd"))
+
+    waste = compute_waste_anatomy(conn, days=days)
+    waste["total_quota_pct_5h"] = _to_q(waste.get("total_usd"))
+    waste["waste_quota_pct_5h"] = _to_q(waste.get("waste_usd"))
+    for sl in waste.get("slices") or []:
+        if isinstance(sl, dict):
+            sl["quota_pct_5h"] = _to_q(sl.get("usd"))
+
+    autopsies = compute_session_autopsies(conn, limit=10)
+    for a in autopsies:
+        a["quota_pct_5h"] = _to_q(a.get("total_usd"))
+
+    dc = compute_delivery_and_circadian(conn, days=days)
+    if isinstance(dc.get("space"), dict):
+        dc["space"]["cost_per_commit_quota_pct_5h"] = _to_q(dc["space"].get("cost_per_commit_usd"))
+
+    hygiene = compute_tool_hygiene(conn, days=days)
+    for t in hygiene.get("tools") or []:
+        if isinstance(t, dict):
+            t["quota_pct_5h"] = _to_q(t.get("usd"))
+
+    ope = compute_counterfactual_scoreboard(conn, days=days)
+    ope["observed_quota_pct_5h"] = _to_q(ope.get("observed_usd"))
+    ope["pulse_policy_est_quota_pct_5h"] = _to_q(ope.get("pulse_policy_est_usd"))
+    ope["est_savings_quota_pct_5h"] = _to_q(ope.get("est_savings_usd"))
+
     return {
         "days": days,
         "account_id": account_id,
         "conversation_id": conversation_id,
-        "context_tax": compute_context_tax(conn, context_report, days=days),
+        "quota_rate_5h_pct_per_usd": round(rate_5h_f, 4),
+        "quota_rate_source": rate_src,
+        "context_tax": ctx_tax,
         "context_action": advise_context_action(conn, conversation_id, context_report),
         "context_rot": compute_context_rot_curves(conn, days=max(days, 60)),
-        "waste_anatomy": compute_waste_anatomy(conn, days=days),
-        "session_autopsies": compute_session_autopsies(conn, limit=10),
+        "waste_anatomy": waste,
+        "session_autopsies": autopsies,
         "repo_friction": compute_repo_friction_heatmap(conn, days=max(days, 60), limit=15),
-        "delivery_and_circadian": compute_delivery_and_circadian(conn, days=days),
+        "delivery_and_circadian": dc,
         "repetitive_workflows": mine_repetitive_workflows(conn, days=max(days, 60)),
-        "tool_hygiene": compute_tool_hygiene(conn, days=days),
-        "counterfactual_scoreboard": compute_counterfactual_scoreboard(conn, days=days),
+        "tool_hygiene": hygiene,
+        "counterfactual_scoreboard": ope,
         "drift": drift.compute_drift_summary(conn, account_id=account_id),
         "schedule": scheduler.compute_account_rotation_schedule(conn, settings_cfg),
     }

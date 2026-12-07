@@ -1081,15 +1081,35 @@ def _collect_calibration_intervals(
     hit, cached = _conn_cache_get(ck)
     if hit:
         return cached  # type: ignore[return-value]
-    snaps = conn.execute(
+    snaps_raw = conn.execute(
         """
-        SELECT ts, remaining_fraction
+        SELECT ts, remaining_fraction, source, reset_time
         FROM quota_snapshots
         WHERE account_id = ? AND pool = ? AND window_type = ?
         ORDER BY ts ASC, id ASC
         """,
         (account_id, pool, window_type),
     ).fetchall()
+    # Filter rapid manual typo corrections: if a manual snapshot is raised by another
+    # manual snapshot within 180s (e.g. typed 84% in weekly then fixed to 96% 32s later),
+    # discard the superseded typo so it cannot poison burn-rate inference.
+    snaps = []
+    for idx_s, row_s in enumerate(snaps_raw):
+        if idx_s + 1 < len(snaps_raw):
+            nxt = snaps_raw[idx_s + 1]
+            src_cur = str(row_s["source"] or "")
+            src_nxt = str(nxt["source"] or "")
+            if "manual" in src_cur and "manual" in src_nxt:
+                dt_cur = _parse_iso(str(row_s["ts"]))
+                dt_nxt = _parse_iso(str(nxt["ts"]))
+                if (
+                    dt_cur is not None
+                    and dt_nxt is not None
+                    and 0.0 <= (dt_nxt - dt_cur).total_seconds() <= 180.0
+                    and float(nxt["remaining_fraction"]) > float(row_s["remaining_fraction"])
+                ):
+                    continue
+        snaps.append(row_s)
     if len(snaps) < 2:
         _conn_cache_set(ck, [])
         return []
@@ -1300,6 +1320,14 @@ def estimate_model_burn_rates(
     lam_out = 4.0
     lam_calls = 5.0
     lo, hi = mu0 * 0.25, mu0 * 4.5
+    if window_type == "weekly":
+        rate_5h_ref, _ = _resolve_burn_rate(conn, account_id, pool, "5h")
+        if rate_5h_ref > 0.0:
+            hi = min(hi, rate_5h_ref * 0.55)
+            lo = min(lo, hi)
+            mu0 = min(mu0, hi)
+            w = {m: mu0 for m in models}
+            w_long = {m: min(hi, mu0 * 1.5) for m in models}
 
     n_blocks = len(blocks)
     # Pre-extract per-block dicts/scalars once instead of copying dicts inside 30xM inner loops
@@ -1497,14 +1525,32 @@ def _resolve_burn_rate(
     if hit:
         return cached  # type: ignore[return-value]
     own = _compute_ewma_pct_per_usd(conn, account_id, pool, window_type)
+    shared = _compute_plan_shared_ewma_pct_per_usd(conn, account_id, pool, window_type)
     if own is not None and own > 0.0:
-        res = (own, "calibrated_est")
-    else:
-        shared = _compute_plan_shared_ewma_pct_per_usd(conn, account_id, pool, window_type)
-        if shared is not None and shared > 0.0:
-            res = (shared, "plan_shared_est")
+        n_own = len(
+            _merge_micro_intervals(
+                _collect_calibration_intervals(conn, account_id, pool, window_type),
+                min_drop_pct=3.0,
+            )
+        )
+        # Empirical Bayes shrinkage toward sibling plan-tier rate when account has few calibration blocks
+        if n_own < 6 and shared is not None and shared > 0.0:
+            k_prior = 4.0
+            blended = (n_own * own + k_prior * shared) / (n_own + k_prior)
+            res = (blended, "calibrated_est")
         else:
-            res = (_FALLBACK_PCT_PER_USD.get((pool, window_type), 0.8), "fallback_est")
+            res = (own, "calibrated_est")
+    elif shared is not None and shared > 0.0:
+        res = (shared, "plan_shared_est")
+    else:
+        res = (_FALLBACK_PCT_PER_USD.get((pool, window_type), 0.8), "fallback_est")
+
+    # Physical invariant: weekly %/USD can never exceed 55% of the same pool's 5h %/USD
+    if window_type == "weekly":
+        rate_5h, _ = _resolve_burn_rate(conn, account_id, pool, "5h")
+        if rate_5h > 0.0 and res[0] > rate_5h * 0.55:
+            res = (round(rate_5h * 0.55, 6), res[1])
+
     _conn_cache_set(ck, res)
     return res
 
@@ -1997,6 +2043,26 @@ def compute_live_quota_status(
                         "possible_early_reset": possible_early_reset,
                     }
                 )
+
+        # Weekly 0% blocks the 5h window: keep raw 5h value for display distinction while marking effective availability 0%
+        for pool in ("gemini", "claude_gpt"):
+            w5 = next((w for w in windows_out if w["pool"] == pool and w["window_type"] == "5h"), None)
+            ww = next((w for w in windows_out if w["pool"] == pool and w["window_type"] == "weekly"), None)
+            if w5 is not None:
+                raw_5h = w5.get("estimated_remaining_pct")
+                w5["raw_estimated_remaining_pct"] = raw_5h
+                weekly_exhausted = bool(
+                    ww is not None
+                    and ww.get("calibrated")
+                    and ww.get("estimated_remaining_pct") is not None
+                    and float(ww["estimated_remaining_pct"]) <= 0.0
+                )
+                w5["blocked_by_weekly"] = weekly_exhausted
+                if weekly_exhausted:
+                    w5["effective_remaining_pct"] = 0.0
+                    w5["estimated_remaining_pct"] = 0.0
+                else:
+                    w5["effective_remaining_pct"] = raw_5h
 
         results.append(
             {

@@ -64,6 +64,8 @@
     const anatomy = diag.waste_anatomy || {};
     const totalUsd = Number(anatomy.total_usd || 0);
     const wasteUsd = Number(anatomy.waste_usd || 0);
+    const totalQuota = Number(anatomy.total_quota_pct_5h || 0);
+    const wasteQuota = Number(anatomy.waste_quota_pct_5h || 0);
     const wastePct = totalUsd > 0 ? (wasteUsd / totalUsd) * 100 : 0;
 
     const drift = diag.drift || {};
@@ -99,11 +101,13 @@
       '  </div>' +
       '  <div class="p-kpi-grid" style="margin-top:10px">' +
       '    <div class="p-kpi">' +
-      '      <span class="p-kpi-lbl">Gasto evitável (30d)</span>' +
+      '      <span class="p-kpi-lbl">Desperdício de cota (30d)</span>' +
       '      <strong class="p-kpi-val" style="color:' + (wastePct >= 30 ? 'var(--warn)' : 'var(--ink)') + '">' +
-      core.fmtUsd(wasteUsd) +
-      ' <span class="p-subtle" style="font-size:11px;font-weight:500">(' + wastePct.toFixed(0) + '%)</span></strong>' +
-      '      <span class="p-diag-kpi-hint">De ' + core.fmtUsd(totalUsd) + ' equivalentes no período</span>' +
+      (wasteQuota > 0 ? core.fmtQuota(wasteQuota) : core.fmtUsd(wasteUsd)) +
+      ' <span class="p-subtle" style="font-size:11px;font-weight:500">(' + wastePct.toFixed(0) + '% do uso)</span></strong>' +
+      '      <span class="p-diag-kpi-hint">De ' +
+      (totalQuota > 0 ? core.fmtQuota(totalQuota) : core.fmtUsd(totalUsd)) +
+      ' · ' + core.fmtUsd(wasteUsd) + ' / ' + core.fmtUsd(totalUsd) + ' equiv.</span>' +
       '    </div>' +
       '    <div class="p-kpi">' +
       '      <span class="p-kpi-lbl">Saúde dos modelos</span>' +
@@ -183,15 +187,18 @@
           .map((s) => {
             const isProd = s.key === 'productive';
             const fillCls = isProd ? 'p-fill-ok' : Number(s.pct || 0) >= 15 ? 'p-fill-danger' : 'p-fill-warn';
+            const qVal = Number(s.quota_pct_5h || 0);
             return (
               '<div class="p-diag-row">' +
-              '  <div class="p-row-between" style="font-size:12.5px"><span>' +
+              '  <div class="p-row-between" style="font-size:12.5px;gap:8px"><span>' +
               core.esc(s.label || s.key) +
-              '</span><span class="p-mono">' +
-              core.fmtUsd(s.usd || 0) +
-              ' <strong>(' +
+              '</span><span class="p-mono"><strong>' +
+              (qVal > 0 ? core.fmtQuota(qVal) : '0% cota') +
+              '</strong> (' +
               Number(s.pct || 0).toFixed(0) +
-              '%)</strong></span></div>' +
+              '%) <span class="p-subtle">· ' +
+              core.fmtUsd(s.usd || 0) +
+              '</span></span></div>' +
               '  <div class="p-bar-track"><div class="p-bar-fill ' + fillCls + '" style="width:' +
               Math.min(100, Math.max(2, Number(s.pct || 0))) +
               '%"></div></div>' +
@@ -216,7 +223,11 @@
         (Number(turn0.est_period_tax_usd || 0) > 0
           ? '<p class="p-diag-explain" style="margin-top:8px">Impacto estimado desse peso fixo nos últimos 30 dias (' +
             Number(turn0.tasks_in_period || 0) +
-            ' tarefas): <strong>' + core.fmtUsd(turn0.est_period_tax_usd) + '</strong> equivalentes.</p>'
+            ' tarefas): <strong>' +
+            (Number(turn0.est_period_tax_quota_pct_5h || 0) > 0
+              ? core.fmtQuota(turn0.est_period_tax_quota_pct_5h)
+              : core.fmtUsd(turn0.est_period_tax_usd)) +
+            '</strong> <span class="p-subtle">(' + core.fmtUsd(turn0.est_period_tax_usd) + ' equiv.)</span>.</p>'
           : '')
       : '<p class="p-muted">Abra ou selecione um chat ativo do Antigravity para medir o peso exato de Regras, Skills e MCP carregados antes da 1ª mensagem.</p>';
 
@@ -346,7 +357,10 @@
               '      <strong class="p-truncate" style="font-size:12.5px">' + core.esc(title) + '</strong>' +
               (repo ? '<span class="p-pill p-pill-neutral" style="font-size:10.5px">' + core.esc(repo) + '</span>' : '') +
               '    </div>' +
-              '    <strong class="p-mono" style="flex-shrink:0">' + core.fmtUsd(a.total_usd || 0) + '</strong>' +
+              '    <div class="p-mono" style="flex-shrink:0;text-align:right">' +
+              '      <strong>' + (Number(a.quota_pct_5h || 0) > 0 ? core.fmtQuota(a.quota_pct_5h) : core.fmtUsd(a.total_usd || 0)) + '</strong>' +
+              '      <span class="p-subtle" style="font-size:11px;margin-left:4px">' + core.fmtUsd(a.total_usd || 0) + '</span>' +
+              '    </div>' +
               '  </div>' +
               '  <div class="p-subtle" style="font-size:11.5px;margin-top:3px">' +
               Number(a.task_count || 0) + ' tarefas · pico de ' + core.fmtK(a.peak_context_tokens || 0) + ' tokens · ' + Number(a.total_errors || 0) + ' erros</div>' +
@@ -375,7 +389,7 @@
       : '<p class="p-muted">Nenhum arquivo causou loops repetidos de edição nos últimos ' + Number(diag.days || 30) + ' dias.</p>';
 
     const toolsHtml = topTools.length
-      ? '<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Ferramenta</th><th>Chamadas</th><th>Erros</th><th>Custo est.</th></tr></thead><tbody>' +
+      ? '<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Ferramenta</th><th>Chamadas</th><th>Erros</th><th>Cota 5h (USD)</th></tr></thead><tbody>' +
         topTools
           .map(
             (t) =>
@@ -385,9 +399,11 @@
               Number(t.calls || 0) +
               '</td><td class="p-mono">' +
               Number(t.error_rate_pct || 0).toFixed(0) +
-              '%</td><td class="p-mono">' +
+              '%</td><td class="p-mono"><strong>' +
+              (Number(t.quota_pct_5h || 0) > 0 ? core.fmtQuota(t.quota_pct_5h) : '0%') +
+              '</strong> <span class="p-subtle">· ' +
               core.fmtUsd(t.usd || 0) +
-              '</td></tr>'
+              '</span></td></tr>'
           )
           .join('') +
         '</tbody></table></div>'
@@ -432,9 +448,15 @@
       Number(space.commit_rate_pct || 0).toFixed(0) +
       '%</strong><span class="p-diag-kpi-hint">' +
       Number(space.committed_tasks || 0) + ' de ' + Number(space.total_tasks || 0) + ' tarefas viraram commit</span></div>' +
-      '  <div class="p-kpi"><span class="p-kpi-lbl">Custo por commit</span><strong class="p-kpi-val">' +
-      (Number(space.committed_tasks || 0) > 0 ? core.fmtUsd(space.cost_per_commit_usd || 0) : '—') +
-      '</strong><span class="p-diag-kpi-hint">Média de ' + Math.round(Number(space.avg_task_duration_sec || 0)) + 's por tarefa</span></div>' +
+      '  <div class="p-kpi"><span class="p-kpi-lbl">Cota por commit</span><strong class="p-kpi-val">' +
+      (Number(space.committed_tasks || 0) > 0
+        ? (Number(space.cost_per_commit_quota_pct_5h || 0) > 0
+            ? core.fmtQuota(space.cost_per_commit_quota_pct_5h)
+            : core.fmtUsd(space.cost_per_commit_usd || 0))
+        : '—') +
+      '</strong><span class="p-diag-kpi-hint">' +
+      (Number(space.committed_tasks || 0) > 0 ? core.fmtUsd(space.cost_per_commit_usd || 0) + ' equiv. · ' : '') +
+      'média ' + Math.round(Number(space.avg_task_duration_sec || 0)) + 's/tarefa</span></div>' +
       '  <div class="p-kpi"><span class="p-kpi-lbl">Fadiga na sessão atual</span><strong class="p-kpi-val">' +
       core.esc(fatigueLabel) +
       '</strong><span class="p-diag-kpi-hint">Baseado em duração e taxa recente de erros</span></div>' +
@@ -443,10 +465,14 @@
     const opeHtml = Number(ope.samples || 0) > 0
       ? '<div class="p-kpi-grid">' +
         '  <div class="p-kpi"><span class="p-kpi-lbl">Aderência ao Pulse</span><strong class="p-kpi-val">' + Number(ope.adherence_pct || 0).toFixed(0) + '%</strong><span class="p-diag-kpi-hint">' + Number(ope.samples) + ' tarefas comparadas</span></div>' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">Gasto observado</span><strong class="p-kpi-val">' + core.fmtUsd(ope.observed_usd || 0) + '</strong><span class="p-diag-kpi-hint">O que foi gasto de fato</span></div>' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">Economia potencial</span><strong class="p-kpi-val" style="color:var(--ok)">' + core.fmtUsd(ope.est_savings_usd || 0) + '</strong><span class="p-diag-kpi-hint">Seguindo 100% o roteador</span></div>' +
+        '  <div class="p-kpi"><span class="p-kpi-lbl">Cota observada</span><strong class="p-kpi-val">' +
+        (Number(ope.observed_quota_pct_5h || 0) > 0 ? core.fmtQuota(ope.observed_quota_pct_5h) : core.fmtUsd(ope.observed_usd || 0)) +
+        '</strong><span class="p-diag-kpi-hint">' + core.fmtUsd(ope.observed_usd || 0) + ' equiv. gastos</span></div>' +
+        '  <div class="p-kpi"><span class="p-kpi-lbl">Economia potencial</span><strong class="p-kpi-val" style="color:var(--ok)">' +
+        (Number(ope.est_savings_quota_pct_5h || 0) > 0 ? core.fmtQuota(ope.est_savings_quota_pct_5h) : core.fmtUsd(ope.est_savings_usd || 0)) +
+        '</strong><span class="p-diag-kpi-hint">' + core.fmtUsd(ope.est_savings_usd || 0) + ' seguindo 100% o roteador</span></div>' +
         '</div>'
-      : '<div class="p-diag-tip-box">Ainda coletando tarefas com recomendação registrada para calcular o placar comparativo. Conforme você usa o Agy Pulse v2, este quadro passa a mostrar a economia real em dólares e cota.</div>';
+      : '<div class="p-diag-tip-box">Ainda coletando tarefas com recomendação registrada para calcular o placar comparativo. Conforme você usa o Agy Pulse v2, este quadro passa a mostrar a economia real em cota (% 5h) e dólares.</div>';
 
     const hoursHtml = hours.length
       ? '<div class="p-hours-strip">' +

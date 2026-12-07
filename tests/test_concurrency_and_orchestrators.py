@@ -339,6 +339,7 @@ class TestPhaseCCompositeArmsAndPareto(unittest.TestCase):
             context_tokens=40_000,
             lambda_profile="balanced",
             min_tasks=5,
+            pool_preference="balanced",
         )
         pts = rec.get("pareto_points") or []
         self.assertGreaterEqual(len(pts), 2)

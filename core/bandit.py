@@ -57,7 +57,9 @@ def context_bucket_for_tokens(context_tokens: int) -> str:
         return "small"
     if tokens < 150_000:
         return "medium"
-    return "large"
+    if tokens < 250_000:
+        return "large"
+    return "xlarge"
 
 
 def _parse_iso_utc(raw: object) -> datetime | None:
@@ -231,9 +233,14 @@ def compute_task_reward(
 ) -> tuple[float, float]:
     """Compute (estimated_success_0_1, pareto_reward) using execution, implicit & hierarchical signals."""
     tool_errors = max(0, int(task.get("tool_error_count") or 0))
-    user_corrected = bool(int(task.get("user_correction_flag") or 0))
+    if task.get("semantic_correction_flag") is not None:
+        user_corrected = bool(int(task.get("semantic_correction_flag") or 0))
+    else:
+        user_corrected = bool(int(task.get("user_correction_flag") or 0))
     extra = _parse_extra(task.get("extra_json"))
     exec_outcome = str(extra.get("exec_outcome") or "unknown")
+    if exec_outcome == "tdd_pass":
+        tool_errors = max(0, int(extra.get("non_tdd_tool_errors") or 0))
     file_thrash = max(0, int(extra.get("file_thrash") or 0))
     user_rating = effective_rating if effective_rating is not None else extra.get("user_rating")
     src = rating_source or ("direct" if extra.get("user_rating") in (1, -1, "1", "-1", True, False) else "implicit")
@@ -245,7 +252,7 @@ def compute_task_reward(
         success -= min(0.45, 0.15 * tool_errors)
     if exec_outcome == "fail":
         success -= 0.35
-    elif exec_outcome == "pass" and not user_corrected:
+    elif exec_outcome in ("pass", "tdd_pass") and not user_corrected:
         success = min(1.0, success + 0.10)
     if file_thrash >= 3:
         success -= min(0.25, 0.08 * (file_thrash - 2))
@@ -1482,8 +1489,8 @@ def _active_bwk_state_by_pool(
     active_acc_row = conn.execute("SELECT id FROM accounts WHERE is_active = 1 LIMIT 1").fetchone()
     active_acc_id = str(active_acc_row["id"]) if active_acc_row else "acc-1"
     state: dict[str, dict[str, object]] = {
-        "gemini": {"rem_pct": None, "reset_time": None, "snapshot_ts": None},
-        "claude_gpt": {"rem_pct": None, "reset_time": None, "snapshot_ts": None},
+        "gemini": {"rem_pct": None, "reset_time": None, "snapshot_ts": None, "rem_weekly_pct": None, "reset_weekly": None},
+        "claude_gpt": {"rem_pct": None, "reset_time": None, "snapshot_ts": None, "rem_weekly_pct": None, "reset_weekly": None},
     }
     try:
         from core import accounts as _acc_mod
@@ -1492,16 +1499,20 @@ def _active_bwk_state_by_pool(
         for acc_q in live_q:
             if acc_q.get("account_id") == active_acc_id:
                 for w in acc_q.get("windows") or []:  # type: ignore[union-attr]
-                    if w.get("window_type") == "5h" and w.get("calibrated"):
+                    if w.get("calibrated"):
                         pool_key = str(w.get("pool") or "")
                         if pool_key in state:
-                            state[pool_key] = {
-                                "rem_pct": float(
+                            if w.get("window_type") == "5h":
+                                state[pool_key]["rem_pct"] = float(
                                     w.get("estimated_remaining_pct", w.get("snapshot_pct", 100.0))
-                                ),
-                                "reset_time": w.get("reset_time"),
-                                "snapshot_ts": w.get("snapshot_ts"),
-                            }
+                                )
+                                state[pool_key]["reset_time"] = w.get("reset_time")
+                                state[pool_key]["snapshot_ts"] = w.get("snapshot_ts")
+                            elif w.get("window_type") == "weekly":
+                                state[pool_key]["rem_weekly_pct"] = float(
+                                    w.get("estimated_remaining_pct", w.get("snapshot_pct", 100.0))
+                                )
+                                state[pool_key]["reset_weekly"] = w.get("reset_time")
         conc = quota.compute_pool_concurrency(conn, active_acc_id)
         conc_pools = conc.get("pools") if isinstance(conc, dict) else {}
         if isinstance(conc_pools, dict):
@@ -1685,6 +1696,114 @@ def _active_bwk_rem_by_pool(conn: sqlite3.Connection) -> tuple[str, dict[str, fl
     }
 
 
+def compute_dual_envelope_bwk_pacer(
+    rem_5h_pct: float | None,
+    reset_5h: str | None,
+    rem_weekly_pct: float | None,
+    reset_weekly: str | None,
+    *,
+    weekly_breach_prob: float = 0.0,
+    now_dt: datetime | None = None,
+    concurrency_n: int = 1,
+    velocity_pct_per_hour: float | None = None,
+    inflight_reserved_pct: float = 0.0,
+) -> dict[str, object]:
+    """Dual-Envelope BwK pacer combining 5h and weekly quota envelopes."""
+    p5 = compute_bwk_pacer(
+        rem_pct=rem_5h_pct,
+        reset_time=reset_5h,
+        now_dt=now_dt,
+        window_hours=5.0,
+        concurrency_n=concurrency_n,
+        velocity_pct_per_hour=velocity_pct_per_hour,
+        inflight_reserved_pct=inflight_reserved_pct,
+    )
+    pw = compute_bwk_pacer(
+        rem_pct=rem_weekly_pct,
+        reset_time=reset_weekly,
+        now_dt=now_dt,
+        window_hours=168.0,
+    )
+    p_5h = float(p5["pressure"])
+    p_wk = float(pw["pressure"])
+    pressure = max(p_5h, 1.15 * p_wk)
+    breach_p = max(0.0, float(weekly_breach_prob or 0.0))
+    weekly_tight = breach_p >= 35.0 or (rem_weekly_pct is not None and float(rem_weekly_pct) <= 30.0)
+    if breach_p >= 35.0:
+        pressure = max(pressure, 1.0 + (breach_p / 100.0) * 1.2)
+    pacer_mode = str(p5["pacer_mode"])
+    if pacer_mode == "surplus_near_reset" and weekly_tight:
+        pacer_mode = "weekly_constrained"
+        pressure = max(pressure, 1.5)
+    elif weekly_tight and rem_weekly_pct is not None and float(rem_weekly_pct) <= 25.0:
+        pressure = max(pressure, 1.5)
+
+    return {
+        "pressure": round(pressure, 3),
+        "rem_pct": p5["rem_pct"],
+        "rem_weekly_pct": pw["rem_pct"],
+        "time_to_reset_min": p5["time_to_reset_min"],
+        "time_rem_fraction": p5["time_rem_fraction"],
+        "pace_ratio": p5["pace_ratio"],
+        "pacer_mode": pacer_mode,
+        "weekly_pressure": round(p_wk, 3),
+        "weekly_breach_prob": round(breach_p, 1),
+        "weekly_tight": bool(weekly_tight),
+        "pacer_5h": p5,
+        "pacer_weekly": pw,
+    }
+
+
+def log_policy_decision(
+    conn: sqlite3.Connection,
+    payload: dict[str, object],
+) -> int:
+    """Persist an OPE propensity record into policy_logs."""
+    ts = str(payload.get("ts") or _utc_now_iso())
+    conv_id = str(payload.get("conversation_id") or "")
+    task_seq = int(payload.get("task_seq") or 0)
+    scope_key = str(payload.get("scope_key") or "backend_logic")
+    chosen_model_id = str(payload.get("chosen_model_id") or "")
+    recommended_model_id = str(payload.get("recommended_model_id") or chosen_model_id)
+    propensity_chosen = max(
+        0.0001,
+        min(1.0, float(payload.get("propensity_chosen") or payload.get("propensity") or 1.0)),
+    )
+    propensity_rec = max(
+        0.0001,
+        min(1.0, float(payload.get("propensity_rec") or payload.get("propensity") or 1.0)),
+    )
+    score_rec = float(payload.get("score_rec") or 0.0)
+    reward_actual = (
+        float(payload["reward_actual"])
+        if payload.get("reward_actual") is not None
+        else None
+    )
+    cur = conn.execute(
+        """
+        INSERT INTO policy_logs (
+            ts, conversation_id, task_seq, scope_key,
+            chosen_model_id, recommended_model_id,
+            propensity_chosen, propensity_rec, score_rec, reward_actual
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            ts,
+            conv_id,
+            task_seq,
+            scope_key,
+            chosen_model_id,
+            recommended_model_id,
+            propensity_chosen,
+            propensity_rec,
+            score_rec,
+            reward_actual,
+        ),
+    )
+    conn.commit()
+    return int(cur.lastrowid or 0)
+
+
 def recommend_hierarchical(
     conn: sqlite3.Connection,
     matrix: dict[str, object],
@@ -1697,6 +1816,9 @@ def recommend_hierarchical(
     bwk_state_override: tuple[str, dict[str, dict[str, object]]] | None = None,
     tier_priors_override: dict[str, tuple[float, float]] | None = None,
     skip_refresh: bool = False,
+    pool_preference: str = "gemini_first",
+    risk_level: str = "normal",
+    exploration_seed: int | None = None,
 ) -> dict[str, object]:
     """Recommend a model at L1 (task_category), L2 (step_category), or L3 (archetype)
     using Hierarchical Empirical Bayes Shrinkage (HierTS) + BwK shadow pricing.
@@ -1760,16 +1882,41 @@ def recommend_hierarchical(
         for mid in (set(direct_arms.keys()) | set(parent_arms.keys()) | set(grandparent_arms.keys()))
         if _is_model_eligible(mid, matrix)
     }
+    if bwk_state_override is not None:
+        active_acc_id, bwk_state_by_pool = bwk_state_override
+    else:
+        active_acc_id, bwk_state_by_pool = _active_bwk_state_by_pool(conn)
+
+    pool_pref = str(pool_preference or "gemini_first").strip().lower()
+    gem_rem = (bwk_state_by_pool.get("gemini") or {}).get("rem_pct")
+    all_gemini_exhausted = gem_rem is not None and float(gem_rem) < 10.0
+
+    def _is_claude_arm(mid: str) -> bool:
+        comp = orchestration.parse_composite_arm(mid)
+        if comp is not None and comp["kind"] == "orchestrator":
+            p_spec = pricing.resolve_model(comp["planner"], matrix)
+            e_spec = pricing.resolve_model(comp["executor"], matrix)
+            return p_spec.pool == "claude_gpt" or e_spec.pool == "claude_gpt"
+        if comp is not None:
+            return False
+        return pricing.resolve_model(mid, matrix).pool == "claude_gpt"
+
     # Phase C: Inject canonical Orchestrator composite arms for Empirical Bayes warm-start
     # on multi-step categories so Orchestrators compete directly on the Pareto frontier
     _MULTISTEP_CATS = {"backend_logic", "ui_frontend", "db_schema", "debug_fix", "code_edit", "refactor"}
     if key in _MULTISTEP_CATS:
-        for warm_orch in (
-            "orch:gemini-4-neon-high+gemini-4-hydrogen-low",
-            "orch:claude-opus-5.5-high+gemini-4-hydrogen-low",
-        ):
+        warm_orchs = ["orch:gemini-4-neon-high+gemini-4-hydrogen-low"]
+        if pool_pref != "gemini_first" or all_gemini_exhausted:
+            warm_orchs.append("orch:claude-opus-5.5-high+gemini-4-hydrogen-low")
+        for warm_orch in warm_orchs:
             if _is_model_eligible(warm_orch, matrix):
                 candidate_set.add(warm_orch)
+
+    if pool_pref == "gemini_first" and not all_gemini_exhausted:
+        filtered_set = {mid for mid in candidate_set if not _is_claude_arm(mid)}
+        if filtered_set:
+            candidate_set = filtered_set
+
     candidate_ids = sorted(candidate_set)
 
     if total_tasks < min_tasks or not candidate_ids:
@@ -1793,6 +1940,11 @@ def recommend_hierarchical(
             "estimated_unit_usd": 0.0,
             "evidence_summary": f"Prior da model-matrix ({prior_model}) — sem observações elegíveis para {meta['label']}.",
             "rankings": [],
+            "is_exploration": False,
+            "exploration_reason": "",
+            "dual_bwk": {},
+            "pool_policy_applied": pool_pref,
+            "logged_propensity": 1.0,
             "explainability": {
                 "scope_level": level,
                 "scope_key": key,
@@ -1815,10 +1967,6 @@ def recommend_hierarchical(
             },
         }
 
-    if bwk_state_override is not None:
-        active_acc_id, bwk_state_by_pool = bwk_state_override
-    else:
-        active_acc_id, bwk_state_by_pool = _active_bwk_state_by_pool(conn)
     tier_priors = tier_priors_override if tier_priors_override is not None else _tier_aggregate_priors(conn)
 
     # Pre-calculate effective quota per unit across candidates to normalize BwK penalty
@@ -1977,16 +2125,20 @@ def recommend_hierarchical(
             e_pool = str(a_meta.get("executor_pool") or "gemini")
             p_bwk = bwk_state_by_pool.get(p_pool) or {}
             e_bwk = bwk_state_by_pool.get(e_pool) or {}
-            p_pacer = compute_bwk_pacer(
-                rem_pct=p_bwk.get("rem_pct"),  # type: ignore[arg-type]
-                reset_time=p_bwk.get("reset_time"),  # type: ignore[arg-type]
+            p_pacer = compute_dual_envelope_bwk_pacer(
+                rem_5h_pct=p_bwk.get("rem_pct"),  # type: ignore[arg-type]
+                reset_5h=p_bwk.get("reset_time"),  # type: ignore[arg-type]
+                rem_weekly_pct=p_bwk.get("rem_weekly_pct"),  # type: ignore[arg-type]
+                reset_weekly=p_bwk.get("reset_weekly"),  # type: ignore[arg-type]
                 concurrency_n=int(p_bwk.get("concurrency_n") or 1),
                 velocity_pct_per_hour=p_bwk.get("velocity_pct_per_hour"),  # type: ignore[arg-type]
                 inflight_reserved_pct=float(p_bwk.get("inflight_reserved_pct") or 0.0),
             )
-            e_pacer = compute_bwk_pacer(
-                rem_pct=e_bwk.get("rem_pct"),  # type: ignore[arg-type]
-                reset_time=e_bwk.get("reset_time"),  # type: ignore[arg-type]
+            e_pacer = compute_dual_envelope_bwk_pacer(
+                rem_5h_pct=e_bwk.get("rem_pct"),  # type: ignore[arg-type]
+                reset_5h=e_bwk.get("reset_time"),  # type: ignore[arg-type]
+                rem_weekly_pct=e_bwk.get("rem_weekly_pct"),  # type: ignore[arg-type]
+                reset_weekly=e_bwk.get("reset_weekly"),  # type: ignore[arg-type]
                 concurrency_n=int(e_bwk.get("concurrency_n") or 1),
                 velocity_pct_per_hour=e_bwk.get("velocity_pct_per_hour"),  # type: ignore[arg-type]
                 inflight_reserved_pct=float(e_bwk.get("inflight_reserved_pct") or 0.0),
@@ -1995,9 +2147,11 @@ def recommend_hierarchical(
             pacer = e_pacer
         else:
             pool_bwk = bwk_state_by_pool.get(arm_pool) or {}
-            pacer = compute_bwk_pacer(
-                rem_pct=pool_bwk.get("rem_pct"),  # type: ignore[arg-type]
-                reset_time=pool_bwk.get("reset_time"),  # type: ignore[arg-type]
+            pacer = compute_dual_envelope_bwk_pacer(
+                rem_5h_pct=pool_bwk.get("rem_pct"),  # type: ignore[arg-type]
+                reset_5h=pool_bwk.get("reset_time"),  # type: ignore[arg-type]
+                rem_weekly_pct=pool_bwk.get("rem_weekly_pct"),  # type: ignore[arg-type]
+                reset_weekly=pool_bwk.get("reset_weekly"),  # type: ignore[arg-type]
                 concurrency_n=int(pool_bwk.get("concurrency_n") or 1),
                 velocity_pct_per_hour=pool_bwk.get("velocity_pct_per_hour"),  # type: ignore[arg-type]
                 inflight_reserved_pct=float(pool_bwk.get("inflight_reserved_pct") or 0.0),
@@ -2011,6 +2165,10 @@ def recommend_hierarchical(
         avg_steps = float(d_arm["avg_steps_per_unit"]) if d_arm else (float(p_arm["avg_steps_per_unit"]) if p_arm else 1.0)
         avg_turns = float(d_arm["avg_turns_per_unit"]) if d_arm else (float(p_arm["avg_turns_per_unit"]) if p_arm else 1.0)
         q_per_resolved = round(q_pct / max(0.20, post_mean), 3) if q_pct > 0 else 0.0
+
+        is_fallback_only = bool(pool_pref == "gemini_first" and all_gemini_exhausted and _is_claude_arm(mid))
+        ctx_norm_factor = max(0.2, float(context_tokens or 50_000) / 100_000.0)
+        cost_per_100k_ctx = round(unit_usd / ctx_norm_factor, 4)
 
         scored_rows.append(
             {
@@ -2037,20 +2195,62 @@ def recommend_hierarchical(
                 "bwk_pacer_mode": pacer["pacer_mode"],
                 "effective_lambda": round(lam_eff, 3),
                 "unit_usd": round(unit_usd, 3),
+                "cost_per_100k_ctx": cost_per_100k_ctx,
                 "quota_5h_per_unit_pct": round(q_pct, 3),
                 "quota_5h_per_resolved_unit_pct": q_per_resolved,
                 "avg_steps_per_unit": round(avg_steps, 1),
                 "avg_turns_per_unit": round(avg_turns, 1),
                 "has_direct": 1 if d_n >= 2 else 0,
                 "is_warm_start": d_n == 0 and arm_kind == "orchestrator",
+                "fallback_only": is_fallback_only,
+                "_alpha_eff": alpha_eff,
+                "_beta_eff": beta_eff,
+                "_dual_bwk": pacer,
             }
         )
 
     # Mark Pareto-optimal arms (Cost X = quota_5h_per_unit_pct or unit_usd; Quality Y = success_rate_pct)
     compute_pareto_frontier(scored_rows)
 
-    scored_rows.sort(key=lambda r: (int(r["has_direct"]), float(r["score"])), reverse=True)
+    # Shrinkage-weighted ranking (eliminates hard has_direct starvation)
+    scored_rows.sort(
+        key=lambda r: float(r["score"]) + (0.02 if int(r["has_direct"]) else 0.0),
+        reverse=True,
+    )
     best = scored_rows[0]
+
+    # Risk-Stratified Thompson Sampling (epsilon=0.10 on low-risk tasks for arms with < 8 samples)
+    is_exploration = False
+    exploration_reason = ""
+    logged_propensity = 1.0
+    risk_norm = str(risk_level or "normal").strip().lower()
+    _HIGH_RISK_KEYS = {"deploy_infra", "db_schema", "security_audit"}
+    under_explored = [
+        r for r in scored_rows
+        if int(r["direct_samples"]) < 8 and not bool(r.get("is_warm_start"))
+    ]
+    if risk_norm == "low" and key not in _HIGH_RISK_KEYS and under_explored:
+        rng = random.Random(exploration_seed) if exploration_seed is not None else random
+        if rng.random() < 0.10:
+            picked = max(
+                under_explored,
+                key=lambda r: rng.betavariate(
+                    max(0.1, float(r.get("_alpha_eff") or 1.0)),
+                    max(0.1, float(r.get("_beta_eff") or 1.0)),
+                ),
+            )
+            best = picked
+            is_exploration = True
+            exploration_reason = "risk_stratified_ts_low_risk"
+            logged_propensity = round(0.10 / max(1, len(under_explored)), 4)
+        else:
+            logged_propensity = 0.90
+
+    best_dual_bwk = dict(best.get("_dual_bwk") or {})
+    for r in scored_rows:
+        r.pop("_alpha_eff", None)
+        r.pop("_beta_eff", None)
+        r.pop("_dual_bwk", None)
     best_n = int(best["direct_samples"])
     maturity = _maturity_for_samples(best_n)
     confidence = round(min(1.0, best_n / 12.0), 3) if best_n > 0 else 0.15
@@ -2125,6 +2325,11 @@ def recommend_hierarchical(
         "avg_steps_per_unit": best["avg_steps_per_unit"],
         "avg_turns_per_unit": best["avg_turns_per_unit"],
         "evidence_summary": evidence_summary,
+        "is_exploration": is_exploration,
+        "exploration_reason": exploration_reason,
+        "dual_bwk": best_dual_bwk,
+        "pool_policy_applied": pool_pref,
+        "logged_propensity": logged_propensity,
         "rankings": scored_rows[:8],
         "pareto_points": [
             {

@@ -271,14 +271,20 @@
 
     if (mode === 'batch' && Array.isArray(data.items)) {
       const totals = data.totals || {};
-      const rows = data.items.map((it, idx) => `
+      const rawBatch = (root.querySelector('#sim-batch-text') || {}).value || '';
+      const batchLines = rawBatch.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const rows = data.items.map((it, idx) => {
+        const lineText = batchLines[it.index ?? idx] || '';
+        const labelText = it.prompt_preview || it.prompt_text || lineText || `Tarefa ${idx + 1}`;
+        return `
         <tr>
-          <td><strong>${core.esc(it.prompt_preview || it.prompt_text || `Tarefa ${idx + 1}`)}</strong></td>
+          <td><strong>${core.esc(labelText)}</strong></td>
           <td>${core.esc(it.recommended_model_name || core.modelLabel(it.recommended_model_id || ''))}</td>
           <td>${core.fmtUsd(it.usd_p50 ?? 0)}</td>
           <td>${it.quota_5h_p50 != null ? `${Number(it.quota_5h_p50).toFixed(1)}%` : '—'}</td>
         </tr>
-      `).join('');
+      `;
+      }).join('');
       box.innerHTML = `
         <div class="p-row-between"><strong>Lote de ${data.items.length} tarefa(s) · Total: ${core.fmtUsd(totals.usd_p50 || 0)}${totals.quota_5h_p50 != null ? ` (~${Number(totals.quota_5h_p50).toFixed(1)}% cota 5h)` : ''}</strong><span class="p-pill p-pill-ok">Pronto</span></div>
         <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Tarefa</th><th>Modelo sugerido</th><th>Custo est.</th><th>Impacto 5h</th></tr></thead><tbody class="tabular">${rows}</tbody></table></div>
@@ -288,17 +294,17 @@
 
     const state = (ctx && ctx.state) || {};
     const activeAcc = core.accountLabel(state, state.active_account_id);
-    const activeWins = core.getAccountQuotaWindows(state, state.active_account_id, 'gemini');
-    const curQuota = activeWins.win5h && activeWins.win5h.estimated_remaining_pct != null ? Number(activeWins.win5h.estimated_remaining_pct) : 100;
-
     const models = Array.isArray(data.models) ? data.models : [];
     const recId = data.recommended_model_id || '';
     const recObj = models.find((m) => (m.model_id || m.model) === recId) || models[0] || {};
+    const recPool = recObj.pool || (root.querySelector('#sim-pool-sel') || {}).value || 'gemini';
+    const activeWins = core.getAccountQuotaWindows(state, state.active_account_id, recPool);
+    const curQuota = activeWins.win5h && activeWins.win5h.estimated_remaining_pct != null ? Number(activeWins.win5h.estimated_remaining_pct) : 100;
     const recName = data.recommended_model_name || recObj.display_name || core.modelLabel(recId);
     const q50 = Number(recObj.quota_5h_p50 ?? 0);
     const q85 = Number(recObj.quota_5h_p85 ?? (q50 * 1.6));
     const afterQuota = Math.max(0, curQuota - q50);
-    const fpRaw = recObj.first_pass_rate;
+    const fpRaw = recObj.predicted_success_pct ?? recObj.first_pass_rate;
     const fpPct = fpRaw != null ? Math.round(Number(fpRaw) <= 1 ? Number(fpRaw) * 100 : Number(fpRaw)) : 90;
     const safeToRun = afterQuota >= 15;
 
@@ -307,7 +313,7 @@
       const isRec = Boolean(m.recommended) || (recId && mId === recId);
       const mQ50 = Number(m.quota_5h_p50 ?? 0);
       const mQ85 = Number(m.quota_5h_p85 ?? (mQ50 * 1.6));
-      const mFpRaw = m.first_pass_rate;
+      const mFpRaw = m.predicted_success_pct ?? m.first_pass_rate;
       const mFp = mFpRaw != null ? Math.round(Number(mFpRaw) <= 1 ? Number(mFpRaw) * 100 : Number(mFpRaw)) : 85;
       let verdictHtml = '<span class="p-pill p-pill-neutral">Alternativa</span>';
       if (isRec) {
@@ -435,7 +441,7 @@
     const guides = rawGuides.map((g) => {
       const key = g.task_archetype || g.category_key || g.scope_key || g.archetype || g.key || 'general';
       const meta = catMeta[key] || {};
-      const fpRaw = g.first_pass_rate;
+      const fpRaw = g.predicted_success_pct ?? g.first_pass_rate;
       const hitPct = fpRaw != null ? Math.round(Number(fpRaw) <= 1 ? Number(fpRaw) * 100 : Number(fpRaw)) : null;
       return {
         key,
@@ -443,8 +449,9 @@
         tier: g.recommended_tier || g.tier || 'T2',
         modelId: g.recommended_model_id || g.recommended_model || g.model || '',
         samples: Number(g.arm_samples ?? g.samples ?? 0),
-        quotaPerTask: g.estimated_quota_5h_per_task_pct,
+        quotaPerTask: g.estimated_quota_5h_per_unit_pct ?? g.estimated_quota_5h_per_task_pct,
         hitPct,
+        rankings: Array.isArray(g.rankings) ? g.rankings : null,
       };
     });
 
@@ -476,7 +483,12 @@
 
     const activeGuide = guides.find((g) => g.key === selectedKey) || guides[0] || null;
     const matrix = Array.isArray(globalState && globalState.archetype_matrix) ? globalState.archetype_matrix : [];
-    let rows = activeGuide ? matrix.filter((r) => r.task_archetype === activeGuide.key) : [];
+    let rows = [];
+    if ((detail === 'task' || detail === 'stage') && activeGuide && Array.isArray(activeGuide.rankings) && activeGuide.rankings.length) {
+      rows = activeGuide.rankings;
+    } else {
+      rows = activeGuide ? matrix.filter((r) => r.task_archetype === activeGuide.key) : [];
+    }
     if (!rows.length) {
       const byModel = {};
       matrix.forEach((r) => {
@@ -498,8 +510,8 @@
 
     const ranking = rows.map((r) => {
       const mid = r.model_id || '';
-      const fp = Number(r.first_pass_rate || 0);
-      const qPct = Number(r.avg_quota_5h_pct || 0);
+      const fp = Number(r.predicted_success_pct ?? r.success_rate ?? r.first_pass_rate ?? 0);
+      const qPct = Number(r.estimated_quota_5h_per_unit_pct ?? r.estimated_quota_5h_per_task_pct ?? r.avg_quota_5h_pct ?? 0);
       return {
         model: core.modelLabel(mid),
         tier: r.tier || 'T2',
@@ -507,7 +519,7 @@
         avg_cost_usd: Number(r.avg_usd || 0),
         quota_pct: qPct,
         tasks_per_cycle: qPct > 0 ? Math.round(100 / qPct) : null,
-        samples: Number(r.task_count || 0),
+        samples: Number(r.arm_samples ?? r.task_count ?? r.samples ?? 0),
         recommended: Boolean(activeGuide && activeGuide.modelId && mid === activeGuide.modelId),
       };
     }).sort((a, b) => b.samples - a.samples);
@@ -593,11 +605,39 @@
               ${hintHtml}
             </div>
           `);
+          if (isActive) {
+            const cgWins = core.getAccountQuotaWindows(globalState, accId, 'claude_gpt');
+            const cgWin5h = cgWins.win5h || {};
+            if (cgWin5h.estimated_remaining_pct != null || predRunway.claude_gpt) {
+              const cgPct = cgWin5h.estimated_remaining_pct != null ? Number(cgWin5h.estimated_remaining_pct) : 0;
+              const cgRw = predRunway.claude_gpt || {};
+              const cgRwInfo = copy.humanizeRunway(cgRw, cgWin5h);
+              const cgResetInfo = copy.humanizeReset(cgWin5h);
+              if (cgRwInfo.tone === 'warn' || cgRwInfo.tone === 'danger') warnings++;
+              const cgColor = cgRwInfo.tone === 'danger' ? 'var(--danger)' : cgRwInfo.tone === 'warn' ? 'var(--warn)' : 'var(--ok)';
+              const cgHours = Number(cgRw.hours_to_reset);
+              const cgMarker = Number.isFinite(cgHours) && cgHours > 0 ? Math.max(12, Math.min(94, 100 - (cgHours / 5) * 100)) : 0;
+              trackItems.push(`
+                <div class="p-stack-sm" style="font-size:12px">
+                  <div class="p-row-between">
+                    <strong>${core.esc(accName)} · Claude/GPT 5h</strong>
+                    <span class="tabular" style="color:${cgColor};font-weight:600">${core.esc(cgRwInfo.text)} · ${core.esc(cgResetInfo.text)}</span>
+                  </div>
+                  <div class="p-runway-track">
+                    <div class="p-runway-bar" style="width:${Math.max(0, Math.min(100, cgPct))}%;background:${cgColor}"></div>
+                    ${cgMarker > 0 ? `<div class="p-runway-marker" style="left:${cgMarker.toFixed(0)}%" title="Horário estimado de renovação"></div>` : ''}
+                  </div>
+                </div>
+              `);
+            }
+          }
           if (isActive && winWk.estimated_remaining_pct != null) {
             const wkPct = Math.max(0, Math.min(100, Number(winWk.estimated_remaining_pct)));
             const wkReset = copy.humanizeReset(winWk);
             const wkDays = Number(rw.weekly_days_to_exhaust_p50 || 0);
             const wkDur = wkDays > 0 ? `Dura ~${wkDays.toFixed(1)}d` : `${Math.round(wkPct)}% restante`;
+            const wkHours = Number(rw.weekly_hours_to_reset);
+            const wkMarker = Number.isFinite(wkHours) && wkHours > 0 ? Math.max(5, Math.min(95, 100 - (wkHours / 168) * 100)) : 90;
             trackItems.push(`
               <div class="p-stack-sm" style="font-size:12px">
                 <div class="p-row-between">
@@ -606,7 +646,7 @@
                 </div>
                 <div class="p-runway-track">
                   <div class="p-runway-bar" style="width:${wkPct}%;background:var(--brand)"></div>
-                  <div class="p-runway-marker" style="left:90%" title="Renovação semanal"></div>
+                  <div class="p-runway-marker" style="left:${wkMarker.toFixed(0)}%" title="Renovação semanal"></div>
                 </div>
               </div>
             `);
@@ -729,8 +769,15 @@
           if (tier) payload.tier = tier;
         } else {
           payload.prompt_text = rawSingle;
+          const mo = {};
           if (complexity !== 'auto') {
-            payload.manual_override = { complexity_scale: complexity === 'small' ? 'S' : complexity === 'large' ? 'L' : 'M' };
+            mo.complexity_scale = complexity === 'small' ? 'S' : complexity === 'large' ? 'L' : 'M';
+          }
+          if (category && category !== 'auto') {
+            mo.category = category;
+          }
+          if (Object.keys(mo).length) {
+            payload.manual_override = mo;
           }
         }
         btn.disabled = true;

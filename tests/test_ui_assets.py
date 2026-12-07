@@ -218,6 +218,309 @@ api.init().then(() => api.getChat('conv-mcp-1')).then((res) => {{
         self.assertEqual((data.get("last_task") or {}).get("id"), 1)
         self.assertEqual((data.get("behavior_forecast") or {}).get("turns_to_150k"), 9)
 
+    def test_views_hoje_planejar_historico_backend_contract(self) -> None:
+        core_js = (UI_DIR / "src" / "core.js").read_text(encoding="utf-8")
+        copy_js = (UI_DIR / "src" / "copy.js").read_text(encoding="utf-8")
+        hoje_js = (UI_DIR / "src" / "views_hoje.js").read_text(encoding="utf-8")
+        planejar_js = (UI_DIR / "src" / "views_planejar.js").read_text(encoding="utf-8")
+        historico_js = (UI_DIR / "src" / "views_historico.js").read_text(encoding="utf-8")
+        script = f"""
+globalThis.window = {{ __AgyPulseInternal: {{}}, AgyPulseApp: {{}} }};
+{core_js}
+{copy_js}
+{hoje_js}
+{planejar_js}
+{historico_js}
+
+function makeEl(id, extra = {{}}) {{
+  const listeners = {{}};
+  return {{
+    id,
+    innerHTML: '',
+    textContent: '',
+    value: extra.value ?? '',
+    checked: Boolean(extra.checked),
+    options: extra.options || [],
+    hidden: false,
+    disabled: false,
+    className: '',
+    style: {{}},
+    classList: {{ toggle() {{}}, add() {{}}, remove() {{}} }},
+    attrs: Object.assign({{}}, extra.attrs || {{}}),
+    getAttribute(k) {{ return this.attrs[k] ?? null; }},
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    addEventListener(ev, fn) {{ (listeners[ev] = listeners[ev] || []).push(fn); }},
+    dispatch(ev, obj) {{
+      const fns = listeners[ev] || [];
+      return Promise.all(fns.map((fn) => fn(obj)));
+    }},
+    closest(sel) {{
+      if (extra.closest && extra.closest[sel]) return extra.closest[sel];
+      return null;
+    }},
+  }};
+}}
+
+function makeRoot(ids, overrides = {{}}) {{
+  const map = {{}};
+  ids.forEach((id) => {{ map[id] = makeEl(id, overrides[id] || {{}}); }});
+  const root = makeEl('root');
+  root.querySelector = (sel) => {{
+    if (sel.startsWith('#')) return map[sel.slice(1)] || null;
+    return null;
+  }};
+  root.querySelectorAll = () => [];
+  root._map = map;
+  return root;
+}}
+
+(async () => {{
+  const ns = window.__AgyPulseInternal;
+  const out = {{}};
+
+  // 1. Hoje contract
+  const hojeRoot = makeRoot([
+    'live-advisory-banner', 'quota-anomaly-banner',
+    'kpi-savings', 'kpi-savings-sub', 'kpi-cache', 'kpi-cache-sub',
+    'kpi-first-pass', 'kpi-first-pass-sub',
+    'pool-concurrency-card', 'pool-concurrency-text', 'pool-concurrency-pill',
+    'chat-switcher-sel', 'chat-ctx-pill', 'chat-ctx-bar', 'chat-dot-grid',
+    'chat-meta-sub', 'chat-compact-hint', 'chat-kpi-compactions', 'chat-kpi-cache',
+    'chat-kpi-cost', 'chat-task-list',
+  ]);
+  let resolvedPayload = null;
+  const hojeGlobal = {{
+    active_account_id: 'acc-1',
+    accounts: [{{ id: 'acc-1', label: 'Conta 1' }}],
+    kpis: {{ first_pass_rate: 0, first_pass_tasks: 0, total_tasks: 5, total_savings_usd: 1.2, avg_cache_hit_ratio: 0.5 }},
+    pending_quota_anomaly: {{
+      account_id: 'acc-1', pool: 'gemini', window_type: '5h', exhausted_ts: '2026-12-06T10:00:00Z',
+    }},
+    predictions: {{ latest_chat_behavior: {{ turns_to_150k: 12 }} }},
+    latest_chat: {{
+      conversation_id: 'conv-1',
+      tasks: [{{
+        id: 1,
+        effective_prompt: 'Corrigir bug no parser',
+        model_id: 'gemini-4-neon-low',
+        tool_error_count: 2,
+        user_correction_flag: 0,
+        quota_pct_5h: 1.4,
+        usd_equivalent: 0.12,
+      }}],
+      totals: {{ peak_context_tokens: 40000 }},
+    }},
+  }};
+  const hojeChat = {{
+    conversation_id: 'conv-1',
+    behavior_forecast: {{ turns_to_150k: 2 }},
+    tasks: hojeGlobal.latest_chat.tasks,
+    totals: hojeGlobal.latest_chat.totals,
+  }};
+  const hojeCtx = {{
+    root: hojeRoot,
+    state: {{ global: hojeGlobal, chat: hojeChat }},
+    transport: {{
+      resolveAnomaly: async (p) => {{ resolvedPayload = p; return {{ ok: true }}; }},
+    }},
+  }};
+  ns.viewsHoje.bind(hojeCtx);
+  ns.viewsHoje.render(hojeCtx, hojeGlobal, hojeChat);
+  const anomBtn = makeEl('anom-btn', {{ attrs: {{ 'data-anomaly-action': 'early_reset' }} }});
+  anomBtn.closest = (s) => (s === '[data-anomaly-action]' ? anomBtn : null);
+  await hojeRoot.dispatch('click', {{ target: anomBtn }});
+  out.hoje = {{
+    firstPassSub: hojeRoot._map['kpi-first-pass-sub'].textContent,
+    compactHint: hojeRoot._map['chat-compact-hint'].textContent,
+    taskListHtml: hojeRoot._map['chat-task-list'].innerHTML,
+    resolvedPayload,
+  }};
+
+  // 2. Planejar contract
+  const planRoot = makeRoot([
+    'sim-prompt-text', 'sim-batch-text', 'sim-parallel-count',
+    'sim-pool-sel', 'sim-tier-sel', 'sim-project-sel', 'sim-ctx-sel',
+    'sim-cat-sel', 'sim-complexity-sel', 'sim-exec-sel', 'sim-status-hint',
+    'sim-result-box', 'archetype-guide-grid', 'bandit-ranking-body', 'guide-pareto-svg',
+    'runway-tracks-list', 'runway-status-pill', 'runway-surplus-box',
+  ], {{
+    'sim-prompt-text': {{ value: 'Refatorar modulo auth' }},
+    'sim-batch-text': {{ value: 'Prompt linha 1\\nPrompt linha 2' }},
+    'sim-pool-sel': {{ value: 'claude_gpt' }},
+    'sim-cat-sel': {{ value: 'code_refactor' }},
+    'sim-complexity-sel': {{ value: 'auto' }},
+    'sim-exec-sel': {{ value: 'auto' }},
+  }});
+  let lastSimPayload = null;
+  const planGlobal = {{
+    active_account_id: 'acc-1',
+    accounts: [{{ id: 'acc-1', label: 'Conta 1' }}],
+    live_quota: [{{
+      account_id: 'acc-1',
+      windows: [
+        {{ pool: 'gemini', window_type: '5h', estimated_remaining_pct: 80 }},
+        {{ pool: 'gemini', window_type: 'weekly', estimated_remaining_pct: 60 }},
+        {{ pool: 'claude_gpt', window_type: '5h', estimated_remaining_pct: 40 }},
+      ],
+    }}],
+    predictions: {{
+      runway_by_pool: {{
+        gemini: {{ hours_to_reset: 2.5, weekly_hours_to_reset: 84 }},
+        claude_gpt: {{ hours_to_reset: 3.0 }},
+      }},
+    }},
+    hierarchical_guide: {{
+      task_categories: [{{
+        category_key: 'code_refactor',
+        category_label: 'Refatoração',
+        recommended_model_id: 'gemini-4-neon-low',
+        arm_samples: 12,
+        estimated_quota_5h_per_unit_pct: 1.8,
+        predicted_success_pct: 91,
+        rankings: [{{
+          model_id: 'gemini-4-neon-low',
+          tier: 'T2',
+          predicted_success_pct: 91,
+          estimated_quota_5h_per_unit_pct: 1.8,
+          avg_usd: 0.08,
+          arm_samples: 12,
+        }}],
+      }}],
+    }},
+  }};
+  const planCtx = {{
+    root: planRoot,
+    state: Object.assign({{ simMode: 'single', guideDetail: 'task', selectedArchetype: 'code_refactor' }}, planGlobal),
+    transport: {{
+      simulatePrompt: async (p) => {{
+        lastSimPayload = p;
+        if (p.mode === 'batch') {{
+          return {{
+            items: [{{ index: 0, recommended_model_id: 'gemini-4-neon-low', usd_p50: 0.05, quota_5h_p50: 1.2 }}],
+            totals: {{ usd_p50: 0.05, quota_5h_p50: 1.2 }},
+          }};
+        }}
+        return {{
+          recommended_model_id: 'claude-sonnet-5',
+          models: [{{
+            model_id: 'claude-sonnet-5',
+            pool: 'claude_gpt',
+            tier: 'T2',
+            quota_5h_p50: 5.0,
+            quota_5h_p85: 8.0,
+            predicted_success_pct: 73,
+          }}],
+        }};
+      }},
+    }},
+  }};
+  ns.viewsPlanejar.bind(planCtx);
+  ns.viewsPlanejar.render(planCtx, planGlobal);
+  const runBtn = makeEl('sim-run-free-btn');
+  runBtn.closest = (s) => (s === '#sim-run-free-btn' || s === 'button' ? runBtn : null);
+  await planRoot.dispatch('click', {{ target: runBtn }});
+  const singleResultHtml = planRoot._map['sim-result-box'].innerHTML;
+  const singlePayload = lastSimPayload;
+
+  planCtx.state.simMode = 'batch';
+  await planRoot.dispatch('click', {{ target: runBtn }});
+  const batchResultHtml = planRoot._map['sim-result-box'].innerHTML;
+
+  out.planejar = {{
+    singlePayload,
+    singleResultHtml,
+    batchResultHtml,
+    guideTbodyHtml: planRoot._map['bandit-ranking-body'].innerHTML,
+    runwayTracksHtml: planRoot._map['runway-tracks-list'].innerHTML,
+  }};
+
+  // 3. Historico contract
+  const histRoot = makeRoot([
+    'hist-tbody', 'hist-table-sub', 'hist-errors-only',
+  ], {{
+    'hist-errors-only': {{ checked: true }},
+  }});
+  histRoot._map['hist-errors-only'].type = 'checkbox';
+  let explorerParams = null;
+  const histCtx = {{
+    root: histRoot,
+    state: {{ active_account_id: 'acc-1', accounts: [{{ id: 'acc-1', label: 'Conta 1' }}] }},
+    transport: {{
+      queryExplorer: async (p) => {{
+        explorerParams = p;
+        return {{
+          groups: [{{
+            group_key: 'g-1',
+            prompt_title: 'Grupo Auth',
+            models: ['gemini-4-neon-low', 'claude-sonnet-5'],
+            quota_pct_5h: 2.3,
+            total_usd: 0.25,
+            tool_error_count: 1,
+            user_correction_flag: 0,
+          }}],
+          tasks: [],
+        }};
+      }},
+      queryLongTerm: async () => ({{}}),
+    }},
+  }};
+  ns.viewsHistorico.bind(histCtx);
+  // Trigger errorsOnly checkbox change
+  await histRoot._map['hist-errors-only'].dispatch('change', {{ target: histRoot._map['hist-errors-only'] }});
+  await new Promise((r) => setTimeout(r, 10));
+  out.historico = {{
+    explorerParams,
+    tbodyHtml: histRoot._map['hist-tbody'].innerHTML,
+  }};
+
+  console.log(JSON.stringify(out));
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+        proc = subprocess.run(
+            ["node", "-"],
+            input=script,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"Node script failed:\n{proc.stderr}")
+        res = json.loads(proc.stdout.strip())
+
+        # Hoje assertions
+        self.assertIn("0 tarefas sem retrabalho", res["hoje"]["firstPassSub"])
+        self.assertIn("~2 turnos antes de compactar", res["hoje"]["compactHint"])
+        self.assertIn("-1.4%", res["hoje"]["taskListHtml"])
+        self.assertIn("Corrigir bug no parser", res["hoje"]["taskListHtml"])
+        self.assertIn("Com ajuste", res["hoje"]["taskListHtml"])
+        self.assertEqual(
+            res["hoje"]["resolvedPayload"],
+            {
+                "resolution": "early_reset",
+                "account_id": "acc-1",
+                "pool": "gemini",
+                "window_type": "5h",
+                "since_ts": "2026-12-06T10:00:00Z",
+            },
+        )
+
+        # Planejar assertions
+        self.assertEqual((res["planejar"]["singlePayload"].get("manual_override") or {}).get("category"), "code_refactor")
+        self.assertIn("73%", res["planejar"]["singleResultHtml"])
+        self.assertIn("35.0%", res["planejar"]["singleResultHtml"])  # 40% claude_gpt - 5% = 35.0%
+        self.assertIn("Prompt linha 1", res["planejar"]["batchResultHtml"])
+        self.assertIn("1.8%", res["planejar"]["guideTbodyHtml"])
+        self.assertIn("91%", res["planejar"]["guideTbodyHtml"])
+        self.assertIn("Claude/GPT 5h", res["planejar"]["runwayTracksHtml"])
+        self.assertIn("left:50%", res["planejar"]["runwayTracksHtml"])
+
+        # Historico assertions
+        self.assertTrue(res["historico"]["explorerParams"].get("errors_only"))
+        self.assertNotIn("only_errors", res["historico"]["explorerParams"])
+        self.assertIn("+", res["historico"]["tbodyHtml"])  # joined models
+        self.assertIn("-2.3%", res["historico"]["tbodyHtml"])
+        self.assertIn("Com ajuste", res["historico"]["tbodyHtml"])
+
 
 if __name__ == "__main__":
     unittest.main()

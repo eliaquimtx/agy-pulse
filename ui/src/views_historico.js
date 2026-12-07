@@ -158,7 +158,7 @@
     if (filterAccount) params.account_id = filterAccount;
     if (filterProject) params.project_name = filterProject;
     if (filterArchetype) params.task_archetype = filterArchetype;
-    if (errorsOnly) params.only_errors = true;
+    if (errorsOnly) params.errors_only = true;
 
     var p1 = ctx.transport.queryExplorer ? ctx.transport.queryExplorer(params).catch(function () { return null; }) : Promise.resolve(null);
     var p2 = ctx.transport.queryLongTerm ? ctx.transport.queryLongTerm(_periodToHorizon(periodKey)).catch(function () { return null; }) : Promise.resolve(null);
@@ -327,10 +327,12 @@
           var proj = t.repo_name || t.project_name || core.accountLabel(state, t.account_id || '');
           var chatLbl = t.chat_label && t.chat_label !== proj ? (' · ' + t.chat_label) : '';
           var title = t.prompt_title || t.checklist_step_title || t.title || copy.humanizeArchetype(t.task_archetype || t.archetype);
-          var mod = core.modelLabel(t.model_id || t.primary_model_id || t.model || '');
-          var qPct = Number(t.total_quota_5h_pct ?? t.quota_5h_pct ?? 0);
+          var mod = (Array.isArray(t.models) && t.models.length)
+            ? t.models.map(core.modelLabel).join(' + ')
+            : core.modelLabel(t.model_id || t.primary_model_id || t.model || '');
+          var qPct = Number(t.quota_pct_5h ?? t.total_quota_5h_pct ?? t.quota_5h_pct ?? 0);
           var usd = Number(t.total_usd ?? t.usd_equivalent ?? t.cost_usd ?? 0);
-          var isErr = Boolean(t.is_error || t.status === 'error' || Number(t.tool_errors || 0) > 0);
+          var isErr = Boolean(Number(t.tool_error_count || t.tool_errors || 0) > 0 || t.user_correction_flag || t.has_error || t.is_error || t.status === 'error');
           var resPill = isErr ? '<span class="p-pill p-pill-warn">Com ajuste</span>' : '<span class="p-pill p-pill-ok">1ª tentativa</span>';
           var subCnt = Number(t.subagent_count || 0);
           var subBadge = subCnt > 0

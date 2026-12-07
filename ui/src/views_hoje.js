@@ -258,9 +258,16 @@
       const anomalyBtn = ev.target.closest('[data-anomaly-action]');
       if (anomalyBtn && ctx.transport) {
         const resolution = anomalyBtn.getAttribute('data-anomaly-action');
+        const anom = (ctx.state && ctx.state.global && (ctx.state.global.pending_quota_anomaly || ctx.state.global.quota_anomaly)) || {};
         anomalyBtn.disabled = true;
         try {
-          await ctx.transport.resolveAnomaly({ resolution });
+          await ctx.transport.resolveAnomaly({
+            resolution,
+            account_id: anom.account_id || '',
+            pool: anom.pool || 'gemini',
+            window_type: anom.window_type || '5h',
+            since_ts: anom.exhausted_ts || '',
+          });
           if (ctx.showToast) {
             ctx.showToast({ title: 'Calibração ajustada', body: 'Obrigado pelo retorno.', tone: 'ok' });
           }
@@ -566,7 +573,7 @@
     const rawFp = kpis.first_pass_rate ?? kpis.first_pass_pct;
     const firstPass = rawFp != null ? (Number(rawFp) <= 1 ? Number(rawFp) * 100 : Number(rawFp)) : NaN;
     setText('kpi-first-pass', Number.isFinite(firstPass) ? core.fmtPct(firstPass, 0) : '—');
-    setText('kpi-first-pass-sub', `${Number(kpis.first_pass_tasks || kpis.total_tasks || 0)} tarefas sem retrabalho`);
+    setText('kpi-first-pass-sub', `${Number(kpis.first_pass_tasks ?? 0)} tarefas sem retrabalho`);
 
     const concCard = root.querySelector('#pool-concurrency-card');
     const concText = root.querySelector('#pool-concurrency-text');
@@ -654,7 +661,9 @@
     if (metaSub) {
       metaSub.textContent = `Meta de compactação: ${core.fmtK(targetTok)} · Teto: ${core.fmtK(maxTok)}`;
     }
-    const latestBehavior = (globalState && globalState.predictions && globalState.predictions.latest_chat_behavior) || {};
+    const latestBehavior = (activeChat && activeChat.behavior_forecast)
+      || (globalState && globalState.predictions && globalState.predictions.latest_chat_behavior)
+      || {};
     const turns = latestBehavior.turns_to_150k;
     if (hintEl) {
       if (turns != null && Number.isFinite(Number(turns))) {
@@ -684,13 +693,13 @@
       } else {
         const recent = tasks.slice(-4).reverse();
         taskList.innerHTML = recent.map((t) => {
-          const title = t.checklist_step_title || t.summary || t.title || ns.copy.humanizeArchetype(t.task_archetype || t.archetype);
+          const title = t.checklist_step_title || t.effective_prompt || t.prompt_preview || t.summary || t.title || ns.copy.humanizeArchetype(t.task_archetype || t.archetype);
           const modName = core.modelLabel(t.model_id || t.model || '');
           const clock = _fmtClock(t.started_at || t.ended_at);
           const subCount = Number(t.subagent_count || 0);
           const agentScope = subCount > 0 ? `${subCount} subagente${subCount > 1 ? 's' : ''}` : 'Só principal';
-          const isOk = !(Number(t.tool_errors || 0) > 0 || t.is_error);
-          const qPct = Number(t.quota_5h_pct || t.estimated_quota_5h_pct || 0);
+          const isOk = !(Number(t.tool_error_count || t.tool_errors || 0) > 0 || Boolean(t.user_correction_flag) || t.is_error);
+          const qPct = Number(t.quota_pct_5h ?? t.quota_5h_pct ?? t.quota_pct_delta ?? t.estimated_quota_5h_pct ?? 0);
           const usd = Number(t.usd_equivalent ?? t.cost_usd ?? 0);
           return `
             <div class="p-task-item">
@@ -698,7 +707,7 @@
                 <div class="p-truncate" style="font-size:12.5px;font-weight:600;color:var(--ink)">${core.esc(title)}</div>
                 <div class="p-subtle" style="font-size:12px;margin-top:2px">
                   ${clock ? `${clock} · ` : ''}${core.esc(modName)} · ${agentScope} ·
-                  <span style="color:${isOk ? 'var(--ok)' : 'var(--warn)'}">${isOk ? '1ª tentativa' : '1 ajuste'}</span>
+                  <span style="color:${isOk ? 'var(--ok)' : 'var(--warn)'}">${isOk ? '1ª tentativa' : 'Com ajuste'}</span>
                 </div>
               </div>
               <div class="tabular" style="text-align:right;flex-shrink:0">

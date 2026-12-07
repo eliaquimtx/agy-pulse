@@ -2084,9 +2084,16 @@ body {
       const anomalyBtn = ev.target.closest('[data-anomaly-action]');
       if (anomalyBtn && ctx.transport) {
         const resolution = anomalyBtn.getAttribute('data-anomaly-action');
+        const anom = (ctx.state && ctx.state.global && (ctx.state.global.pending_quota_anomaly || ctx.state.global.quota_anomaly)) || {};
         anomalyBtn.disabled = true;
         try {
-          await ctx.transport.resolveAnomaly({ resolution });
+          await ctx.transport.resolveAnomaly({
+            resolution,
+            account_id: anom.account_id || '',
+            pool: anom.pool || 'gemini',
+            window_type: anom.window_type || '5h',
+            since_ts: anom.exhausted_ts || '',
+          });
           if (ctx.showToast) {
             ctx.showToast({ title: 'Calibração ajustada', body: 'Obrigado pelo retorno.', tone: 'ok' });
           }
@@ -2392,7 +2399,7 @@ body {
     const rawFp = kpis.first_pass_rate ?? kpis.first_pass_pct;
     const firstPass = rawFp != null ? (Number(rawFp) <= 1 ? Number(rawFp) * 100 : Number(rawFp)) : NaN;
     setText('kpi-first-pass', Number.isFinite(firstPass) ? core.fmtPct(firstPass, 0) : '—');
-    setText('kpi-first-pass-sub', `${Number(kpis.first_pass_tasks || kpis.total_tasks || 0)} tarefas sem retrabalho`);
+    setText('kpi-first-pass-sub', `${Number(kpis.first_pass_tasks ?? 0)} tarefas sem retrabalho`);
 
     const concCard = root.querySelector('#pool-concurrency-card');
     const concText = root.querySelector('#pool-concurrency-text');
@@ -2480,7 +2487,9 @@ body {
     if (metaSub) {
       metaSub.textContent = `Meta de compactação: ${core.fmtK(targetTok)} · Teto: ${core.fmtK(maxTok)}`;
     }
-    const latestBehavior = (globalState && globalState.predictions && globalState.predictions.latest_chat_behavior) || {};
+    const latestBehavior = (activeChat && activeChat.behavior_forecast)
+      || (globalState && globalState.predictions && globalState.predictions.latest_chat_behavior)
+      || {};
     const turns = latestBehavior.turns_to_150k;
     if (hintEl) {
       if (turns != null && Number.isFinite(Number(turns))) {
@@ -2510,13 +2519,13 @@ body {
       } else {
         const recent = tasks.slice(-4).reverse();
         taskList.innerHTML = recent.map((t) => {
-          const title = t.checklist_step_title || t.summary || t.title || ns.copy.humanizeArchetype(t.task_archetype || t.archetype);
+          const title = t.checklist_step_title || t.effective_prompt || t.prompt_preview || t.summary || t.title || ns.copy.humanizeArchetype(t.task_archetype || t.archetype);
           const modName = core.modelLabel(t.model_id || t.model || '');
           const clock = _fmtClock(t.started_at || t.ended_at);
           const subCount = Number(t.subagent_count || 0);
           const agentScope = subCount > 0 ? `${subCount} subagente${subCount > 1 ? 's' : ''}` : 'Só principal';
-          const isOk = !(Number(t.tool_errors || 0) > 0 || t.is_error);
-          const qPct = Number(t.quota_5h_pct || t.estimated_quota_5h_pct || 0);
+          const isOk = !(Number(t.tool_error_count || t.tool_errors || 0) > 0 || Boolean(t.user_correction_flag) || t.is_error);
+          const qPct = Number(t.quota_pct_5h ?? t.quota_5h_pct ?? t.quota_pct_delta ?? t.estimated_quota_5h_pct ?? 0);
           const usd = Number(t.usd_equivalent ?? t.cost_usd ?? 0);
           return `
             <div class="p-task-item">
@@ -2524,7 +2533,7 @@ body {
                 <div class="p-truncate" style="font-size:12.5px;font-weight:600;color:var(--ink)">${core.esc(title)}</div>
                 <div class="p-subtle" style="font-size:12px;margin-top:2px">
                   ${clock ? `${clock} · ` : ''}${core.esc(modName)} · ${agentScope} ·
-                  <span style="color:${isOk ? 'var(--ok)' : 'var(--warn)'}">${isOk ? '1ª tentativa' : '1 ajuste'}</span>
+                  <span style="color:${isOk ? 'var(--ok)' : 'var(--warn)'}">${isOk ? '1ª tentativa' : 'Com ajuste'}</span>
                 </div>
               </div>
               <div class="tabular" style="text-align:right;flex-shrink:0">
@@ -2825,14 +2834,20 @@ body {
 
     if (mode === 'batch' && Array.isArray(data.items)) {
       const totals = data.totals || {};
-      const rows = data.items.map((it, idx) => `
+      const rawBatch = (root.querySelector('#sim-batch-text') || {}).value || '';
+      const batchLines = rawBatch.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const rows = data.items.map((it, idx) => {
+        const lineText = batchLines[it.index ?? idx] || '';
+        const labelText = it.prompt_preview || it.prompt_text || lineText || `Tarefa ${idx + 1}`;
+        return `
         <tr>
-          <td><strong>${core.esc(it.prompt_preview || it.prompt_text || `Tarefa ${idx + 1}`)}</strong></td>
+          <td><strong>${core.esc(labelText)}</strong></td>
           <td>${core.esc(it.recommended_model_name || core.modelLabel(it.recommended_model_id || ''))}</td>
           <td>${core.fmtUsd(it.usd_p50 ?? 0)}</td>
           <td>${it.quota_5h_p50 != null ? `${Number(it.quota_5h_p50).toFixed(1)}%` : '—'}</td>
         </tr>
-      `).join('');
+      `;
+      }).join('');
       box.innerHTML = `
         <div class="p-row-between"><strong>Lote de ${data.items.length} tarefa(s) · Total: ${core.fmtUsd(totals.usd_p50 || 0)}${totals.quota_5h_p50 != null ? ` (~${Number(totals.quota_5h_p50).toFixed(1)}% cota 5h)` : ''}</strong><span class="p-pill p-pill-ok">Pronto</span></div>
         <div class="p-table-wrap"><table class="p-table"><thead><tr><th>Tarefa</th><th>Modelo sugerido</th><th>Custo est.</th><th>Impacto 5h</th></tr></thead><tbody class="tabular">${rows}</tbody></table></div>
@@ -2842,17 +2857,17 @@ body {
 
     const state = (ctx && ctx.state) || {};
     const activeAcc = core.accountLabel(state, state.active_account_id);
-    const activeWins = core.getAccountQuotaWindows(state, state.active_account_id, 'gemini');
-    const curQuota = activeWins.win5h && activeWins.win5h.estimated_remaining_pct != null ? Number(activeWins.win5h.estimated_remaining_pct) : 100;
-
     const models = Array.isArray(data.models) ? data.models : [];
     const recId = data.recommended_model_id || '';
     const recObj = models.find((m) => (m.model_id || m.model) === recId) || models[0] || {};
+    const recPool = recObj.pool || (root.querySelector('#sim-pool-sel') || {}).value || 'gemini';
+    const activeWins = core.getAccountQuotaWindows(state, state.active_account_id, recPool);
+    const curQuota = activeWins.win5h && activeWins.win5h.estimated_remaining_pct != null ? Number(activeWins.win5h.estimated_remaining_pct) : 100;
     const recName = data.recommended_model_name || recObj.display_name || core.modelLabel(recId);
     const q50 = Number(recObj.quota_5h_p50 ?? 0);
     const q85 = Number(recObj.quota_5h_p85 ?? (q50 * 1.6));
     const afterQuota = Math.max(0, curQuota - q50);
-    const fpRaw = recObj.first_pass_rate;
+    const fpRaw = recObj.predicted_success_pct ?? recObj.first_pass_rate;
     const fpPct = fpRaw != null ? Math.round(Number(fpRaw) <= 1 ? Number(fpRaw) * 100 : Number(fpRaw)) : 90;
     const safeToRun = afterQuota >= 15;
 
@@ -2861,7 +2876,7 @@ body {
       const isRec = Boolean(m.recommended) || (recId && mId === recId);
       const mQ50 = Number(m.quota_5h_p50 ?? 0);
       const mQ85 = Number(m.quota_5h_p85 ?? (mQ50 * 1.6));
-      const mFpRaw = m.first_pass_rate;
+      const mFpRaw = m.predicted_success_pct ?? m.first_pass_rate;
       const mFp = mFpRaw != null ? Math.round(Number(mFpRaw) <= 1 ? Number(mFpRaw) * 100 : Number(mFpRaw)) : 85;
       let verdictHtml = '<span class="p-pill p-pill-neutral">Alternativa</span>';
       if (isRec) {
@@ -2989,7 +3004,7 @@ body {
     const guides = rawGuides.map((g) => {
       const key = g.task_archetype || g.category_key || g.scope_key || g.archetype || g.key || 'general';
       const meta = catMeta[key] || {};
-      const fpRaw = g.first_pass_rate;
+      const fpRaw = g.predicted_success_pct ?? g.first_pass_rate;
       const hitPct = fpRaw != null ? Math.round(Number(fpRaw) <= 1 ? Number(fpRaw) * 100 : Number(fpRaw)) : null;
       return {
         key,
@@ -2997,8 +3012,9 @@ body {
         tier: g.recommended_tier || g.tier || 'T2',
         modelId: g.recommended_model_id || g.recommended_model || g.model || '',
         samples: Number(g.arm_samples ?? g.samples ?? 0),
-        quotaPerTask: g.estimated_quota_5h_per_task_pct,
+        quotaPerTask: g.estimated_quota_5h_per_unit_pct ?? g.estimated_quota_5h_per_task_pct,
         hitPct,
+        rankings: Array.isArray(g.rankings) ? g.rankings : null,
       };
     });
 
@@ -3030,7 +3046,12 @@ body {
 
     const activeGuide = guides.find((g) => g.key === selectedKey) || guides[0] || null;
     const matrix = Array.isArray(globalState && globalState.archetype_matrix) ? globalState.archetype_matrix : [];
-    let rows = activeGuide ? matrix.filter((r) => r.task_archetype === activeGuide.key) : [];
+    let rows = [];
+    if ((detail === 'task' || detail === 'stage') && activeGuide && Array.isArray(activeGuide.rankings) && activeGuide.rankings.length) {
+      rows = activeGuide.rankings;
+    } else {
+      rows = activeGuide ? matrix.filter((r) => r.task_archetype === activeGuide.key) : [];
+    }
     if (!rows.length) {
       const byModel = {};
       matrix.forEach((r) => {
@@ -3052,8 +3073,8 @@ body {
 
     const ranking = rows.map((r) => {
       const mid = r.model_id || '';
-      const fp = Number(r.first_pass_rate || 0);
-      const qPct = Number(r.avg_quota_5h_pct || 0);
+      const fp = Number(r.predicted_success_pct ?? r.success_rate ?? r.first_pass_rate ?? 0);
+      const qPct = Number(r.estimated_quota_5h_per_unit_pct ?? r.estimated_quota_5h_per_task_pct ?? r.avg_quota_5h_pct ?? 0);
       return {
         model: core.modelLabel(mid),
         tier: r.tier || 'T2',
@@ -3061,7 +3082,7 @@ body {
         avg_cost_usd: Number(r.avg_usd || 0),
         quota_pct: qPct,
         tasks_per_cycle: qPct > 0 ? Math.round(100 / qPct) : null,
-        samples: Number(r.task_count || 0),
+        samples: Number(r.arm_samples ?? r.task_count ?? r.samples ?? 0),
         recommended: Boolean(activeGuide && activeGuide.modelId && mid === activeGuide.modelId),
       };
     }).sort((a, b) => b.samples - a.samples);
@@ -3147,11 +3168,39 @@ body {
               ${hintHtml}
             </div>
           `);
+          if (isActive) {
+            const cgWins = core.getAccountQuotaWindows(globalState, accId, 'claude_gpt');
+            const cgWin5h = cgWins.win5h || {};
+            if (cgWin5h.estimated_remaining_pct != null || predRunway.claude_gpt) {
+              const cgPct = cgWin5h.estimated_remaining_pct != null ? Number(cgWin5h.estimated_remaining_pct) : 0;
+              const cgRw = predRunway.claude_gpt || {};
+              const cgRwInfo = copy.humanizeRunway(cgRw, cgWin5h);
+              const cgResetInfo = copy.humanizeReset(cgWin5h);
+              if (cgRwInfo.tone === 'warn' || cgRwInfo.tone === 'danger') warnings++;
+              const cgColor = cgRwInfo.tone === 'danger' ? 'var(--danger)' : cgRwInfo.tone === 'warn' ? 'var(--warn)' : 'var(--ok)';
+              const cgHours = Number(cgRw.hours_to_reset);
+              const cgMarker = Number.isFinite(cgHours) && cgHours > 0 ? Math.max(12, Math.min(94, 100 - (cgHours / 5) * 100)) : 0;
+              trackItems.push(`
+                <div class="p-stack-sm" style="font-size:12px">
+                  <div class="p-row-between">
+                    <strong>${core.esc(accName)} · Claude/GPT 5h</strong>
+                    <span class="tabular" style="color:${cgColor};font-weight:600">${core.esc(cgRwInfo.text)} · ${core.esc(cgResetInfo.text)}</span>
+                  </div>
+                  <div class="p-runway-track">
+                    <div class="p-runway-bar" style="width:${Math.max(0, Math.min(100, cgPct))}%;background:${cgColor}"></div>
+                    ${cgMarker > 0 ? `<div class="p-runway-marker" style="left:${cgMarker.toFixed(0)}%" title="Horário estimado de renovação"></div>` : ''}
+                  </div>
+                </div>
+              `);
+            }
+          }
           if (isActive && winWk.estimated_remaining_pct != null) {
             const wkPct = Math.max(0, Math.min(100, Number(winWk.estimated_remaining_pct)));
             const wkReset = copy.humanizeReset(winWk);
             const wkDays = Number(rw.weekly_days_to_exhaust_p50 || 0);
             const wkDur = wkDays > 0 ? `Dura ~${wkDays.toFixed(1)}d` : `${Math.round(wkPct)}% restante`;
+            const wkHours = Number(rw.weekly_hours_to_reset);
+            const wkMarker = Number.isFinite(wkHours) && wkHours > 0 ? Math.max(5, Math.min(95, 100 - (wkHours / 168) * 100)) : 90;
             trackItems.push(`
               <div class="p-stack-sm" style="font-size:12px">
                 <div class="p-row-between">
@@ -3160,7 +3209,7 @@ body {
                 </div>
                 <div class="p-runway-track">
                   <div class="p-runway-bar" style="width:${wkPct}%;background:var(--brand)"></div>
-                  <div class="p-runway-marker" style="left:90%" title="Renovação semanal"></div>
+                  <div class="p-runway-marker" style="left:${wkMarker.toFixed(0)}%" title="Renovação semanal"></div>
                 </div>
               </div>
             `);
@@ -3283,8 +3332,15 @@ body {
           if (tier) payload.tier = tier;
         } else {
           payload.prompt_text = rawSingle;
+          const mo = {};
           if (complexity !== 'auto') {
-            payload.manual_override = { complexity_scale: complexity === 'small' ? 'S' : complexity === 'large' ? 'L' : 'M' };
+            mo.complexity_scale = complexity === 'small' ? 'S' : complexity === 'large' ? 'L' : 'M';
+          }
+          if (category && category !== 'auto') {
+            mo.category = category;
+          }
+          if (Object.keys(mo).length) {
+            payload.manual_override = mo;
           }
         }
         btn.disabled = true;
@@ -3507,7 +3563,7 @@ body {
     if (filterAccount) params.account_id = filterAccount;
     if (filterProject) params.project_name = filterProject;
     if (filterArchetype) params.task_archetype = filterArchetype;
-    if (errorsOnly) params.only_errors = true;
+    if (errorsOnly) params.errors_only = true;
 
     var p1 = ctx.transport.queryExplorer ? ctx.transport.queryExplorer(params).catch(function () { return null; }) : Promise.resolve(null);
     var p2 = ctx.transport.queryLongTerm ? ctx.transport.queryLongTerm(_periodToHorizon(periodKey)).catch(function () { return null; }) : Promise.resolve(null);
@@ -3676,10 +3732,12 @@ body {
           var proj = t.repo_name || t.project_name || core.accountLabel(state, t.account_id || '');
           var chatLbl = t.chat_label && t.chat_label !== proj ? (' · ' + t.chat_label) : '';
           var title = t.prompt_title || t.checklist_step_title || t.title || copy.humanizeArchetype(t.task_archetype || t.archetype);
-          var mod = core.modelLabel(t.model_id || t.primary_model_id || t.model || '');
-          var qPct = Number(t.total_quota_5h_pct ?? t.quota_5h_pct ?? 0);
+          var mod = (Array.isArray(t.models) && t.models.length)
+            ? t.models.map(core.modelLabel).join(' + ')
+            : core.modelLabel(t.model_id || t.primary_model_id || t.model || '');
+          var qPct = Number(t.quota_pct_5h ?? t.total_quota_5h_pct ?? t.quota_5h_pct ?? 0);
           var usd = Number(t.total_usd ?? t.usd_equivalent ?? t.cost_usd ?? 0);
-          var isErr = Boolean(t.is_error || t.status === 'error' || Number(t.tool_errors || 0) > 0);
+          var isErr = Boolean(Number(t.tool_error_count || t.tool_errors || 0) > 0 || t.user_correction_flag || t.has_error || t.is_error || t.status === 'error');
           var resPill = isErr ? '<span class="p-pill p-pill-warn">Com ajuste</span>' : '<span class="p-pill p-pill-ok">1ª tentativa</span>';
           var subCnt = Number(t.subagent_count || 0);
           var subBadge = subCnt > 0

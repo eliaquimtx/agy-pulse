@@ -17,6 +17,7 @@ from typing import Any
 BUNDLE_ORDER: tuple[str, ...] = (
     "copy.js",
     "transport.js",
+    "icons.js",
     "core.js",
     "views_hoje.js",
     "views_planejar.js",

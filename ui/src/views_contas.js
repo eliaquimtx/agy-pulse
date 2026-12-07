@@ -246,7 +246,7 @@
               '<div class="p-sub p-row" style="gap:6px;padding:6px 10px">' +
               '  <input id="contas-rename-input" class="p-input" style="width:120px;padding:4px 8px" value="' + core.esc(label) + '" maxlength="40">' +
               '  <button type="button" class="p-btn p-btn-primary p-btn-xs" data-rename-save="' + core.esc(id) + '">Salvar</button>' +
-              '  <button type="button" class="p-btn p-btn-xs" data-rename-cancel="1" aria-label="Cancelar">✕</button>' +
+              '  <button type="button" class="p-btn p-btn-xs" data-rename-cancel="1" aria-label="Cancelar">' + ((ns.icons && ns.icons.svg('x', { size: 14 })) || 'X') + '</button>' +
               '</div>'
             );
           }
@@ -254,7 +254,7 @@
             '<div class="p-sub p-row" style="gap:8px;padding:6px 12px;' + (isAct ? 'border-color:var(--brand)' : '') + '">' +
             '  <span class="p-acc-dot" style="width:8px;height:8px;background:' + core.esc(colorByAcc[id]) + '"></span>' +
             '  <button type="button" class="p-link-btn" style="color:var(--ink);text-decoration:none" data-switch-acc="' + core.esc(id) + '">' + core.esc(label) + (isAct ? ' (ativa)' : '') + '</button>' +
-            '  <button type="button" class="p-link-btn" style="color:var(--ink-3);text-decoration:none" data-rename-acc="' + core.esc(id) + '" title="Renomear conta">✎</button>' +
+            '  <button type="button" class="p-link-btn" style="color:var(--ink-3);text-decoration:none" data-rename-acc="' + core.esc(id) + '" title="Renomear conta">' + ((ns.icons && ns.icons.svg('pencil', { size: 14 })) || 'Editar') + '</button>' +
             '</div>'
           );
         }).join('');

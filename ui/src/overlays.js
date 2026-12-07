@@ -75,7 +75,7 @@
               <h3 class="p-panel-title-sm">Calibrar saldo e renovação</h3>
               <p id="quick-cal-sub" class="p-section-sub">Informe o que aparece no painel do Antigravity agora.</p>
             </div>
-            <button type="button" class="p-btn p-btn-xs" data-close-overlay="quick-cal-backdrop" aria-label="Fechar">✕</button>
+            <button type="button" class="p-btn p-btn-xs" data-close-overlay="quick-cal-backdrop" aria-label="Fechar">${(ns.icons && ns.icons.svg('x', { size: 14 })) || 'X'}</button>
           </div>
 
           <div class="p-stack">
@@ -272,7 +272,7 @@
     toast.innerHTML = `
       <div class="p-row-between">
         <span class="p-pill ${pillCls}">${pillTxt}</span>
-        <button type="button" class="p-link-btn" aria-label="Fechar">✕</button>
+        <button type="button" class="p-link-btn" aria-label="Fechar">${(ns.icons && ns.icons.svg('x', { size: 14 })) || 'X'}</button>
       </div>
       <div style="font-size:12.5px;font-weight:600;color:var(--ink)">${core.esc(item.title || 'Aviso')}</div>
       ${item.body ? `<div class="p-muted" style="font-size:12px">${core.esc(item.body)}</div>` : ''}

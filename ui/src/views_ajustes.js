@@ -89,7 +89,7 @@
       '      </div>' +
       '    </div>' +
       '    <div class="p-grid-2" style="gap:10px">' +
-      '      <label class="p-field"><span>Provedor</span><select class="p-select" id="set-refiner-provider" aria-label="Provedor"><option value="ollama">Ollama (Local)</option><option value="gemini_api">Gemini API</option><option value="openai_compatible">OpenAI-compatible</option></select></label>' +
+      '      <label class="p-field"><span>Provedor</span><select class="p-select" id="set-refiner-provider" aria-label="Provedor"><option value="ollama">Ollama (Local)</option><option value="gemini_api">Gemini API (Google)</option><option value="openrouter">OpenRouter</option><option value="anthropic">Claude (Anthropic)</option><option value="groq">Groq</option><option value="xai">Grok (xAI)</option><option value="huggingface">Hugging Face</option><option value="openai_compatible">OpenAI-compatible</option></select></label>' +
       '      <label class="p-field"><span>Modelo</span><div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" style="flex:1" placeholder="qwen2.5:1.5b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div></label>' +
       '      <label class="p-field" id="set-refiner-endpoint-wrap"><span>Endereço (Ollama / OpenAI-compatible)</span><input class="p-input" id="set-refiner-endpoint" placeholder="127.0.0.1:11434" aria-label="Endereço" /></label>' +
       '      <div class="p-field" id="set-refiner-apikey-wrap" style="grid-column:1 / -1;display:none">' +
@@ -127,10 +127,110 @@
     );
   }
 
+  var REFINER_PROVIDERS = {
+    ollama: {
+      label: 'Ollama (Local)',
+      needsEndpoint: true,
+      needsKey: false,
+      defaultModel: 'qwen2.5:1.5b',
+      endpointPlaceholder: '127.0.0.1:11434',
+      envVar: '',
+      keyPlaceholder: ''
+    },
+    gemini_api: {
+      label: 'Gemini API',
+      needsEndpoint: false,
+      needsKey: true,
+      defaultModel: 'gemini-2.5-flash',
+      endpointPlaceholder: '',
+      envVar: 'GEMINI_API_KEY',
+      keyPlaceholder: 'Cole sua chave Gemini API (ex: AIza...)'
+    },
+    openrouter: {
+      label: 'OpenRouter',
+      needsEndpoint: false,
+      needsKey: true,
+      defaultModel: 'google/gemini-2.5-flash',
+      endpointPlaceholder: '',
+      envVar: 'OPENROUTER_API_KEY',
+      keyPlaceholder: 'Cole sua chave OpenRouter (ex: sk-or-...)'
+    },
+    anthropic: {
+      label: 'Claude (Anthropic)',
+      needsEndpoint: false,
+      needsKey: true,
+      defaultModel: 'claude-haiku-4-5',
+      endpointPlaceholder: '',
+      envVar: 'ANTHROPIC_API_KEY',
+      keyPlaceholder: 'Cole sua chave Anthropic (ex: sk-ant-...)'
+    },
+    groq: {
+      label: 'Groq',
+      needsEndpoint: false,
+      needsKey: true,
+      defaultModel: 'llama-3.1-8b-instant',
+      endpointPlaceholder: '',
+      envVar: 'GROQ_API_KEY',
+      keyPlaceholder: 'Cole sua chave Groq (ex: gsk_...)'
+    },
+    xai: {
+      label: 'Grok (xAI)',
+      needsEndpoint: false,
+      needsKey: true,
+      defaultModel: 'grok-3-mini',
+      endpointPlaceholder: '',
+      envVar: 'XAI_API_KEY',
+      keyPlaceholder: 'Cole sua chave xAI (ex: xai-...)'
+    },
+    huggingface: {
+      label: 'Hugging Face',
+      needsEndpoint: false,
+      needsKey: true,
+      defaultModel: 'Qwen/Qwen2.5-7B-Instruct',
+      endpointPlaceholder: '',
+      envVar: 'HF_TOKEN',
+      keyPlaceholder: 'Cole seu token Hugging Face (ex: hf_...)'
+    },
+    openai_compatible: {
+      label: 'OpenAI-compatible',
+      needsEndpoint: true,
+      needsKey: true,
+      keyOptional: true,
+      defaultModel: 'gpt-4o-mini',
+      endpointPlaceholder: 'api.openai.com/v1',
+      envVar: 'OPENAI_API_KEY',
+      keyPlaceholder: 'Cole sua API key (fica oculta após salvar)'
+    }
+  };
+
+  function _normalizeProviderId(raw) {
+    var p = String(raw || 'ollama').trim().toLowerCase();
+    if (p === 'gemini' || p === 'google') return 'gemini_api';
+    if (p === 'claude' || p === 'anthropic_api') return 'anthropic';
+    if (p === 'open_router' || p === 'open-router') return 'openrouter';
+    if (p === 'grok' || p === 'x.ai' || p === 'xai_api') return 'xai';
+    if (p === 'groq_api') return 'groq';
+    if (p === 'hf' || p === 'hugging_face' || p === 'hugging-face') return 'huggingface';
+    if (p === 'openai' || p === 'openai-compatible') return 'openai_compatible';
+    return REFINER_PROVIDERS[p] ? p : 'ollama';
+  }
+
+  function _isDefaultModelName(modelStr) {
+    var cur = String(modelStr || '').trim().toLowerCase();
+    if (!cur) return true;
+    var keys = Object.keys(REFINER_PROVIDERS);
+    for (var i = 0; i < keys.length; i++) {
+      if (REFINER_PROVIDERS[keys[i]].defaultModel.toLowerCase() === cur) return true;
+    }
+    return cur === 'qwen2.5:3b' || cur.indexOf('qwen2.5:') === 0;
+  }
+
   function _syncRefinerProviderUI(root, refinerState, userChanged) {
     var provEl = root.querySelector('#set-refiner-provider');
-    var prov = String((provEl && provEl.value) || 'ollama').toLowerCase();
+    var prov = _normalizeProviderId(provEl && provEl.value);
+    var meta = REFINER_PROVIDERS[prov] || REFINER_PROVIDERS.ollama;
     var endpointWrap = root.querySelector('#set-refiner-endpoint-wrap');
+    var endpointEl = root.querySelector('#set-refiner-endpoint');
     var apiKeyWrap = root.querySelector('#set-refiner-apikey-wrap');
     var apiKeyLabel = root.querySelector('#set-refiner-apikey-label');
     var apiKeyInput = root.querySelector('#set-refiner-apikey');
@@ -138,40 +238,43 @@
     var apiKeyStatus = root.querySelector('#set-refiner-apikey-status');
     var apiKeyClear = root.querySelector('#set-refiner-apikey-clear');
     var advWrap = root.querySelector('#set-refiner-adv-wrap');
+    var envEl = root.querySelector('#set-refiner-apikey-env');
     var modelEl = root.querySelector('#set-refiner-model');
 
-    var isGemini = prov === 'gemini_api';
-    var isCloud = isGemini || prov === 'openai_compatible';
-    if (endpointWrap) endpointWrap.style.display = isGemini ? 'none' : '';
-    if (apiKeyWrap) apiKeyWrap.style.display = isCloud ? '' : 'none';
-    if (advWrap) advWrap.style.display = isCloud ? '' : 'none';
+    if (endpointWrap) endpointWrap.style.display = meta.needsEndpoint ? '' : 'none';
+    if (endpointEl && meta.endpointPlaceholder) endpointEl.placeholder = meta.endpointPlaceholder;
+    if (apiKeyWrap) apiKeyWrap.style.display = meta.needsKey ? '' : 'none';
+    if (advWrap) advWrap.style.display = meta.needsKey ? '' : 'none';
     if (apiKeyLabel) {
-      apiKeyLabel.textContent = isGemini ? 'API Key (Gemini API)' : 'API Key (OpenAI-compatible · opcional)';
+      apiKeyLabel.textContent = 'API Key (' + meta.label + (meta.keyOptional ? ' · opcional' : '') + ')';
     }
     if (modelEl) {
-      modelEl.placeholder = isGemini ? 'gemini-2.5-flash' : (prov === 'openai_compatible' ? 'gpt-4o-mini' : 'qwen2.5:1.5b');
-      if (userChanged) {
-        var curModel = String(modelEl.value || '').trim().toLowerCase();
-        if (isGemini && (!curModel || curModel.indexOf('qwen') === 0 || curModel.indexOf('llama') === 0)) {
-          modelEl.value = 'gemini-2.5-flash';
-        } else if (prov === 'ollama' && (!curModel || curModel.indexOf('gemini-') === 0)) {
-          modelEl.value = 'qwen2.5:1.5b';
-        }
+      modelEl.placeholder = meta.defaultModel;
+      if (userChanged && _isDefaultModelName(modelEl.value)) {
+        modelEl.value = meta.defaultModel;
+      }
+    }
+    if (envEl) {
+      envEl.placeholder = meta.envVar || 'GEMINI_API_KEY';
+      if (userChanged && meta.envVar) {
+        envEl.value = meta.envVar;
       }
     }
 
     var ref = refinerState || {};
-    var hasKey = Boolean(ref.hasApiKey);
-    var hint = String(ref.apiKeyHint || '');
-    var storage = String(ref.apiKeyStorage || 'none');
-    var envName = String(ref.apiKeyEnvVar || 'GEMINI_API_KEY');
-    var envPresent = Boolean(ref.envKeyPresent);
+    var savedProv = _normalizeProviderId(ref.provider);
+    var sameSavedProv = savedProv === prov;
+    var hasKey = Boolean(ref.hasApiKey) && sameSavedProv;
+    var hint = sameSavedProv ? String(ref.apiKeyHint || '') : '';
+    var storage = sameSavedProv ? String(ref.apiKeyStorage || 'none') : 'none';
+    var envName = String((envEl && envEl.value) || meta.envVar || ref.apiKeyEnvVar || 'GEMINI_API_KEY');
+    var envPresent = sameSavedProv && Boolean(ref.envKeyPresent);
 
-    if (apiKeyClear) apiKeyClear.style.display = hasKey ? '' : 'none';
+    if (apiKeyClear) apiKeyClear.style.display = Boolean(ref.hasApiKey) ? '' : 'none';
     if (apiKeyInput) {
       apiKeyInput.placeholder = hasKey
         ? ('Chave salva (' + (hint || '••••') + ') — cole outra para substituir')
-        : (isGemini ? 'Cole sua chave Gemini API (ex: AIza...)' : 'Cole sua API key (fica oculta após salvar)');
+        : (meta.keyPlaceholder || 'Cole sua API key (fica oculta após salvar)');
     }
     if (apiKeyBadge) {
       if (hasKey) {
@@ -257,6 +360,9 @@
       if (ctx.applyTheme) ctx.applyTheme(payload.themeMode);
       if (!ctx.transport || !ctx.transport.updateSettings) return;
       ctx.transport.updateSettings(payload).then(function () {
+        root._generalDirty = false;
+        root._alertsDirty = false;
+        root._refinerDirty = false;
         var keyEl = root.querySelector('#set-refiner-apikey');
         if (keyEl) keyEl.value = '';
         if (ctx.showToast) ctx.showToast({ title: title, body: 'Aplicadas no Dashboard, Side Panel e Popup.', tone: 'ok' });
@@ -266,9 +372,22 @@
       });
     };
 
+    var markDirty = function (flag, selectors) {
+      selectors.forEach(function (sel) {
+        var el = root.querySelector(sel);
+        if (!el) return;
+        el.addEventListener('input', function () { root[flag] = true; });
+        el.addEventListener('change', function () { root[flag] = true; });
+      });
+    };
+    markDirty('_generalDirty', ['#set-themeMode', '#set-lambdaProfile', '#set-autoLaunchPopup', '#set-globalHotkey', '#set-inlineFooterMode']);
+    markDirty('_alertsDirty', ['#set-notif-quota', '#set-notif-ctx', '#set-notif-overkill', '#set-notif-anomaly', '#set-notif-stale', '#set-pred-runway', '#set-pred-surplus', '#set-pred-compact', '#set-pred-rework', '#set-pred-drift', '#set-pred-rotation', '#set-soundPreset']);
+    markDirty('_refinerDirty', ['#set-refiner-provider', '#set-refiner-model', '#set-refiner-endpoint', '#set-refiner-apikey', '#set-refiner-apikey-env']);
+
     var provSel = root.querySelector('#set-refiner-provider');
     if (provSel) {
       provSel.addEventListener('change', function () {
+        root._refinerDirty = true;
         var curRef = (ctx.state && ctx.state.settings && ctx.state.settings.predictor && ctx.state.settings.predictor.llmRefiner) || {};
         _syncRefinerProviderUI(root, curRef, true);
       });
@@ -279,6 +398,7 @@
       clearKeyBtn.addEventListener('click', function () {
         if (!ctx.transport || !ctx.transport.updateSettings) return;
         ctx.transport.updateSettings({ predictor: { llmRefiner: { clearApiKey: true } } }).then(function () {
+          root._refinerDirty = false;
           var keyEl = root.querySelector('#set-refiner-apikey');
           if (keyEl) keyEl.value = '';
           if (ctx.showToast) ctx.showToast({ title: 'API key removida', body: 'A chave salva localmente foi apagada.', tone: 'ok' });
@@ -362,36 +482,40 @@
     var setVal = function (id, val) { var el = root.querySelector('#' + id); if (el && val !== undefined && val !== null) el.value = String(val); };
     var setChk = function (id, val) { var el = root.querySelector('#' + id); if (el) el.checked = Boolean(val); };
 
-    var themeVal = s.themeMode || 'auto';
-    setVal('set-themeMode', themeVal === 'system' ? 'auto' : themeVal);
-    setVal('set-lambdaProfile', s.lambdaProfile || 'auto');
-    setVal('set-inlineFooterMode', s.inlineFooterMode || 'alerts_only');
-    setChk('set-autoLaunchPopup', s.autoLaunchPopup);
-    setVal('set-globalHotkey', s.globalHotkey || 'Ctrl+Alt+P');
-    setVal('set-soundPreset', nCfg.soundPreset || 'soft');
+    if (!root._generalDirty) {
+      var themeVal = s.themeMode || 'auto';
+      setVal('set-themeMode', themeVal === 'system' ? 'auto' : themeVal);
+      setVal('set-lambdaProfile', s.lambdaProfile || 'auto');
+      setVal('set-inlineFooterMode', s.inlineFooterMode || 'alerts_only');
+      setChk('set-autoLaunchPopup', s.autoLaunchPopup);
+      setVal('set-globalHotkey', s.globalHotkey || 'Ctrl+Alt+P');
+    }
 
-    var cats = nCfg.categories || {};
-    setChk('set-notif-quota', cats.quotaLow !== false);
-    setChk('set-notif-ctx', cats.contextCompact !== false);
-    setChk('set-notif-overkill', cats.modelMismatch !== false);
-    setChk('set-notif-anomaly', cats.quotaAnomaly !== false);
-    setChk('set-notif-stale', cats.calibrationStale !== false);
-    setChk('set-pred-runway', cats.quotaRunwayRisk !== false);
-    setChk('set-pred-surplus', cats.quotaSurplus !== false);
-    setChk('set-pred-compact', cats.contextForecast !== false);
-    setChk('set-pred-rework', cats.reworkLoopRisk !== false);
-    setChk('set-pred-drift', cats.modelHealthDrift !== false);
-    setChk('set-pred-rotation', cats.accountRotation !== false);
+    if (!root._alertsDirty) {
+      setVal('set-soundPreset', nCfg.soundPreset || 'soft');
+      var cats = nCfg.categories || {};
+      setChk('set-notif-quota', cats.quotaLow !== false);
+      setChk('set-notif-ctx', cats.contextCompact !== false);
+      setChk('set-notif-overkill', cats.modelMismatch !== false);
+      setChk('set-notif-anomaly', cats.quotaAnomaly !== false);
+      setChk('set-notif-stale', cats.calibrationStale !== false);
+      setChk('set-pred-runway', cats.quotaRunwayRisk !== false);
+      setChk('set-pred-surplus', cats.quotaSurplus !== false);
+      setChk('set-pred-compact', cats.contextForecast !== false);
+      setChk('set-pred-rework', cats.reworkLoopRisk !== false);
+      setChk('set-pred-drift', cats.modelHealthDrift !== false);
+      setChk('set-pred-rotation', cats.accountRotation !== false);
+    }
 
     var refiner = pCfg.llmRefiner || {};
-    var normProv = String(refiner.provider || 'ollama').toLowerCase();
-    if (normProv === 'gemini') normProv = 'gemini_api';
-    if (normProv === 'openai') normProv = 'openai_compatible';
-    setChk('set-refiner-enabled', refiner.enabled);
-    setVal('set-refiner-provider', normProv);
-    setVal('set-refiner-endpoint', refiner.endpoint || '');
-    setVal('set-refiner-model', refiner.model || '');
-    setVal('set-refiner-apikey-env', refiner.apiKeyEnvVar || 'GEMINI_API_KEY');
+    if (!root._refinerDirty) {
+      var normProv = _normalizeProviderId(refiner.provider);
+      setChk('set-refiner-enabled', refiner.enabled);
+      setVal('set-refiner-provider', normProv);
+      setVal('set-refiner-endpoint', refiner.endpoint || '');
+      setVal('set-refiner-model', refiner.model || '');
+      setVal('set-refiner-apikey-env', refiner.apiKeyEnvVar || (REFINER_PROVIDERS[normProv] && REFINER_PROVIDERS[normProv].envVar) || 'GEMINI_API_KEY');
+    }
     _syncRefinerProviderUI(root, refiner, false);
 
     var ttlBadge = root.querySelector('#matrix-ttl-badge');

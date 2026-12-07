@@ -123,6 +123,15 @@
       '      <div id="hist-chart-fp-trend"></div>' +
       '    </div>' +
       '  </div>' +
+      '  <div id="hist-adj-insights-wrap" hidden>' +
+      '    <details class="p-sub" id="hist-adj-details" style="padding:10px 12px">' +
+      '      <summary class="p-row-between" style="cursor:pointer;user-select:none;font-size:12.5px;list-style:none">' +
+      '        <span class="p-row" style="gap:8px"><strong>Ajustes e erros mais comuns</strong><span class="p-subtle" id="hist-adj-summary-text"></span></span>' +
+      '        <span class="p-row" id="hist-adj-cause-pills" style="gap:6px;flex-wrap:wrap"></span>' +
+      '      </summary>' +
+      '      <div id="hist-adj-body" class="p-stack-sm" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)"></div>' +
+      '    </details>' +
+      '  </div>' +
       '  <div class="p-grid-6">' +
       '    <select class="p-select" id="hist-filter-account" aria-label="Filtrar por conta"><option value="">Todas as contas</option></select>' +
       '    <select class="p-select" id="hist-filter-project" aria-label="Filtrar por projeto"><option value="">Todos os projetos</option></select>' +
@@ -511,6 +520,85 @@
     }
   }
 
+  function _causePillClass(cause) {
+    if (cause === 'instruction') return 'p-pill p-pill-pred';
+    if (cause === 'infra') return 'p-pill p-pill-neutral';
+    if (cause === 'environment') return 'p-pill p-pill-brand';
+    return 'p-pill p-pill-warn';
+  }
+
+  function _renderTaskAdjustmentsHtml(adjs) {
+    if (!Array.isArray(adjs) || !adjs.length) return '';
+    return (
+      '<div class="p-stack-xs" style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--line)">' +
+      '  <div class="p-subtle" style="font-size:11.5px;font-weight:600">O que causou o ajuste</div>' +
+      adjs.map(function (a) {
+        var cnt = Number(a.count || 1);
+        var toolPart = a.tool ? (' · <span class="p-subtle">' + core.esc(a.tool) + '</span>') : '';
+        var hintPart = a.hint ? ('<div class="p-subtle" style="font-size:11.5px;margin-top:2px;word-break:break-word">' + core.esc(a.hint) + '</div>') : '';
+        var tipPart = a.tip ? ('<div class="p-muted" style="font-size:11px;margin-top:2px">Dica: ' + core.esc(a.tip) + '</div>') : '';
+        return (
+          '<div style="padding:5px 0;border-top:1px solid var(--line)">' +
+          '  <div class="p-row-between" style="gap:8px;flex-wrap:wrap;font-size:12px">' +
+          '    <span><strong>' + core.esc(a.label || a.type || 'Ajuste') + '</strong>' + (cnt > 1 ? (' <span class="p-subtle">×' + cnt + '</span>') : '') + toolPart + '</span>' +
+          '    <span class="' + _causePillClass(a.cause) + '" style="font-size:11px">' + core.esc(a.cause_label || 'Modelo') + '</span>' +
+          '  </div>' +
+          hintPart + tipPart +
+          '</div>'
+        );
+      }).join('') +
+      '</div>'
+    );
+  }
+
+  function _renderAdjustmentInsightsPanel(root, insights) {
+    var wrap = root.querySelector('#hist-adj-insights-wrap');
+    if (!wrap) return;
+    var ins = insights || {};
+    var topTypes = Array.isArray(ins.top_types) ? ins.top_types : [];
+    var byCause = Array.isArray(ins.by_cause) ? ins.by_cause : [];
+    var totalTasks = Number(ins.total_adjusted_tasks || 0);
+    var totalOcc = Number(ins.total_occurrences || 0);
+    if (!topTypes.length || totalTasks <= 0) {
+      wrap.hidden = true;
+      return;
+    }
+    wrap.hidden = false;
+    var sumEl = root.querySelector('#hist-adj-summary-text');
+    if (sumEl) {
+      sumEl.textContent = totalTasks + ' tarefa(s) com ajuste · ' + totalOcc + ' ocorrência(s) — clique para ver causas e dicas';
+    }
+    var pillsEl = root.querySelector('#hist-adj-cause-pills');
+    if (pillsEl) {
+      pillsEl.innerHTML = byCause.map(function (c) {
+        return '<span class="' + _causePillClass(c.cause) + '" style="font-size:11px">' + core.esc(c.label) + ': ' + Math.round(Number(c.pct || 0)) + '%</span>';
+      }).join('');
+    }
+    var bodyEl = root.querySelector('#hist-adj-body');
+    if (bodyEl) {
+      var maxCnt = Math.max.apply(null, topTypes.map(function (x) { return Number(x.count || 0); }).concat([1]));
+      bodyEl.innerHTML = topTypes.map(function (it) {
+        var cnt = Number(it.count || 0);
+        var pctBar = Math.max(4, Math.round((cnt / maxCnt) * 100));
+        var barColor = it.cause === 'instruction' ? 'var(--pred)' : (it.cause === 'infra' ? 'var(--ink-3)' : (it.cause === 'environment' ? 'var(--brand)' : 'var(--warn)'));
+        var hints = Array.isArray(it.sample_hints) && it.sample_hints.length
+          ? '<div class="p-subtle" style="font-size:11px;margin-top:2px">Ex.: ' + core.esc(it.sample_hints[0]) + '</div>'
+          : '';
+        return (
+          '<div class="p-stack-xs" style="padding:6px 8px;border-radius:6px;background:var(--surface-1)">' +
+          '  <div class="p-row-between" style="gap:8px;flex-wrap:wrap;font-size:12px">' +
+          '    <span class="p-row" style="gap:6px;flex-wrap:wrap"><strong>' + core.esc(it.label) + '</strong><span class="' + _causePillClass(it.cause) + '" style="font-size:10.5px">' + core.esc(it.cause_label) + '</span></span>' +
+          '    <span class="tabular p-muted"><strong>' + cnt + 'x</strong> · ' + Number(it.tasks_affected || 0) + ' tarefa(s) (' + Number(it.pct_of_adjusted || 0).toFixed(0) + '%)</span>' +
+          '  </div>' +
+          '  <div style="height:5px;border-radius:999px;background:var(--surface-2);overflow:hidden"><div style="height:100%;width:' + pctBar + '%;background:' + barColor + ';border-radius:999px"></div></div>' +
+          '  <div class="p-muted" style="font-size:11.5px">' + core.esc(it.tip || '') + '</div>' +
+          hints +
+          '</div>'
+        );
+      }).join('');
+    }
+  }
+
   function _renderGroupDetailHtml(g) {
     var steps = Array.isArray(g.checklist_steps) ? g.checklist_steps : [];
     var unassigned = Array.isArray(g.unassigned_tasks) ? g.unassigned_tasks : [];
@@ -575,8 +663,10 @@
         '</div>' + unassigned.map(function (ut) { return _renderMiniTaskRow(ut); }).join('') + '</div>';
     }
 
+    var adjsHtml = _renderTaskAdjustmentsHtml(g.adjustments);
+
     return '<tr class="hist-detail-row"><td colspan="6" style="background:var(--surface-1);padding:10px 14px 12px 28px">' +
-      metaHtml + stepsHtml + unassignedHtml +
+      metaHtml + adjsHtml + stepsHtml + unassignedHtml +
       '</td></tr>';
   }
 
@@ -630,6 +720,7 @@
       '      <span>Erros de ferramenta: <strong>' + errs + '</strong></span>' +
       (rate > 0 ? ('<span>Conversão atual: <strong>~$' + rate.toFixed(2) + ' / 1% cota 5h</strong></span>') : '') +
       '    </div>' +
+      _renderTaskAdjustmentsHtml(t.adjustments) +
       '  </div>' +
       '</td></tr>'
     );
@@ -766,6 +857,7 @@
     if (chartsExpanded) {
       _renderExpandedCharts(root, rawRows);
     }
+    _renderAdjustmentInsightsPanel(root, ex.adjustment_insights);
 
     var sub = root.querySelector('#hist-table-sub');
     if (sub) {

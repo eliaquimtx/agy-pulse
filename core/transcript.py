@@ -280,6 +280,332 @@ def detect_semantic_correction(prompt_text: str) -> bool:
     return bool(_SEMANTIC_CORRECTION_RE.search(text))
 
 
+CAUSE_LABELS: dict[str, str] = {
+    "model": "Modelo",
+    "instruction": "Instrução / Prompt",
+    "environment": "Ambiente / Testes",
+    "infra": "Infra / Rede",
+}
+
+ADJUSTMENT_CATALOG: dict[str, dict[str, str]] = {
+    "edit_target_mismatch": {
+        "label": "Edição: trecho alvo não encontrado",
+        "cause": "model",
+        "tip": "Peça para ler o bloco exato antes de editar ou use modelo T2+ em arquivos extensos.",
+    },
+    "edit_overlap": {
+        "label": "Edição: blocos sobrepostos",
+        "cause": "model",
+        "tip": "Agrupe alterações próximas em um único bloco; mais comum em modelos rápidos.",
+    },
+    "invalid_tool_args": {
+        "label": "Argumentos inválidos na ferramenta",
+        "cause": "model",
+        "tip": "O modelo errou o esquema de parâmetros da tool; considere modelo mais preciso para muitas tools.",
+    },
+    "file_not_found": {
+        "label": "Arquivo ou caminho inexistente",
+        "cause": "instruction",
+        "tip": "Informe caminhos exatos dos arquivos ou a pasta alvo já no prompt inicial.",
+    },
+    "command_failed": {
+        "label": "Comando ou teste falhou",
+        "cause": "environment",
+        "tip": "Falha de execução (sintaxe, shell ou teste quebrado). Revise se o comando ou ambiente exige regra clara.",
+    },
+    "permission_denied": {
+        "label": "Permissão ou arquivo bloqueado",
+        "cause": "environment",
+        "tip": "Arquivo em uso por outro processo ou sem permissão de escrita.",
+    },
+    "network_api_error": {
+        "label": "Falha de rede / API (infra)",
+        "cause": "infra",
+        "tip": "Oscilação de rede ou API — não indica erro do modelo nem da instrução.",
+    },
+    "timeout": {
+        "label": "Timeout / tempo excedido",
+        "cause": "infra",
+        "tip": "Comando ou chamada lenta excedeu o limite; quebre em etapas menores.",
+    },
+    "user_correction": {
+        "label": "Correção do usuário no turno seguinte",
+        "cause": "instruction",
+        "tip": "Você precisou corrigir o resultado — adicione critérios de aceite claros no prompt.",
+    },
+    "file_rework": {
+        "label": "Retrabalho repetido no mesmo arquivo",
+        "cause": "model",
+        "tip": "O agente editou/refez o mesmo arquivo várias vezes — revise clareza da spec ou suba 1 tier.",
+    },
+    "tool_error_other": {
+        "label": "Outro erro de ferramenta",
+        "cause": "model",
+        "tip": "Verifique o detalhe do erro para decidir entre ajustar instruções ou trocar de modelo.",
+    },
+}
+
+_ERR_IP_RE = re.compile(r"\[?[0-9a-fA-F:]{6,}\]?(?::\d+)?|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b")
+_ERR_WIN_PATH_RE = re.compile(r"[A-Za-z]:\\[^\s'\",;:)]+")
+_ERR_POSIX_PATH_RE = re.compile(r"/(?:Users|home|var|tmp|etc|opt)/[^\s'\",;:)]+")
+
+
+def _sanitize_error_hint(raw_text: str, max_len: int = 96) -> str:
+    """Extract a short, privacy-safe one-line summary of an error (no IPs, full paths, or code)."""
+    text = str(raw_text or "").strip()
+    if not text:
+        return ""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    first = lines[0] if lines else text
+    if len(lines) > 1 and first.lower().startswith("no edits were applied"):
+        first = lines[1].lstrip("- ").strip() or first
+    elif len(lines) > 1 and first.lower().startswith("invalid arguments"):
+        first = f"{first} {lines[1].lstrip('- ').strip()}"
+    first = _ERR_IP_RE.sub("<host>", first)
+    first = _ERR_WIN_PATH_RE.sub(lambda m: Path(m.group(0)).name or "<path>", first)
+    first = _ERR_POSIX_PATH_RE.sub(lambda m: Path(m.group(0)).name or "<path>", first)
+    first = " ".join(first.split())
+    if len(first) > max_len:
+        first = first[: max_len - 1].rstrip() + "…"
+    return first
+
+
+def classify_error_event(
+    ev_type: str,
+    error_text: str,
+    tool_name: str = "",
+) -> dict[str, object]:
+    """Classify a raw transcript error event into a canonical adjustment record."""
+    low = str(error_text or "").lower()
+    ev_up = str(ev_type or "").upper()
+    tname = str(tool_name or "").strip()
+
+    if (
+        "target content not found" in low
+        or "target not found" in low
+        or "must exactly match existing file text" in low
+        or "could not find" in low and "target" in low
+    ):
+        adj_type = "edit_target_mismatch"
+        tname = tname or "edit_file"
+    elif (
+        "target is inside" in low
+        or "overlap" in low and "edit" in low
+        or "multiple occurrences" in low
+    ):
+        adj_type = "edit_overlap"
+        tname = tname or "edit_file"
+    elif (
+        "invalid arguments" in low
+        or "additional properties" in low
+        or "required property" in low
+        or "schema" in low and "invalid" in low
+        or "json" in low and "parse" in low and "arg" in low
+    ):
+        adj_type = "invalid_tool_args"
+    elif (
+        "file does not exist" in low
+        or "no such file" in low
+        or "cannot find the path" in low
+        or "not found" in low and ("file" in low or "path" in low or "directory" in low)
+        or "filenotfounderror" in low
+    ):
+        adj_type = "file_not_found"
+    elif (
+        "permission denied" in low
+        or "winerror 5" in low
+        or "access is denied" in low
+        or "eacces" in low
+        or "eperm" in low
+        or "being used by another process" in low
+    ):
+        adj_type = "permission_denied"
+    elif (
+        "stream reading error" in low
+        or "api error" in low
+        or "wsarecv" in low
+        or "connection reset" in low
+        or "econnreset" in low
+        or "rate limit" in low
+        or "429" in low and ("quota" in low or "rate" in low or "api" in low)
+        or "502" in low or "503" in low or "504" in low
+        or ev_up in ("ERROR_MESSAGE", "PLANNER_RESPONSE")
+    ):
+        adj_type = "network_api_error"
+    elif (
+        "timeout" in low
+        or "timed out" in low
+        or "deadline exceeded" in low
+    ):
+        adj_type = "timeout"
+    elif (
+        "exit code" in low
+        or "exited with" in low
+        or "command failed" in low
+        or "syntaxerror" in low
+        or "traceback" in low
+        or "assertionerror" in low
+        or tname in ("run_command", "bash", "shell", "terminal")
+    ):
+        adj_type = "command_failed"
+    else:
+        adj_type = "tool_error_other"
+
+    meta = ADJUSTMENT_CATALOG.get(adj_type, ADJUSTMENT_CATALOG["tool_error_other"])
+    return {
+        "type": adj_type,
+        "label": meta["label"],
+        "cause": meta["cause"],
+        "tool": tname[:40],
+        "count": 1,
+        "hint": _sanitize_error_hint(error_text),
+    }
+
+
+def merge_adjustments(
+    existing: object,
+    incoming: list[dict[str, object]],
+    max_items: int = 12,
+) -> list[dict[str, object]]:
+    """Merge and deduplicate adjustment records by (type, tool, hint)."""
+    merged: dict[tuple[str, str, str], dict[str, object]] = {}
+    for src in (existing if isinstance(existing, list) else []):
+        if not isinstance(src, dict) or not src.get("type"):
+            continue
+        k = (
+            str(src.get("type") or ""),
+            str(src.get("tool") or ""),
+            str(src.get("hint") or ""),
+        )
+        merged[k] = {
+            "type": k[0],
+            "label": str(src.get("label") or ADJUSTMENT_CATALOG.get(k[0], {}).get("label", k[0])),
+            "cause": str(src.get("cause") or ADJUSTMENT_CATALOG.get(k[0], {}).get("cause", "model")),
+            "tool": k[1],
+            "count": max(1, int(src.get("count") or 1)),
+            "hint": k[2],
+        }
+    for item in incoming:
+        if not isinstance(item, dict) or not item.get("type"):
+            continue
+        k = (
+            str(item.get("type") or ""),
+            str(item.get("tool") or ""),
+            str(item.get("hint") or ""),
+        )
+        if k in merged:
+            merged[k]["count"] = int(merged[k]["count"]) + max(1, int(item.get("count") or 1))
+        else:
+            merged[k] = {
+                "type": k[0],
+                "label": str(item.get("label") or ADJUSTMENT_CATALOG.get(k[0], {}).get("label", k[0])),
+                "cause": str(item.get("cause") or ADJUSTMENT_CATALOG.get(k[0], {}).get("cause", "model")),
+                "tool": k[1],
+                "count": max(1, int(item.get("count") or 1)),
+                "hint": k[2],
+            }
+    ordered = sorted(merged.values(), key=lambda x: (-int(x.get("count") or 0), str(x.get("type") or "")))
+    return ordered[:max_items]
+
+
+def backfill_task_adjustments(
+    conn: sqlite3.Connection,
+    max_conversations: int = 25,
+) -> dict[str, int]:
+    """Lazily populate extra_json['adjustments'] for historical tasks with tool errors."""
+    rows = conn.execute(
+        """
+        SELECT id, conversation_id, task_seq, started_at, ended_at, tool_error_count, extra_json
+        FROM tasks
+        WHERE tool_error_count > 0
+          AND (extra_json IS NULL OR extra_json NOT LIKE '%"adjustments_checked": true%')
+        ORDER BY id DESC
+        LIMIT 250
+        """
+    ).fetchall()
+    if not rows:
+        return {"conversations_scanned": 0, "tasks_updated": 0}
+
+    by_conv: dict[str, list[sqlite3.Row]] = {}
+    for r in rows:
+        cid = str(r["conversation_id"] or "")
+        if not cid:
+            continue
+        if cid not in by_conv and len(by_conv) >= max_conversations:
+            continue
+        by_conv.setdefault(cid, []).append(r)
+
+    brain_root = Path.home() / ".gemini" / "antigravity" / "brain"
+    tasks_updated = 0
+
+    with conn:
+        for cid, conv_tasks in by_conv.items():
+            t_path = brain_root / cid / ".system_generated" / "logs" / "transcript.jsonl"
+            err_events: list[tuple[str, dict[str, object]]] = []
+            if t_path.exists():
+                try:
+                    last_tool = ""
+                    with t_path.open("r", encoding="utf-8", errors="replace") as fh:
+                        for line in fh:
+                            line = line.strip()
+                            if not line:
+                                continue
+                            try:
+                                ev = json.loads(line)
+                            except json.JSONDecodeError:
+                                continue
+                            if not isinstance(ev, dict):
+                                continue
+                            ev_type = str(ev.get("type") or "")
+                            if ev_type == "PLANNER_RESPONSE":
+                                tcalls = ev.get("tool_calls") or []
+                                if isinstance(tcalls, list) and tcalls:
+                                    last_tc = tcalls[-1]
+                                    if isinstance(last_tc, dict):
+                                        last_tool = str(last_tc.get("name") or last_tc.get("tool_name") or last_tool)
+                            elif ev.get("tool_name") or ev.get("name"):
+                                last_tool = str(ev.get("tool_name") or ev.get("name") or last_tool)
+                            if ev.get("is_error") or ev.get("error"):
+                                ev_ts = str(ev.get("created_at") or "")
+                                rec = classify_error_event(
+                                    ev_type,
+                                    str(ev.get("error") or ev.get("content") or ""),
+                                    str(ev.get("tool_name") or last_tool),
+                                )
+                                err_events.append((ev_ts, rec))
+                except OSError:
+                    err_events = []
+
+            for tr in conv_tasks:
+                extra: dict[str, object] = {}
+                if tr["extra_json"]:
+                    try:
+                        parsed = json.loads(str(tr["extra_json"]))
+                        if isinstance(parsed, dict):
+                            extra = parsed
+                    except json.JSONDecodeError:
+                        extra = {}
+                t_start = str(tr["started_at"] or "")
+                t_end = str(tr["ended_at"] or "")
+                matched: list[dict[str, object]] = []
+                for ev_ts, rec in err_events:
+                    if ev_ts and t_start and t_end:
+                        if t_start <= ev_ts <= t_end:
+                            matched.append(rec)
+                    elif ev_ts and t_start and ev_ts >= t_start:
+                        matched.append(rec)
+                if matched:
+                    extra["adjustments"] = merge_adjustments(extra.get("adjustments"), matched)
+                extra["adjustments_checked"] = True
+                conn.execute(
+                    "UPDATE tasks SET extra_json = ? WHERE id = ?",
+                    (json.dumps(extra, ensure_ascii=False), int(tr["id"])),
+                )
+                tasks_updated += 1
+
+    return {"conversations_scanned": len(by_conv), "tasks_updated": tasks_updated}
+
+
 def to_repo_relative_path(raw_path: str, project_name: str = "") -> str:
     """Normalize Windows/POSIX paths to a short repo-relative path (max 120 chars)."""
     p = str(raw_path or "").strip().replace("\\", "/")
@@ -862,6 +1188,8 @@ def ingest_delta(
         seg_checklist_updates: list[tuple[list[dict[str, str]], str]] = []
         seg_step_records: list[dict[str, object]] = []
         seg_system_hints: list[str] = []
+        seg_adjustments: list[dict[str, object]] = []
+        last_tool_name = ""
         last_ctx_by_model: dict[str, int] = {}
         seen_models_seg: set[str] = set()
         if prev_model:
@@ -913,25 +1241,34 @@ def ingest_delta(
                 if raw_hint and any(k in raw_hint.lower() for k in ("[swarm]", "sender=", "recorded on the board", "/teamwork")):
                     seg_system_hints.append(raw_hint[:400])
 
+            if ev.get("tool_name") or ev.get("name"):
+                last_tool_name = str(ev.get("tool_name") or ev.get("name") or last_tool_name)
+
             if ev.get("is_error") or ev.get("error"):
                 tool_error_count += 1
+                seg_adjustments.append(
+                    classify_error_event(
+                        ev_type,
+                        str(ev.get("error") or ev.get("content") or ""),
+                        str(ev.get("tool_name") or last_tool_name),
+                    )
+                )
+                if last_planner_step_index is not None:
+                    conn.execute(
+                        "UPDATE steps_rollup SET tool_error = 1 "
+                        "WHERE conversation_id = ? AND task_seq = ? AND step_index = ?",
+                        (conversation_id, task_seq, last_planner_step_index),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE steps_rollup SET tool_error = 1 WHERE id = ("
+                        "SELECT id FROM steps_rollup WHERE conversation_id = ? AND task_seq = ? "
+                        "ORDER BY step_index DESC, id DESC LIMIT 1)",
+                        (conversation_id, task_seq),
+                    )
 
             # Implicit execution feedback from tool results (no raw stdout persisted)
             if ev_type in ("TOOL_RESULT", "TOOL_RESPONSE", "COMMAND_RESULT") or "result" in ev_type.lower():
-                if ev.get("is_error") or ev.get("error"):
-                    if last_planner_step_index is not None:
-                        conn.execute(
-                            "UPDATE steps_rollup SET tool_error = 1 "
-                            "WHERE conversation_id = ? AND task_seq = ? AND step_index = ?",
-                            (conversation_id, task_seq, last_planner_step_index),
-                        )
-                    else:
-                        conn.execute(
-                            "UPDATE steps_rollup SET tool_error = 1 WHERE id = ("
-                            "SELECT id FROM steps_rollup WHERE conversation_id = ? AND task_seq = ? "
-                            "ORDER BY step_index DESC, id DESC LIMIT 1)",
-                            (conversation_id, task_seq),
-                        )
                 content_str = str(ev.get("content") or "")
                 if saw_test_cmd or _TEST_CMD_RE.search(content_str):
                     if ev.get("is_error") or _FAIL_TEXT_RE.search(content_str):
@@ -1299,7 +1636,12 @@ def ingest_delta(
             "file_thrash": file_thrash,
             "committed": final_committed,
             "pool": spec.pool,
+            "adjustments_checked": True,
         }
+        if seg_adjustments or existing_extra.get("adjustments"):
+            merged_extra["adjustments"] = merge_adjustments(
+                existing_extra.get("adjustments"), seg_adjustments
+            )
         if seg_exec_mode != "single":
             merged_extra["orchestration"] = orch_info
         cum_tool_errors = tool_error_count + (

@@ -15,6 +15,30 @@
       const sec = days * 86400 + hrs * 3600 + mins * 60;
       if (sec > 0) return { reset_in_sec: sec };
     }
+    // Matches "dd/mm HH:MM" or "dd/mm/yyyy HH:MM"
+    const brDt = text.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?\s+(\d{1,2}):(\d{2})$/);
+    if (brDt) {
+      const now = new Date();
+      const dd = Number(brDt[1]);
+      const mm = Number(brDt[2]) - 1;
+      const yyyy = brDt[3] ? Number(brDt[3]) : now.getFullYear();
+      const hh = Number(brDt[4]);
+      const mi = Number(brDt[5]);
+      const target = new Date(yyyy, mm, dd, hh, mi, 0, 0);
+      if (!Number.isNaN(target.getTime())) {
+        if (!brDt[3] && target.getTime() < now.getTime() - 86400000) {
+          target.setFullYear(target.getFullYear() + 1);
+        }
+        return { reset_time: target.toISOString() };
+      }
+    }
+    // Matches ISO / datetime-local "YYYY-MM-DDTHH:MM"
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) {
+      const target = new Date(text);
+      if (!Number.isNaN(target.getTime())) {
+        return { reset_time: target.toISOString() };
+      }
+    }
     // Matches clock "16:51"
     const clockMatch = text.match(/^(\d{1,2}):(\d{2})$/);
     if (clockMatch) {
@@ -104,11 +128,39 @@
               </label>
             </div>
 
-            <label class="p-field">
-              <span>Quando reseta (opcional)</span>
-              <input id="qcal-reset-text" type="text" class="p-input" placeholder="Ex.: 3h30, 5d 12h ou 16:51…" />
-              <span class="p-subtle" style="font-size:12px">Se deixar vazio, mantém o relógio atual. Em 100%, a contagem começa sozinha no 1º uso.</span>
-            </label>
+            <div class="p-field" id="qcal-reset-box">
+              <div class="p-row-between" style="align-items:center;margin-bottom:4px">
+                <span>Quando reseta (opcional)</span>
+                <div class="p-seg" role="tablist" style="transform:scale(0.92);transform-origin:right center">
+                  <button type="button" class="active is-active" data-qcal-mode="dur">Tempo restante</button>
+                  <button type="button" data-qcal-mode="dt">Data e hora</button>
+                </div>
+              </div>
+
+              <div id="qcal-dur-row" class="p-row" style="gap:8px;align-items:flex-end">
+                <label class="p-field" id="qcal-days-wrap" style="flex:1;margin:0">
+                  <span class="p-subtle" style="font-size:11px">Dias</span>
+                  <input id="qcal-days" type="number" min="0" max="7" step="1" class="p-input tabular" placeholder="0" />
+                </label>
+                <label class="p-field" style="flex:1;margin:0">
+                  <span class="p-subtle" style="font-size:11px">Horas</span>
+                  <input id="qcal-hours" type="number" min="0" max="23" step="1" class="p-input tabular" placeholder="0" />
+                </label>
+                <label class="p-field" style="flex:1;margin:0">
+                  <span class="p-subtle" style="font-size:11px">Minutos</span>
+                  <input id="qcal-mins" type="number" min="0" max="59" step="1" class="p-input tabular" placeholder="0" />
+                </label>
+                <button type="button" id="qcal-clear-reset" class="p-btn p-btn-ghost p-btn-sm" title="Limpar horário de reset">Limpar</button>
+              </div>
+
+              <div id="qcal-dt-row" class="p-row" style="gap:8px;align-items:center" hidden>
+                <input id="qcal-reset-dt" type="datetime-local" class="p-input tabular" style="flex:1" />
+                <button type="button" id="qcal-clear-reset-dt" class="p-btn p-btn-ghost p-btn-sm" title="Limpar horário de reset">Limpar</button>
+              </div>
+
+              <input id="qcal-reset-text" type="hidden" />
+              <div id="qcal-reset-preview" class="p-subtle tabular" style="font-size:12px;margin-top:4px">Se deixar vazio, mantém o relógio atual. Em 100%, a contagem começa sozinha no 1º uso.</div>
+            </div>
           </div>
 
           <div class="p-modal-foot">
@@ -186,6 +238,80 @@
   function openAlertsDrawer(ctx) { _open(ctx.root, 'alerts-drawer-backdrop'); }
   function openHowModal(ctx) { _open(ctx.root, 'how-modal'); }
 
+  function _toLocalDatetimeInput(dt) {
+    if (!dt || Number.isNaN(dt.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+  }
+
+  function _syncQcalFromDuration(root) {
+    const core = ns.core;
+    const winType = (root.querySelector('#qcal-window') || {}).value || '5h';
+    const dEl = root.querySelector('#qcal-days');
+    const hEl = root.querySelector('#qcal-hours');
+    const mEl = root.querySelector('#qcal-mins');
+    const dtEl = root.querySelector('#qcal-reset-dt');
+    const txtEl = root.querySelector('#qcal-reset-text');
+    const prevEl = root.querySelector('#qcal-reset-preview');
+
+    const days = winType === 'weekly' ? Math.max(0, Math.min(7, Number((dEl && dEl.value) || 0))) : 0;
+    const hrs = Math.max(0, Math.min(winType === 'weekly' ? 23 : 5, Number((hEl && hEl.value) || 0)));
+    const mins = Math.max(0, Math.min(59, Number((mEl && mEl.value) || 0)));
+    const sec = days * 86400 + hrs * 3600 + mins * 60;
+
+    if (sec > 0) {
+      const target = new Date(Date.now() + sec * 1000);
+      if (dtEl) dtEl.value = _toLocalDatetimeInput(target);
+      if (txtEl) txtEl.value = core.fmtResetDuration(sec);
+      const when = core.fmtResetTarget ? core.fmtResetTarget(target.toISOString()) : '';
+      if (prevEl) prevEl.innerHTML = `Renova em: <strong style="color:var(--ink)">${core.esc(core.fmtResetDuration(sec))}</strong>${when ? ` (${core.esc(when)})` : ''}`;
+    } else {
+      if (dtEl) dtEl.value = '';
+      if (txtEl) txtEl.value = '';
+      if (prevEl) prevEl.textContent = 'Se deixar vazio, mantém o relógio atual. Em 100%, a contagem começa sozinha no 1º uso.';
+    }
+  }
+
+  function _syncQcalFromDatetime(root) {
+    const core = ns.core;
+    const winType = (root.querySelector('#qcal-window') || {}).value || '5h';
+    const dEl = root.querySelector('#qcal-days');
+    const hEl = root.querySelector('#qcal-hours');
+    const mEl = root.querySelector('#qcal-mins');
+    const dtEl = root.querySelector('#qcal-reset-dt');
+    const txtEl = root.querySelector('#qcal-reset-text');
+    const prevEl = root.querySelector('#qcal-reset-preview');
+    const raw = (dtEl && dtEl.value) || '';
+    if (!raw) {
+      if (dEl) dEl.value = '';
+      if (hEl) hEl.value = '';
+      if (mEl) mEl.value = '';
+      if (txtEl) txtEl.value = '';
+      if (prevEl) prevEl.textContent = 'Se deixar vazio, mantém o relógio atual. Em 100%, a contagem começa sozinha no 1º uso.';
+      return;
+    }
+    const target = new Date(raw);
+    if (Number.isNaN(target.getTime())) return;
+    const sec = Math.max(60, Math.round((target.getTime() - Date.now()) / 1000));
+    const days = winType === 'weekly' ? Math.floor(sec / 86400) : 0;
+    const hrs = Math.floor((sec - days * 86400) / 3600);
+    const mins = Math.floor((sec % 3600) / 60);
+    if (dEl) dEl.value = days > 0 ? String(days) : '';
+    if (hEl) hEl.value = String(hrs);
+    if (mEl) mEl.value = String(mins);
+    if (txtEl) txtEl.value = raw;
+    const when = core.fmtResetTarget ? core.fmtResetTarget(target.toISOString()) : '';
+    if (prevEl) prevEl.innerHTML = `Renova em: <strong style="color:var(--ink)">${core.esc(core.fmtResetDuration(sec))}</strong>${when ? ` (${core.esc(when)})` : ''}`;
+  }
+
+  function _updateQcalWindowFields(root) {
+    const winType = (root.querySelector('#qcal-window') || {}).value || '5h';
+    const daysWrap = root.querySelector('#qcal-days-wrap');
+    const hoursEl = root.querySelector('#qcal-hours');
+    if (daysWrap) daysWrap.hidden = winType !== 'weekly';
+    if (hoursEl) hoursEl.max = winType === 'weekly' ? '23' : '5';
+  }
+
   function openCalModal(ctx, opts) {
     const root = ctx.root;
     const core = ns.core;
@@ -203,14 +329,39 @@
       const el = root.querySelector(`#${id}`);
       if (el) el.value = v;
     };
+    const winType = o.windowType || '5h';
     setVal('qcal-pool', o.pool || 'gemini');
-    setVal('qcal-window', o.windowType || '5h');
+    setVal('qcal-window', winType);
     setVal('qcal-pct', o.currentPct !== undefined && o.currentPct !== '' ? String(o.currentPct) : '');
+    _updateQcalWindowFields(root);
+
+    // Reset mode toggle back to duration
+    root.querySelectorAll('[data-qcal-mode]').forEach((b) => {
+      const isDur = b.getAttribute('data-qcal-mode') === 'dur';
+      b.classList.toggle('active', isDur);
+      b.classList.toggle('is-active', isDur);
+    });
+    const durRow = root.querySelector('#qcal-dur-row');
+    const dtRow = root.querySelector('#qcal-dt-row');
+    if (durRow) durRow.hidden = false;
+    if (dtRow) dtRow.hidden = true;
+
     const sec = Number(o.resetSec);
     if (Number.isFinite(sec) && sec > 0) {
-      setVal('qcal-reset-text', core.fmtResetDuration(sec));
+      const days = winType === 'weekly' ? Math.floor(sec / 86400) : 0;
+      const hrs = Math.floor((sec - days * 86400) / 3600);
+      const mins = Math.floor((sec % 3600) / 60);
+      setVal('qcal-days', days > 0 ? String(days) : '');
+      setVal('qcal-hours', String(hrs));
+      setVal('qcal-mins', String(mins));
+      _syncQcalFromDuration(root);
     } else {
+      setVal('qcal-days', '');
+      setVal('qcal-hours', '');
+      setVal('qcal-mins', '');
+      setVal('qcal-reset-dt', '');
       setVal('qcal-reset-text', '');
+      _syncQcalFromDuration(root);
     }
     _open(root, 'quick-cal-backdrop');
   }
@@ -520,6 +671,30 @@
         return;
       }
 
+      const qcalModeBtn = ev.target.closest('[data-qcal-mode]');
+      if (qcalModeBtn) {
+        const mode = qcalModeBtn.getAttribute('data-qcal-mode') || 'dur';
+        root.querySelectorAll('[data-qcal-mode]').forEach((b) => {
+          const on = b === qcalModeBtn;
+          b.classList.toggle('active', on);
+          b.classList.toggle('is-active', on);
+        });
+        const durRow = root.querySelector('#qcal-dur-row');
+        const dtRow = root.querySelector('#qcal-dt-row');
+        if (durRow) durRow.hidden = mode !== 'dur';
+        if (dtRow) dtRow.hidden = mode !== 'dt';
+        return;
+      }
+
+      if (ev.target.closest('#qcal-clear-reset') || ev.target.closest('#qcal-clear-reset-dt')) {
+        ['qcal-days', 'qcal-hours', 'qcal-mins', 'qcal-reset-dt', 'qcal-reset-text'].forEach((id) => {
+          const el = root.querySelector(`#${id}`);
+          if (el) el.value = '';
+        });
+        _syncQcalFromDuration(root);
+        return;
+      }
+
       if (ev.target.closest('#qcal-save-btn') || ev.target.closest('#qcal-reset-only-btn')) {
         const resetOnly = Boolean(ev.target.closest('#qcal-reset-only-btn'));
         const accountId = (root.querySelector('#qcal-account-id') || {}).value || '';
@@ -566,6 +741,25 @@
         } finally {
           btn.disabled = false;
         }
+      }
+    });
+
+    root.addEventListener('input', (ev) => {
+      const id = ev.target && ev.target.id;
+      if (id === 'qcal-days' || id === 'qcal-hours' || id === 'qcal-mins') {
+        _syncQcalFromDuration(root);
+      } else if (id === 'qcal-reset-dt') {
+        _syncQcalFromDatetime(root);
+      }
+    });
+
+    root.addEventListener('change', (ev) => {
+      const id = ev.target && ev.target.id;
+      if (id === 'qcal-window') {
+        _updateQcalWindowFields(root);
+        _syncQcalFromDuration(root);
+      } else if (id === 'qcal-reset-dt') {
+        _syncQcalFromDatetime(root);
       }
     });
 

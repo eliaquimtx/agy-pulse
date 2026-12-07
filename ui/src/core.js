@@ -62,12 +62,58 @@
 
   function fmtResetDuration(sec) {
     const s = Math.max(0, Math.round(Number(sec) || 0));
+    if (s >= 86400) {
+      const d = Math.floor(s / 86400);
+      const h = Math.floor((s % 86400) / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      if (h > 0 && m > 0) return `${d}d ${h}h ${String(m).padStart(2, '0')}m`;
+      if (h > 0) return `${d}d ${h}h`;
+      if (m > 0) return `${d}d ${String(m).padStart(2, '0')}m`;
+      return `${d}d`;
+    }
     const h = Math.floor(s / 3600);
     const m = Math.floor((s % 3600) / 60);
     if (h <= 0 && m <= 0) return '< 1min';
     if (h <= 0) return `${m}min`;
     if (m <= 0) return `${h}h`;
     return `${h}h ${String(m).padStart(2, '0')}m`;
+  }
+
+  function fmtResetTarget(isoOrSec) {
+    let dt = null;
+    if (typeof isoOrSec === 'number' && Number.isFinite(isoOrSec) && isoOrSec > 0) {
+      dt = new Date(Date.now() + isoOrSec * 1000);
+    } else if (typeof isoOrSec === 'string' && isoOrSec.trim()) {
+      const parsed = new Date(isoOrSec);
+      if (!Number.isNaN(parsed.getTime())) dt = parsed;
+    }
+    if (!dt) return '';
+    try {
+      const now = new Date();
+      const tz = 'America/Sao_Paulo';
+      const dayFmt = new Intl.DateTimeFormat('pt-BR', { timeZone: tz, day: '2-digit', month: '2-digit', year: 'numeric' });
+      const sameDay = dayFmt.format(dt) === dayFmt.format(now);
+      if (sameDay) {
+        return new Intl.DateTimeFormat('pt-BR', {
+          timeZone: tz,
+          hour: '2-digit',
+          minute: '2-digit',
+        }).format(dt);
+      }
+      const dPart = new Intl.DateTimeFormat('pt-BR', {
+        timeZone: tz,
+        day: '2-digit',
+        month: '2-digit',
+      }).format(dt);
+      const tPart = new Intl.DateTimeFormat('pt-BR', {
+        timeZone: tz,
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(dt);
+      return `${dPart} ${tPart}`;
+    } catch (_) {
+      return '';
+    }
   }
 
   function fmtSpDateTime(iso) {
@@ -216,6 +262,7 @@
     fmtQuota,
     fmtDurationMin,
     fmtResetDuration,
+    fmtResetTarget,
     fmtSpDateTime,
     playNotificationSound,
     applyThemePreference,

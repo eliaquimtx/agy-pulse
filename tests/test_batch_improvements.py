@@ -111,3 +111,119 @@ def test_bandit_auto_profile_and_t3_guardrail_on_complex_tasks(tmp_path: Path):
         assert rec_git["recommended_model_id"] == "gemini-4-hydrogen-low"
     finally:
         conn.close()
+
+
+def test_step_advisory_does_not_escalate_light_test_step_on_t2(tmp_path: Path) -> None:
+    from core import intent
+
+    db_path = tmp_path / "telemetry.db"
+    db.init_db(db_path)
+    conn = db.connect(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO bandit_hierarchy_state
+              (scope_level, scope_key, context_bucket, tier, model_id, alpha, beta, n_samples, ewma_cost_usd, ewma_quota_5h_pct, updated_at)
+            VALUES
+              ('step_category', 'test_verify', 'all', 'T1', 'gemini-4-neon-high',   14.0, 2.0, 14, 1.20, 3.0, '2026-12-07T12:00:00Z'),
+              ('step_category', 'test_verify', 'all', 'T2', 'gemini-4-neon-medium', 12.0, 3.0, 13, 0.45, 1.2, '2026-12-07T12:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO checklist_steps
+              (conversation_id, root_task_seq, step_order, title, normalized_title, status, step_category, first_seen_at, last_updated_at)
+            VALUES
+              ('conv-test-step', 1, 1, 'Executar testes Python e Node', 'executar testes python e node', 'in_progress', 'test_verify', '2026-12-07T15:00:00Z', '2026-12-07T15:01:00Z'),
+              ('conv-test-step', 1, 2, 'Sincronizar com plugin', 'sincronizar com plugin', 'pending', 'ops', '2026-12-07T15:00:00Z', '2026-12-07T15:01:00Z')
+            """
+        )
+        conn.commit()
+        matrix = pricing.load_matrix()
+        adv = intent.evaluate_step_advisory(
+            conn,
+            matrix,
+            conversation_id="conv-test-step",
+            current_model_id="gemini-4-neon-medium",
+            context_tokens=42_000,
+            settings_cfg=settings.DEFAULT_SETTINGS,
+        )
+        assert adv is not None
+        assert adv["severity"] in ("aligned", "keep_cache")
+        assert adv["severity"] != "underpowered"
+    finally:
+        conn.close()
+
+
+def test_llm_refiner_supports_extended_cloud_providers() -> None:
+    for raw_prov, expected_prov, expected_env in (
+        ("openrouter", "openrouter", "OPENROUTER_API_KEY"),
+        ("claude", "anthropic", "ANTHROPIC_API_KEY"),
+        ("groq", "groq", "GROQ_API_KEY"),
+        ("grok", "xai", "XAI_API_KEY"),
+        ("hf", "huggingface", "HF_TOKEN"),
+    ):
+        cfg = llm_refiner._normalize_cfg(
+            {"provider": raw_prov, "endpoint": "http://127.0.0.1:11434", "model": ""}
+        )
+        assert cfg["provider"] == expected_prov
+        assert cfg["provider"] in llm_refiner.VALID_PROVIDERS
+        assert "127.0.0.1" not in cfg["endpoint"]
+        assert cfg["apiKeyEnvVar"] == expected_env
+        assert cfg["model"]
+
+
+def test_classify_error_event_and_history_adjustment_insights(tmp_path: Path) -> None:
+    from core import queries, transcript
+
+    e1 = transcript.classify_error_event(
+        "GENERIC",
+        "no edits were applied; fix these and send all the edits again:\n- edit 1: target content not found in the file",
+    )
+    assert e1["type"] == "edit_target_mismatch"
+    assert e1["cause"] == "model"
+
+    e2 = transcript.classify_error_event("GENERIC", "file does not exist")
+    assert e2["type"] == "file_not_found"
+    assert e2["cause"] == "instruction"
+
+    e3 = transcript.classify_error_event(
+        "ERROR_MESSAGE",
+        "API error (attempt 1): stream reading error: read tcp [2804:14c::1]:443: wsarecv",
+    )
+    assert e3["type"] == "network_api_error"
+    assert e3["cause"] == "infra"
+    assert "2804:14c" not in str(e3["hint"])
+
+    db_path = tmp_path / "telemetry.db"
+    db.init_db(db_path)
+    conn = db.connect(db_path)
+    try:
+        extra = json.dumps({"adjustments": [e1], "adjustments_checked": True})
+        conn.execute(
+            """
+            INSERT INTO sessions (conversation_id, account_id, project_name, last_active_at)
+            VALUES ('conv-adj', 'acc-1', 'agy-pulse', '2026-12-07T15:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO tasks
+              (conversation_id, task_seq, account_id, started_at, ended_at, duration_sec,
+               model_id, tier, task_archetype, inference_calls, tool_calls, tool_error_count,
+               usd_equivalent, extra_json)
+            VALUES
+              ('conv-adj', 1, 'acc-1', '2026-12-07T15:00:00Z', '2026-12-07T15:02:00Z', 120.0,
+               'gemini-4-neon-medium', 'T2', 'code_edit', 5, 4, 1, 0.40, ?)
+            """,
+            (extra,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    res = queries.query_tasks_explorer({"period": "30d"}, db_path=db_path)
+    ins = res["adjustment_insights"]
+    assert ins["total_adjusted_tasks"] == 1
+    assert ins["top_types"][0]["type"] == "edit_target_mismatch"
+    assert res["rows"][0]["adjustments"][0]["type"] == "edit_target_mismatch"

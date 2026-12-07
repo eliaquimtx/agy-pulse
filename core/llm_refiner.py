@@ -34,12 +34,88 @@ VALID_ARCHETYPES: tuple[str, ...] = (
 )
 VALID_SCALES: tuple[str, ...] = ("S", "M", "L", "XL")
 VALID_MODES: tuple[str, ...] = ("single", "subagent", "orchestrator", "swarm")
-VALID_PROVIDERS: tuple[str, ...] = ("ollama", "openai_compatible", "gemini_api")
+VALID_PROVIDERS: tuple[str, ...] = (
+    "ollama",
+    "gemini_api",
+    "openrouter",
+    "anthropic",
+    "groq",
+    "xai",
+    "huggingface",
+    "openai_compatible",
+)
 _PROVIDER_ALIASES: dict[str, str] = {
     "gemini": "gemini_api",
     "google": "gemini_api",
+    "claude": "anthropic",
+    "anthropic_api": "anthropic",
+    "open_router": "openrouter",
+    "open-router": "openrouter",
+    "grok": "xai",
+    "x.ai": "xai",
+    "xai_api": "xai",
+    "groq_api": "groq",
+    "hf": "huggingface",
+    "hugging_face": "huggingface",
+    "hugging-face": "huggingface",
     "openai": "openai_compatible",
     "openai-compatible": "openai_compatible",
+}
+_FIXED_ENDPOINT_PROVIDERS: frozenset[str] = frozenset(
+    {"gemini_api", "openrouter", "anthropic", "groq", "xai", "huggingface"}
+)
+_OPENAI_COMPAT_CLOUD_PROVIDERS: frozenset[str] = frozenset(
+    {"openrouter", "groq", "xai", "huggingface"}
+)
+_PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
+    "ollama": {
+        "label": "Ollama (Local)",
+        "endpoint": "http://127.0.0.1:11434",
+        "model": "qwen2.5:3b",
+        "env_var": "",
+    },
+    "gemini_api": {
+        "label": "Gemini API",
+        "endpoint": "https://generativelanguage.googleapis.com/v1beta",
+        "model": "gemini-2.5-flash",
+        "env_var": "GEMINI_API_KEY",
+    },
+    "openrouter": {
+        "label": "OpenRouter",
+        "endpoint": "https://openrouter.ai/api/v1",
+        "model": "google/gemini-2.5-flash",
+        "env_var": "OPENROUTER_API_KEY",
+    },
+    "anthropic": {
+        "label": "Claude (Anthropic)",
+        "endpoint": "https://api.anthropic.com/v1",
+        "model": "claude-haiku-4-5",
+        "env_var": "ANTHROPIC_API_KEY",
+    },
+    "groq": {
+        "label": "Groq",
+        "endpoint": "https://api.groq.com/openai/v1",
+        "model": "llama-3.1-8b-instant",
+        "env_var": "GROQ_API_KEY",
+    },
+    "xai": {
+        "label": "Grok (xAI)",
+        "endpoint": "https://api.x.ai/v1",
+        "model": "grok-3-mini",
+        "env_var": "XAI_API_KEY",
+    },
+    "huggingface": {
+        "label": "Hugging Face",
+        "endpoint": "https://router.huggingface.co/v1",
+        "model": "Qwen/Qwen2.5-7B-Instruct",
+        "env_var": "HF_TOKEN",
+    },
+    "openai_compatible": {
+        "label": "OpenAI-compatible",
+        "endpoint": "https://api.openai.com/v1",
+        "model": "gpt-4o-mini",
+        "env_var": "OPENAI_API_KEY",
+    },
 }
 
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -69,11 +145,24 @@ def _normalize_cfg(cfg: dict[str, Any] | None) -> dict[str, Any]:
     raw = cfg if isinstance(cfg, dict) else {}
     provider_raw = str(raw.get("provider") or "ollama").strip().lower()
     provider = _PROVIDER_ALIASES.get(provider_raw, provider_raw)
-    endpoint = str(raw.get("endpoint") or "http://127.0.0.1:11434").strip().rstrip("/")
-    if endpoint and "://" not in endpoint and provider in ("ollama", "openai_compatible"):
-        endpoint = f"http://{endpoint}"
-    model = str(raw.get("model") or "qwen2.5:3b").strip()
-    api_key_env_var = str(raw.get("apiKeyEnvVar") or "GEMINI_API_KEY").strip()
+    pdef = _PROVIDER_DEFAULTS.get(provider, _PROVIDER_DEFAULTS["ollama"])
+    if provider in _FIXED_ENDPOINT_PROVIDERS:
+        endpoint = pdef["endpoint"]
+    else:
+        endpoint = str(raw.get("endpoint") or pdef["endpoint"]).strip().rstrip("/")
+        if endpoint and "://" not in endpoint:
+            low_ep = endpoint.lower()
+            is_local = (
+                provider == "ollama"
+                or low_ep.startswith("127.")
+                or low_ep.startswith("localhost")
+                or low_ep.startswith("0.0.0.0")
+                or low_ep.startswith("[::1]")
+            )
+            endpoint = f"http://{endpoint}" if is_local else f"https://{endpoint}"
+    model = str(raw.get("model") or pdef["model"]).strip()
+    default_env = pdef["env_var"] or "GEMINI_API_KEY"
+    api_key_env_var = str(raw.get("apiKeyEnvVar") or default_env).strip()
     try:
         timeout_sec = float(raw.get("timeoutSec", 15.0))
     except (TypeError, ValueError):
@@ -348,12 +437,18 @@ def _join_openai_path(base: str, suffix: str) -> str:
 def _call_openai_compatible(
     cfg: dict[str, Any], system_prompt: str, user_prompt: str
 ) -> tuple[str | None, str | None]:
+    provider = cfg["provider"]
     url = _join_openai_path(cfg["endpoint"], "chat/completions")
     headers: dict[str, str] = {}
-    key_val, _, _ = _resolve_cfg_api_key(cfg)
+    key_val, key_err, _ = _resolve_cfg_api_key(cfg)
+    if provider in _OPENAI_COMPAT_CLOUD_PROVIDERS and (key_err or not key_val):
+        label = _PROVIDER_DEFAULTS.get(provider, {}).get("label", provider)
+        return None, key_err or f"API key ausente para {label}."
     if key_val:
         headers["Authorization"] = f"Bearer {key_val}"
-    payload = {
+    if provider == "openrouter":
+        headers["X-Title"] = "Agy Pulse"
+    payload: dict[str, Any] = {
         "model": cfg["model"],
         "temperature": 0.1,
         "response_format": {"type": "json_object"},
@@ -365,6 +460,11 @@ def _call_openai_compatible(
     data, err = _http_json_request(
         url, payload=payload, headers=headers, timeout_sec=cfg["timeoutSec"]
     )
+    if err and "HTTP 400" in err and provider in ("huggingface", "openai_compatible"):
+        payload.pop("response_format", None)
+        data, err = _http_json_request(
+            url, payload=payload, headers=headers, timeout_sec=cfg["timeoutSec"]
+        )
     if err or data is None:
         return None, err
     choices = data.get("choices")
@@ -375,6 +475,41 @@ def _call_openai_compatible(
             if isinstance(msg, dict) and isinstance(msg.get("content"), str):
                 return msg["content"], None
     return None, "Resposta OpenAI-compatible sem choices[0].message.content."
+
+
+def _call_anthropic(
+    cfg: dict[str, Any], system_prompt: str, user_prompt: str
+) -> tuple[str | None, str | None]:
+    api_key, key_err, _ = _resolve_cfg_api_key(cfg)
+    if key_err or not api_key:
+        return None, key_err or "API key ausente para Claude (Anthropic)."
+    url = "https://api.anthropic.com/v1/messages"
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+    }
+    payload = {
+        "model": cfg["model"],
+        "max_tokens": 512,
+        "temperature": 0.1,
+        "system": system_prompt,
+        "messages": [{"role": "user", "content": user_prompt}],
+    }
+    data, err = _http_json_request(
+        url, payload=payload, headers=headers, timeout_sec=cfg["timeoutSec"]
+    )
+    if err or data is None:
+        return None, err
+    blocks = data.get("content")
+    if isinstance(blocks, list) and blocks:
+        texts = [
+            str(b.get("text"))
+            for b in blocks
+            if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+        ]
+        if texts:
+            return "\n".join(texts), None
+    return None, "Resposta Anthropic sem content[].text."
 
 
 def _call_gemini_api(
@@ -453,7 +588,7 @@ def refine_prompt_classification(
         prompt_hash,
         provider,
         model,
-        norm_cfg["endpoint"] if provider != "gemini_api" else "gemini_api",
+        provider if provider in _FIXED_ENDPOINT_PROVIDERS else norm_cfg["endpoint"],
         str(project_name or "").strip().lower(),
     )
     now_mono = time.monotonic()
@@ -479,10 +614,12 @@ def refine_prompt_classification(
 
     if provider == "ollama":
         raw_content, call_err = _call_ollama(norm_cfg, system_prompt, user_prompt)
-    elif provider == "openai_compatible":
-        raw_content, call_err = _call_openai_compatible(norm_cfg, system_prompt, user_prompt)
-    else:
+    elif provider == "gemini_api":
         raw_content, call_err = _call_gemini_api(norm_cfg, system_prompt, user_prompt)
+    elif provider == "anthropic":
+        raw_content, call_err = _call_anthropic(norm_cfg, system_prompt, user_prompt)
+    else:
+        raw_content, call_err = _call_openai_compatible(norm_cfg, system_prompt, user_prompt)
 
     latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
     if call_err or raw_content is None:
@@ -587,6 +724,78 @@ def test_refiner_connection(cfg: dict[str, Any] | None) -> dict[str, Any]:
             "model_available": found,
             "latency_ms": latency_ms,
             "message": msg,
+        }
+
+    if provider == "anthropic":
+        api_key, key_err, key_source = _resolve_cfg_api_key(norm_cfg)
+        if key_err or not api_key:
+            return {
+                "ok": False,
+                "provider": provider,
+                "model": model,
+                "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
+                "error": key_err or "API key ausente para Claude (Anthropic).",
+            }
+        data, err = _http_json_request(
+            "https://api.anthropic.com/v1/models",
+            method="GET",
+            headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+            timeout_sec=timeout,
+        )
+        latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        if err or data is None:
+            return {
+                "ok": False,
+                "provider": provider,
+                "model": model,
+                "latency_ms": latency_ms,
+                "error": err or "Claude (Anthropic) inacessível.",
+            }
+        return {
+            "ok": True,
+            "provider": provider,
+            "model": model,
+            "latency_ms": latency_ms,
+            "message": f"Claude (Anthropic) autenticado via {key_source} ({latency_ms:.0f} ms).",
+        }
+
+    if provider in _OPENAI_COMPAT_CLOUD_PROVIDERS:
+        label = _PROVIDER_DEFAULTS.get(provider, {}).get("label", provider)
+        api_key, key_err, key_source = _resolve_cfg_api_key(norm_cfg)
+        if key_err or not api_key:
+            return {
+                "ok": False,
+                "provider": provider,
+                "model": model,
+                "latency_ms": round((time.monotonic() - t0) * 1000.0, 2),
+                "error": key_err or f"API key ausente para {label}.",
+            }
+        headers = {"Authorization": f"Bearer {api_key}"}
+        if provider == "openrouter":
+            test_url = "https://openrouter.ai/api/v1/auth/key"
+            headers["X-Title"] = "Agy Pulse"
+        elif provider == "huggingface":
+            test_url = "https://huggingface.co/api/whoami-v2"
+        else:
+            test_url = _join_openai_path(norm_cfg["endpoint"], "models")
+        data, err = _http_json_request(
+            test_url, method="GET", headers=headers, timeout_sec=timeout
+        )
+        latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        if err or data is None:
+            return {
+                "ok": False,
+                "provider": provider,
+                "model": model,
+                "latency_ms": latency_ms,
+                "error": err or f"{label} inacessível.",
+            }
+        return {
+            "ok": True,
+            "provider": provider,
+            "model": model,
+            "latency_ms": latency_ms,
+            "message": f"{label} autenticado via {key_source} ({latency_ms:.0f} ms).",
         }
 
     if provider == "openai_compatible":

@@ -44,6 +44,32 @@ _FILE_REF_RE = re.compile(
     re.IGNORECASE,
 )
 _TIER_RANK: dict[str, int] = {"T4": 1, "T3": 2, "T2": 3, "T1": 4}
+_LIGHT_STEP_CATS: frozenset[str] = frozenset({"test_verify", "git_release", "docs", "chat", "ops"})
+_HIGH_STAKES_STEP_CATS: frozenset[str] = frozenset({"plan_design", "debug_fix", "db_schema", "security_audit", "backend_logic"})
+
+
+def _recent_conversation_failures(
+    conn: sqlite3.Connection,
+    conversation_id: str,
+    minutes: int = 30,
+) -> int:
+    cid = (conversation_id or "").strip()
+    if not cid:
+        return 0
+    try:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS n
+            FROM tasks
+            WHERE conversation_id = ?
+              AND LOWER(COALESCE(outcome, '')) IN ('error', 'retry', 'aborted', 'failed')
+              AND started_at >= datetime('now', ?)
+            """,
+            (cid, f"-{max(1, int(minutes))} minutes"),
+        ).fetchone()
+        return int(row["n"] or 0) if row is not None else 0
+    except sqlite3.Error:
+        return 0
 _ARCHETYPE_LABELS_PT: dict[str, str] = {
     "code_edit": "edição de código",
     "debug": "depuração",
@@ -319,6 +345,8 @@ def evaluate_live_advisory(
     curr_name = _human_model_name(curr_spec.model_id)
     arch_lbl = _human_archetype_pt(archetype)
 
+    recent_failures = _recent_conversation_failures(conn, conversation_id, minutes=30)
+
     if over_compact:
         severity = "compact_handoff"
         action_reason = (
@@ -328,13 +356,31 @@ def evaluate_live_advisory(
         should_notify = notif_mode != "off"
     elif not same_model and curr_rank > 0 and rec_rank > 0:
         if rec_rank > curr_rank and (rec_rank - curr_rank >= 1):
-            # Under-powered model risking Small Model Retry Tax
-            severity = "underpowered"
-            action_reason = (
-                f"Para {arch_lbl}, {curr_name} tem mais risco de retrabalho. "
-                f"Prefira {rec_name}."
+            tier_gap = rec_rank - curr_rank
+            light_chat = archetype in ("chat", "ops") and curr_spec.tier in ("T1", "T2")
+            marginal_warm = (
+                warm_cache
+                and tier_gap == 1
+                and recent_failures == 0
+                and archetype not in ("plan", "debug")
             )
-            should_notify = notif_mode != "off"
+            if light_chat:
+                severity = "aligned"
+                should_notify = False
+            elif marginal_warm:
+                severity = "keep_cache"
+                action_reason = (
+                    f"Chat aquecido ({context_tokens // 1000}k) — mantenha {curr_name} "
+                    f"sem interromper a tarefa (para novas tarefas de {arch_lbl}, prefira {rec_name})."
+                )
+                should_notify = False
+            else:
+                severity = "underpowered"
+                action_reason = (
+                    f"Para {arch_lbl}, {curr_name} tem mais risco de retrabalho. "
+                    f"Prefira {rec_name}."
+                )
+                should_notify = notif_mode != "off"
         elif curr_rank > rec_rank:
             if warm_cache and notif_mode != "always":
                 severity = "keep_cache"
@@ -573,14 +619,33 @@ def evaluate_step_advisory(
     rec_rank = _TIER_RANK.get(rec_spec.tier, 0)
     same_model = curr_spec.model_id == rec_spec.model_id
 
-    # Lookup observed per-step USD for current & recommended models from rankings
+    # Lookup observed per-step USD & success rate for current & recommended models from rankings
     rankings = rec.get("rankings") if isinstance(rec.get("rankings"), list) else []
     curr_unit_usd = 0.0
     rec_unit_usd = float(rec.get("estimated_unit_usd") or 0.0)
+    curr_sr_pct: float | None = None
+    rec_sr_pct: float | None = None
     for r in rankings:
-        if isinstance(r, dict) and str(r.get("model_id") or "").lower() == curr_spec.model_id:
+        if not isinstance(r, dict):
+            continue
+        mid_r = str(r.get("model_id") or "").lower()
+        sr_val = r.get("success_rate_pct")
+        if mid_r == curr_spec.model_id:
             curr_unit_usd = float(r.get("unit_usd") or 0.0)
-            break
+            if sr_val is not None:
+                curr_sr_pct = float(sr_val)
+        if mid_r == rec_spec.model_id and sr_val is not None:
+            rec_sr_pct = float(sr_val)
+
+    sr_gap_pp = (
+        round(rec_sr_pct - curr_sr_pct, 1)
+        if (rec_sr_pct is not None and curr_sr_pct is not None)
+        else 0.0
+    )
+    recent_failures = _recent_conversation_failures(conn, conversation_id, minutes=30)
+    curr_name = _human_model_name(curr_spec.model_id)
+    rec_name = _human_model_name(rec_spec.model_id)
+    step_in_progress = str(active_step.get("status") or "").lower() == "in_progress"
 
     kv = compute_kv_cache_breakeven(
         context_tokens=context_tokens,
@@ -595,7 +660,7 @@ def evaluate_step_advisory(
     severity = "aligned"
     should_notify = False
     action_reason = (
-        f"Passo atual \"{step_title}\" ({step_label}): {curr_spec.model_id} está alinhado "
+        f"Passo atual \"{step_title}\" ({step_label}): {curr_name} está alinhado "
         f"({rem_steps} passo(s) restante(s))."
     )
 
@@ -603,22 +668,55 @@ def evaluate_step_advisory(
         severity = "compact_handoff"
         action_reason = (
             f"Contexto em {context_tokens // 1000}k no passo \"{step_title}\" ({step_label}). "
-            f"Abra Novo Chat com {rec_spec.model_id} ({rec_spec.tier}) para os {rem_steps} passo(s) restantes."
+            f"Abra Novo Chat com {rec_name} para os {rem_steps} passo(s) restantes."
         )
         should_notify = notif_mode != "off"
     elif not same_model and curr_rank > 0 and rec_rank > 0:
         if rec_rank > curr_rank:
-            severity = "underpowered"
-            action_reason = (
-                f"Passo \"{step_title}\" ({step_label}): {curr_spec.model_id} ({curr_spec.tier}) "
-                f"tem risco de retries; recomendado escalar para {rec_spec.model_id} ({rec_spec.tier})."
-            )
-            should_notify = notif_mode != "off"
+            # Guardrail: never suggest stopping an active light step (e.g. tests/git/docs) running on T2 to escalate to T1,
+            # and never interrupt a mid-flight T2 step without real failures or a large accuracy gap on a high-stakes step.
+            tier_gap = rec_rank - curr_rank
+            if step_cat in _LIGHT_STEP_CATS and curr_spec.tier in ("T1", "T2"):
+                severity = "aligned"
+                should_notify = False
+            elif tier_gap == 1 and recent_failures == 0 and not (
+                step_cat in _HIGH_STAKES_STEP_CATS and sr_gap_pp >= 10.0 and context_tokens < 60_000
+            ):
+                severity = "keep_cache" if context_tokens >= 25_000 else "aligned"
+                action_reason = (
+                    f"Passo \"{step_title}\" ({step_label}): mantenha {curr_name} em andamento "
+                    f"(trocar no meio do passo desperdiça cache sem ganho claro; se travar, suba para {rec_name})."
+                )
+                should_notify = False
+            elif curr_spec.tier == "T3" and recent_failures == 0 and step_cat not in _HIGH_STAKES_STEP_CATS and sr_gap_pp < 10.0:
+                severity = "aligned"
+                should_notify = False
+            else:
+                severity = "underpowered"
+                reason_hint = (
+                    f"{recent_failures} falha(s) recente(s) neste chat"
+                    if recent_failures >= 1
+                    else f"diferença estimada de +{sr_gap_pp:.0f} pp no acerto de 1ª"
+                    if sr_gap_pp >= 10.0
+                    else "alta complexidade para o modelo atual"
+                )
+                action_reason = (
+                    f"Passo \"{step_title}\" ({step_label}): {curr_name} ({reason_hint}); "
+                    f"considere continuar com {rec_name}."
+                )
+                should_notify = notif_mode != "off"
         elif curr_rank > rec_rank:
-            if bool(kv["worth_switching"]) and bool(viterbi_plan.get("should_switch_now")):
+            if rem_steps <= 1 and step_in_progress:
+                severity = "keep_cache"
+                action_reason = (
+                    f"Último passo \"{step_title}\" em andamento — finalize com {curr_name} "
+                    f"sem interromper o fluxo."
+                )
+                should_notify = False
+            elif bool(kv["worth_switching"]) and bool(viterbi_plan.get("should_switch_now")):
                 severity = "overkill"
                 action_reason = (
-                    f"Passo \"{step_title}\" ({step_label}): trocar para {rec_spec.model_id} ({rec_spec.tier}) "
+                    f"Passo \"{step_title}\" ({step_label}): trocar para {rec_name} "
                     f"economiza ~${float(kv['estimated_savings_usd']):.2f} nos {rem_steps} passo(s) restantes "
                     f"(acima do cache miss ~${float(kv['cache_miss_usd']):.2f})."
                 )
@@ -626,10 +724,10 @@ def evaluate_step_advisory(
             else:
                 severity = "keep_cache"
                 action_reason = (
-                    f"Passo \"{step_title}\" ({step_label}): mantenha {curr_spec.model_id} — "
+                    f"Passo \"{step_title}\" ({step_label}): mantenha {curr_name} — "
                     f"cache miss (~${float(kv['cache_miss_usd']):.2f} em {context_tokens // 1000}k) "
                     f"supera a economia est. (${float(kv['estimated_savings_usd']):.2f}) nos {rem_steps} passo(s) restantes "
-                    f"(próximo chat limpo: {rec_spec.model_id})."
+                    f"(próximo chat limpo: {rec_name})."
                 )
                 should_notify = False
 

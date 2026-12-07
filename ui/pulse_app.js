@@ -84,6 +84,12 @@
 
   function _fmtSecShort(sec) {
     const s = Math.max(0, Math.round(Number(sec) || 0));
+    if (s >= 86400) {
+      const d = Math.floor(s / 86400);
+      const h = Math.floor((s % 86400) / 3600);
+      if (h > 0) return `${d}d ${h}h`;
+      return `${d}d`;
+    }
     const h = Math.floor(s / 3600);
     const m = Math.floor((s % 3600) / 60);
     if (h <= 0 && m <= 0) return '< 1min';
@@ -107,9 +113,15 @@
     const sec = Number(win.reset_remaining_sec);
     if (Number.isFinite(sec) && sec > 0) {
       const tone = sec <= 1800 ? 'ok' : 'neutral';
-      return { text: `Renova em ${_fmtSecShort(sec)}`, tone, awaiting: false };
+      const core = ns.core;
+      const targetIso = win.reset_time || win.reset_at || null;
+      const when = core && core.fmtResetTarget
+        ? core.fmtResetTarget(targetIso || sec)
+        : '';
+      const base = `Renova em ${_fmtSecShort(sec)}`;
+      return { text: when ? `${base} (${when})` : base, tone, awaiting: false };
     }
-    if (win.reset_at) {
+    if (win.reset_at || win.reset_time) {
       return { text: 'Renovação iminente', tone: 'ok', awaiting: false };
     }
     return { text: 'A calibrar', tone: 'neutral', awaiting: false };
@@ -697,12 +709,58 @@
 
   function fmtResetDuration(sec) {
     const s = Math.max(0, Math.round(Number(sec) || 0));
+    if (s >= 86400) {
+      const d = Math.floor(s / 86400);
+      const h = Math.floor((s % 86400) / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      if (h > 0 && m > 0) return `${d}d ${h}h ${String(m).padStart(2, '0')}m`;
+      if (h > 0) return `${d}d ${h}h`;
+      if (m > 0) return `${d}d ${String(m).padStart(2, '0')}m`;
+      return `${d}d`;
+    }
     const h = Math.floor(s / 3600);
     const m = Math.floor((s % 3600) / 60);
     if (h <= 0 && m <= 0) return '< 1min';
     if (h <= 0) return `${m}min`;
     if (m <= 0) return `${h}h`;
     return `${h}h ${String(m).padStart(2, '0')}m`;
+  }
+
+  function fmtResetTarget(isoOrSec) {
+    let dt = null;
+    if (typeof isoOrSec === 'number' && Number.isFinite(isoOrSec) && isoOrSec > 0) {
+      dt = new Date(Date.now() + isoOrSec * 1000);
+    } else if (typeof isoOrSec === 'string' && isoOrSec.trim()) {
+      const parsed = new Date(isoOrSec);
+      if (!Number.isNaN(parsed.getTime())) dt = parsed;
+    }
+    if (!dt) return '';
+    try {
+      const now = new Date();
+      const tz = 'America/Sao_Paulo';
+      const dayFmt = new Intl.DateTimeFormat('pt-BR', { timeZone: tz, day: '2-digit', month: '2-digit', year: 'numeric' });
+      const sameDay = dayFmt.format(dt) === dayFmt.format(now);
+      if (sameDay) {
+        return new Intl.DateTimeFormat('pt-BR', {
+          timeZone: tz,
+          hour: '2-digit',
+          minute: '2-digit',
+        }).format(dt);
+      }
+      const dPart = new Intl.DateTimeFormat('pt-BR', {
+        timeZone: tz,
+        day: '2-digit',
+        month: '2-digit',
+      }).format(dt);
+      const tPart = new Intl.DateTimeFormat('pt-BR', {
+        timeZone: tz,
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(dt);
+      return `${dPart} ${tPart}`;
+    } catch (_) {
+      return '';
+    }
   }
 
   function fmtSpDateTime(iso) {
@@ -851,6 +909,7 @@
     fmtQuota,
     fmtDurationMin,
     fmtResetDuration,
+    fmtResetTarget,
     fmtSpDateTime,
     playNotificationSound,
     applyThemePreference,
@@ -1319,10 +1378,9 @@
       const raw5hPct = win5h.raw_estimated_remaining_pct != null ? Number(win5h.raw_estimated_remaining_pct) : pct5h;
       const tone5h = blockedByWeekly ? 'danger' : (rwInfo.tone === 'danger' ? 'danger' : rwInfo.tone === 'warn' ? 'warn' : _toneClass(pct5h));
       const note = _accountNote(isActive, pct5h, win5h, rwInfo, reset5h);
-      const resetClock = win5h.reset_time ? _fmtClock(win5h.reset_time) : '';
       const reset5hText = blockedByWeekly
         ? `5h: ${Number.isFinite(raw5hPct) ? `${Math.round(raw5hPct)}%` : '—'} (bloq. semanal)`
-        : (resetClock && !reset5h.awaiting ? `${reset5h.text} (${resetClock})` : reset5h.text);
+        : reset5h.text;
       const w5Fill = tone5h === 'danger' ? 'var(--danger)' : tone5h === 'warn' ? 'var(--warn)' : 'var(--ok)';
       const wkFill = Number.isFinite(pctW) && pctW <= 0 ? 'var(--danger)' : (isActive ? 'var(--brand)' : 'var(--ok)');
 
@@ -1386,12 +1444,63 @@
     }).join('');
 
     if (summaryEl) {
-      const combH = Number(autonomy.combined_5h_hours || 0);
+      // Compute live remaining autonomy across non-blocked accounts for the selected pool
+      const activeWins = core.getAccountQuotaWindows(globalState, activeId, pool);
+      const activePct5h = activeWins.win5h && activeWins.win5h.estimated_remaining_pct != null
+        ? Number(activeWins.win5h.estimated_remaining_pct)
+        : NaN;
+      const activeRw = predRunway[pool] || null;
+      const activeExhaustMin = activeRw ? Number(activeRw.exhaust_minutes_p50 || 0) : 0;
+
+      // Estimate current burn rate (% of 5h pool per hour) from live runway or historical average
+      let burnPctPerHour = 0;
+      if (activeExhaustMin > 0 && Number.isFinite(activePct5h) && activePct5h > 0) {
+        burnPctPerHour = activePct5h / (activeExhaustMin / 60);
+      } else {
+        const byAcc = (autonomy && autonomy.by_account) || {};
+        const histHours = [];
+        Object.values(byAcc).forEach((st) => {
+          const pSt = st && st.by_pool && st.by_pool[pool];
+          const hVal = Number((pSt && pSt.avg_5h_hours) || (st && st.avg_5h_hours) || 0);
+          if (hVal > 0.25 && hVal <= 24) histHours.push(hVal);
+        });
+        const avgCycleH = histHours.length
+          ? histHours.reduce((a, b) => a + b, 0) / histHours.length
+          : 5.0;
+        burnPctPerHour = 100 / Math.max(0.5, avgCycleH);
+      }
+      burnPctPerHour = Math.max(4, Math.min(200, burnPctPerHour));
+
+      let liveHoursTotal = 0;
+      let availableAccounts = 0;
+      accounts.forEach((acc) => {
+        const aid = acc.id || acc.account_id || '';
+        const isAct = aid === activeId || Boolean(acc.is_active);
+        const w = core.getAccountQuotaWindows(globalState, aid, pool);
+        const w5 = w.win5h || {};
+        const wW = w.winWeekly || {};
+        const p5 = w5.estimated_remaining_pct != null ? Number(w5.estimated_remaining_pct) : NaN;
+        const pW = wW.estimated_remaining_pct != null ? Number(wW.estimated_remaining_pct) : NaN;
+        const blocked = Boolean(w5.blocked_by_weekly) || (Number.isFinite(pW) && pW <= 0);
+        if (blocked || !Number.isFinite(p5) || p5 <= 0) return;
+        availableAccounts += 1;
+        if (isAct && activeExhaustMin > 0) {
+          liveHoursTotal += Math.min(24, activeExhaustMin / 60);
+        } else {
+          liveHoursTotal += Math.min(24, p5 / burnPctPerHour);
+        }
+      });
+
       const chatsNow = Number(conc.total_active_primary || 1);
-      const combTxt = combH > 0 ? `~${core.fmtDurationMin(combH * 60)} livres` : `${accounts.length} contas monitoradas`;
-      const paceColor = chatsNow >= 3 ? 'var(--warn)' : 'var(--ok)';
-      const paceLabel = chatsNow >= 3 ? `Ritmo intenso (${chatsNow} chats ativos)` : `Ritmo estável (${chatsNow} chat${chatsNow > 1 ? 's' : ''} ativo${chatsNow > 1 ? 's' : ''})`;
-      summaryEl.innerHTML = `Autonomia total combinada no ritmo de hoje: <strong style="color:var(--ink)">${core.esc(combTxt)}</strong> · <span style="color:${paceColor};font-weight:600">${core.esc(paceLabel)}</span>`;
+      const accCountTxt = `${availableAccounts} de ${accounts.length} conta${accounts.length === 1 ? '' : 's'} livre${availableAccounts === 1 ? '' : 's'}`;
+      const combTxt = availableAccounts > 0
+        ? `~${core.fmtDurationMin(liveHoursTotal * 60)} livres (${accCountTxt})`
+        : `0min livres (todas bloqueadas ou esgotadas)`;
+      const paceColor = availableAccounts === 0 ? 'var(--danger)' : chatsNow >= 3 ? 'var(--warn)' : 'var(--ok)';
+      const paceLabel = chatsNow >= 3
+        ? `Ritmo intenso (${chatsNow} chats ativos)`
+        : `Ritmo estável (${chatsNow} chat${chatsNow > 1 ? 's' : ''} ativo${chatsNow > 1 ? 's' : ''})`;
+      summaryEl.innerHTML = `Autonomia livre agora (${core.esc(_poolLabel(pool))}): <strong style="color:var(--ink)">${core.esc(combTxt)}</strong> · <span style="color:${paceColor};font-weight:600">${core.esc(paceLabel)}</span>`;
     }
   }
 
@@ -3015,6 +3124,15 @@
       '      <div id="hist-chart-fp-trend"></div>' +
       '    </div>' +
       '  </div>' +
+      '  <div id="hist-adj-insights-wrap" hidden>' +
+      '    <details class="p-sub" id="hist-adj-details" style="padding:10px 12px">' +
+      '      <summary class="p-row-between" style="cursor:pointer;user-select:none;font-size:12.5px;list-style:none">' +
+      '        <span class="p-row" style="gap:8px"><strong>Ajustes e erros mais comuns</strong><span class="p-subtle" id="hist-adj-summary-text"></span></span>' +
+      '        <span class="p-row" id="hist-adj-cause-pills" style="gap:6px;flex-wrap:wrap"></span>' +
+      '      </summary>' +
+      '      <div id="hist-adj-body" class="p-stack-sm" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)"></div>' +
+      '    </details>' +
+      '  </div>' +
       '  <div class="p-grid-6">' +
       '    <select class="p-select" id="hist-filter-account" aria-label="Filtrar por conta"><option value="">Todas as contas</option></select>' +
       '    <select class="p-select" id="hist-filter-project" aria-label="Filtrar por projeto"><option value="">Todos os projetos</option></select>' +
@@ -3403,6 +3521,85 @@
     }
   }
 
+  function _causePillClass(cause) {
+    if (cause === 'instruction') return 'p-pill p-pill-pred';
+    if (cause === 'infra') return 'p-pill p-pill-neutral';
+    if (cause === 'environment') return 'p-pill p-pill-brand';
+    return 'p-pill p-pill-warn';
+  }
+
+  function _renderTaskAdjustmentsHtml(adjs) {
+    if (!Array.isArray(adjs) || !adjs.length) return '';
+    return (
+      '<div class="p-stack-xs" style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--line)">' +
+      '  <div class="p-subtle" style="font-size:11.5px;font-weight:600">O que causou o ajuste</div>' +
+      adjs.map(function (a) {
+        var cnt = Number(a.count || 1);
+        var toolPart = a.tool ? (' · <span class="p-subtle">' + core.esc(a.tool) + '</span>') : '';
+        var hintPart = a.hint ? ('<div class="p-subtle" style="font-size:11.5px;margin-top:2px;word-break:break-word">' + core.esc(a.hint) + '</div>') : '';
+        var tipPart = a.tip ? ('<div class="p-muted" style="font-size:11px;margin-top:2px">Dica: ' + core.esc(a.tip) + '</div>') : '';
+        return (
+          '<div style="padding:5px 0;border-top:1px solid var(--line)">' +
+          '  <div class="p-row-between" style="gap:8px;flex-wrap:wrap;font-size:12px">' +
+          '    <span><strong>' + core.esc(a.label || a.type || 'Ajuste') + '</strong>' + (cnt > 1 ? (' <span class="p-subtle">×' + cnt + '</span>') : '') + toolPart + '</span>' +
+          '    <span class="' + _causePillClass(a.cause) + '" style="font-size:11px">' + core.esc(a.cause_label || 'Modelo') + '</span>' +
+          '  </div>' +
+          hintPart + tipPart +
+          '</div>'
+        );
+      }).join('') +
+      '</div>'
+    );
+  }
+
+  function _renderAdjustmentInsightsPanel(root, insights) {
+    var wrap = root.querySelector('#hist-adj-insights-wrap');
+    if (!wrap) return;
+    var ins = insights || {};
+    var topTypes = Array.isArray(ins.top_types) ? ins.top_types : [];
+    var byCause = Array.isArray(ins.by_cause) ? ins.by_cause : [];
+    var totalTasks = Number(ins.total_adjusted_tasks || 0);
+    var totalOcc = Number(ins.total_occurrences || 0);
+    if (!topTypes.length || totalTasks <= 0) {
+      wrap.hidden = true;
+      return;
+    }
+    wrap.hidden = false;
+    var sumEl = root.querySelector('#hist-adj-summary-text');
+    if (sumEl) {
+      sumEl.textContent = totalTasks + ' tarefa(s) com ajuste · ' + totalOcc + ' ocorrência(s) — clique para ver causas e dicas';
+    }
+    var pillsEl = root.querySelector('#hist-adj-cause-pills');
+    if (pillsEl) {
+      pillsEl.innerHTML = byCause.map(function (c) {
+        return '<span class="' + _causePillClass(c.cause) + '" style="font-size:11px">' + core.esc(c.label) + ': ' + Math.round(Number(c.pct || 0)) + '%</span>';
+      }).join('');
+    }
+    var bodyEl = root.querySelector('#hist-adj-body');
+    if (bodyEl) {
+      var maxCnt = Math.max.apply(null, topTypes.map(function (x) { return Number(x.count || 0); }).concat([1]));
+      bodyEl.innerHTML = topTypes.map(function (it) {
+        var cnt = Number(it.count || 0);
+        var pctBar = Math.max(4, Math.round((cnt / maxCnt) * 100));
+        var barColor = it.cause === 'instruction' ? 'var(--pred)' : (it.cause === 'infra' ? 'var(--ink-3)' : (it.cause === 'environment' ? 'var(--brand)' : 'var(--warn)'));
+        var hints = Array.isArray(it.sample_hints) && it.sample_hints.length
+          ? '<div class="p-subtle" style="font-size:11px;margin-top:2px">Ex.: ' + core.esc(it.sample_hints[0]) + '</div>'
+          : '';
+        return (
+          '<div class="p-stack-xs" style="padding:6px 8px;border-radius:6px;background:var(--surface-1)">' +
+          '  <div class="p-row-between" style="gap:8px;flex-wrap:wrap;font-size:12px">' +
+          '    <span class="p-row" style="gap:6px;flex-wrap:wrap"><strong>' + core.esc(it.label) + '</strong><span class="' + _causePillClass(it.cause) + '" style="font-size:10.5px">' + core.esc(it.cause_label) + '</span></span>' +
+          '    <span class="tabular p-muted"><strong>' + cnt + 'x</strong> · ' + Number(it.tasks_affected || 0) + ' tarefa(s) (' + Number(it.pct_of_adjusted || 0).toFixed(0) + '%)</span>' +
+          '  </div>' +
+          '  <div style="height:5px;border-radius:999px;background:var(--surface-2);overflow:hidden"><div style="height:100%;width:' + pctBar + '%;background:' + barColor + ';border-radius:999px"></div></div>' +
+          '  <div class="p-muted" style="font-size:11.5px">' + core.esc(it.tip || '') + '</div>' +
+          hints +
+          '</div>'
+        );
+      }).join('');
+    }
+  }
+
   function _renderGroupDetailHtml(g) {
     var steps = Array.isArray(g.checklist_steps) ? g.checklist_steps : [];
     var unassigned = Array.isArray(g.unassigned_tasks) ? g.unassigned_tasks : [];
@@ -3467,8 +3664,10 @@
         '</div>' + unassigned.map(function (ut) { return _renderMiniTaskRow(ut); }).join('') + '</div>';
     }
 
+    var adjsHtml = _renderTaskAdjustmentsHtml(g.adjustments);
+
     return '<tr class="hist-detail-row"><td colspan="6" style="background:var(--surface-1);padding:10px 14px 12px 28px">' +
-      metaHtml + stepsHtml + unassignedHtml +
+      metaHtml + adjsHtml + stepsHtml + unassignedHtml +
       '</td></tr>';
   }
 
@@ -3522,6 +3721,7 @@
       '      <span>Erros de ferramenta: <strong>' + errs + '</strong></span>' +
       (rate > 0 ? ('<span>Conversão atual: <strong>~$' + rate.toFixed(2) + ' / 1% cota 5h</strong></span>') : '') +
       '    </div>' +
+      _renderTaskAdjustmentsHtml(t.adjustments) +
       '  </div>' +
       '</td></tr>'
     );
@@ -3658,6 +3858,7 @@
     if (chartsExpanded) {
       _renderExpandedCharts(root, rawRows);
     }
+    _renderAdjustmentInsightsPanel(root, ex.adjustment_insights);
 
     var sub = root.querySelector('#hist-table-sub');
     if (sub) {
@@ -3771,7 +3972,7 @@
       '        <select id="contas-quick-pool" class="p-select" aria-label="Pool"><option value="gemini">Pool: Gemini</option><option value="claude_gpt">Pool: Claude / GPT</option></select>' +
       '        <select id="contas-quick-win" class="p-select" aria-label="Ciclo"><option value="5h">Ciclo de 5h</option><option value="weekly">Semanal</option></select>' +
       '        <input id="contas-quick-pct" class="p-input tabular" style="width:82px" type="number" min="0" max="100" placeholder="%" aria-label="Percentual atual" />' +
-      '        <input id="contas-quick-reset" class="p-input" style="width:170px" type="text" placeholder="Reset: 3h30 ou 16:51…" aria-label="Quando reseta" />' +
+      '        <input id="contas-quick-reset" class="p-input" style="width:190px" type="text" placeholder="Reset: 5d 12h ou 13/12 11:49…" aria-label="Quando reseta" />' +
       '        <button type="button" id="contas-quick-save" class="p-btn p-btn-primary p-btn-sm">Registrar %</button>' +
       '      </div>' +
       '      <button type="button" class="p-btn p-btn-warn p-btn-sm" id="contas-exhaust-btn">Cota acabou → Trocar</button>' +
@@ -4982,7 +5183,7 @@
       '      </div>' +
       '    </div>' +
       '    <div class="p-grid-2" style="gap:10px">' +
-      '      <label class="p-field"><span>Provedor</span><select class="p-select" id="set-refiner-provider" aria-label="Provedor"><option value="ollama">Ollama (Local)</option><option value="gemini_api">Gemini API</option><option value="openai_compatible">OpenAI-compatible</option></select></label>' +
+      '      <label class="p-field"><span>Provedor</span><select class="p-select" id="set-refiner-provider" aria-label="Provedor"><option value="ollama">Ollama (Local)</option><option value="gemini_api">Gemini API (Google)</option><option value="openrouter">OpenRouter</option><option value="anthropic">Claude (Anthropic)</option><option value="groq">Groq</option><option value="xai">Grok (xAI)</option><option value="huggingface">Hugging Face</option><option value="openai_compatible">OpenAI-compatible</option></select></label>' +
       '      <label class="p-field"><span>Modelo</span><div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" style="flex:1" placeholder="qwen2.5:1.5b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div></label>' +
       '      <label class="p-field" id="set-refiner-endpoint-wrap"><span>Endereço (Ollama / OpenAI-compatible)</span><input class="p-input" id="set-refiner-endpoint" placeholder="127.0.0.1:11434" aria-label="Endereço" /></label>' +
       '      <div class="p-field" id="set-refiner-apikey-wrap" style="grid-column:1 / -1;display:none">' +
@@ -5020,10 +5221,110 @@
     );
   }
 
+  var REFINER_PROVIDERS = {
+    ollama: {
+      label: 'Ollama (Local)',
+      needsEndpoint: true,
+      needsKey: false,
+      defaultModel: 'qwen2.5:1.5b',
+      endpointPlaceholder: '127.0.0.1:11434',
+      envVar: '',
+      keyPlaceholder: ''
+    },
+    gemini_api: {
+      label: 'Gemini API',
+      needsEndpoint: false,
+      needsKey: true,
+      defaultModel: 'gemini-2.5-flash',
+      endpointPlaceholder: '',
+      envVar: 'GEMINI_API_KEY',
+      keyPlaceholder: 'Cole sua chave Gemini API (ex: AIza...)'
+    },
+    openrouter: {
+      label: 'OpenRouter',
+      needsEndpoint: false,
+      needsKey: true,
+      defaultModel: 'google/gemini-2.5-flash',
+      endpointPlaceholder: '',
+      envVar: 'OPENROUTER_API_KEY',
+      keyPlaceholder: 'Cole sua chave OpenRouter (ex: sk-or-...)'
+    },
+    anthropic: {
+      label: 'Claude (Anthropic)',
+      needsEndpoint: false,
+      needsKey: true,
+      defaultModel: 'claude-haiku-4-5',
+      endpointPlaceholder: '',
+      envVar: 'ANTHROPIC_API_KEY',
+      keyPlaceholder: 'Cole sua chave Anthropic (ex: sk-ant-...)'
+    },
+    groq: {
+      label: 'Groq',
+      needsEndpoint: false,
+      needsKey: true,
+      defaultModel: 'llama-3.1-8b-instant',
+      endpointPlaceholder: '',
+      envVar: 'GROQ_API_KEY',
+      keyPlaceholder: 'Cole sua chave Groq (ex: gsk_...)'
+    },
+    xai: {
+      label: 'Grok (xAI)',
+      needsEndpoint: false,
+      needsKey: true,
+      defaultModel: 'grok-3-mini',
+      endpointPlaceholder: '',
+      envVar: 'XAI_API_KEY',
+      keyPlaceholder: 'Cole sua chave xAI (ex: xai-...)'
+    },
+    huggingface: {
+      label: 'Hugging Face',
+      needsEndpoint: false,
+      needsKey: true,
+      defaultModel: 'Qwen/Qwen2.5-7B-Instruct',
+      endpointPlaceholder: '',
+      envVar: 'HF_TOKEN',
+      keyPlaceholder: 'Cole seu token Hugging Face (ex: hf_...)'
+    },
+    openai_compatible: {
+      label: 'OpenAI-compatible',
+      needsEndpoint: true,
+      needsKey: true,
+      keyOptional: true,
+      defaultModel: 'gpt-4o-mini',
+      endpointPlaceholder: 'api.openai.com/v1',
+      envVar: 'OPENAI_API_KEY',
+      keyPlaceholder: 'Cole sua API key (fica oculta após salvar)'
+    }
+  };
+
+  function _normalizeProviderId(raw) {
+    var p = String(raw || 'ollama').trim().toLowerCase();
+    if (p === 'gemini' || p === 'google') return 'gemini_api';
+    if (p === 'claude' || p === 'anthropic_api') return 'anthropic';
+    if (p === 'open_router' || p === 'open-router') return 'openrouter';
+    if (p === 'grok' || p === 'x.ai' || p === 'xai_api') return 'xai';
+    if (p === 'groq_api') return 'groq';
+    if (p === 'hf' || p === 'hugging_face' || p === 'hugging-face') return 'huggingface';
+    if (p === 'openai' || p === 'openai-compatible') return 'openai_compatible';
+    return REFINER_PROVIDERS[p] ? p : 'ollama';
+  }
+
+  function _isDefaultModelName(modelStr) {
+    var cur = String(modelStr || '').trim().toLowerCase();
+    if (!cur) return true;
+    var keys = Object.keys(REFINER_PROVIDERS);
+    for (var i = 0; i < keys.length; i++) {
+      if (REFINER_PROVIDERS[keys[i]].defaultModel.toLowerCase() === cur) return true;
+    }
+    return cur === 'qwen2.5:3b' || cur.indexOf('qwen2.5:') === 0;
+  }
+
   function _syncRefinerProviderUI(root, refinerState, userChanged) {
     var provEl = root.querySelector('#set-refiner-provider');
-    var prov = String((provEl && provEl.value) || 'ollama').toLowerCase();
+    var prov = _normalizeProviderId(provEl && provEl.value);
+    var meta = REFINER_PROVIDERS[prov] || REFINER_PROVIDERS.ollama;
     var endpointWrap = root.querySelector('#set-refiner-endpoint-wrap');
+    var endpointEl = root.querySelector('#set-refiner-endpoint');
     var apiKeyWrap = root.querySelector('#set-refiner-apikey-wrap');
     var apiKeyLabel = root.querySelector('#set-refiner-apikey-label');
     var apiKeyInput = root.querySelector('#set-refiner-apikey');
@@ -5031,40 +5332,43 @@
     var apiKeyStatus = root.querySelector('#set-refiner-apikey-status');
     var apiKeyClear = root.querySelector('#set-refiner-apikey-clear');
     var advWrap = root.querySelector('#set-refiner-adv-wrap');
+    var envEl = root.querySelector('#set-refiner-apikey-env');
     var modelEl = root.querySelector('#set-refiner-model');
 
-    var isGemini = prov === 'gemini_api';
-    var isCloud = isGemini || prov === 'openai_compatible';
-    if (endpointWrap) endpointWrap.style.display = isGemini ? 'none' : '';
-    if (apiKeyWrap) apiKeyWrap.style.display = isCloud ? '' : 'none';
-    if (advWrap) advWrap.style.display = isCloud ? '' : 'none';
+    if (endpointWrap) endpointWrap.style.display = meta.needsEndpoint ? '' : 'none';
+    if (endpointEl && meta.endpointPlaceholder) endpointEl.placeholder = meta.endpointPlaceholder;
+    if (apiKeyWrap) apiKeyWrap.style.display = meta.needsKey ? '' : 'none';
+    if (advWrap) advWrap.style.display = meta.needsKey ? '' : 'none';
     if (apiKeyLabel) {
-      apiKeyLabel.textContent = isGemini ? 'API Key (Gemini API)' : 'API Key (OpenAI-compatible · opcional)';
+      apiKeyLabel.textContent = 'API Key (' + meta.label + (meta.keyOptional ? ' · opcional' : '') + ')';
     }
     if (modelEl) {
-      modelEl.placeholder = isGemini ? 'gemini-2.5-flash' : (prov === 'openai_compatible' ? 'gpt-4o-mini' : 'qwen2.5:1.5b');
-      if (userChanged) {
-        var curModel = String(modelEl.value || '').trim().toLowerCase();
-        if (isGemini && (!curModel || curModel.indexOf('qwen') === 0 || curModel.indexOf('llama') === 0)) {
-          modelEl.value = 'gemini-2.5-flash';
-        } else if (prov === 'ollama' && (!curModel || curModel.indexOf('gemini-') === 0)) {
-          modelEl.value = 'qwen2.5:1.5b';
-        }
+      modelEl.placeholder = meta.defaultModel;
+      if (userChanged && _isDefaultModelName(modelEl.value)) {
+        modelEl.value = meta.defaultModel;
+      }
+    }
+    if (envEl) {
+      envEl.placeholder = meta.envVar || 'GEMINI_API_KEY';
+      if (userChanged && meta.envVar) {
+        envEl.value = meta.envVar;
       }
     }
 
     var ref = refinerState || {};
-    var hasKey = Boolean(ref.hasApiKey);
-    var hint = String(ref.apiKeyHint || '');
-    var storage = String(ref.apiKeyStorage || 'none');
-    var envName = String(ref.apiKeyEnvVar || 'GEMINI_API_KEY');
-    var envPresent = Boolean(ref.envKeyPresent);
+    var savedProv = _normalizeProviderId(ref.provider);
+    var sameSavedProv = savedProv === prov;
+    var hasKey = Boolean(ref.hasApiKey) && sameSavedProv;
+    var hint = sameSavedProv ? String(ref.apiKeyHint || '') : '';
+    var storage = sameSavedProv ? String(ref.apiKeyStorage || 'none') : 'none';
+    var envName = String((envEl && envEl.value) || meta.envVar || ref.apiKeyEnvVar || 'GEMINI_API_KEY');
+    var envPresent = sameSavedProv && Boolean(ref.envKeyPresent);
 
-    if (apiKeyClear) apiKeyClear.style.display = hasKey ? '' : 'none';
+    if (apiKeyClear) apiKeyClear.style.display = Boolean(ref.hasApiKey) ? '' : 'none';
     if (apiKeyInput) {
       apiKeyInput.placeholder = hasKey
         ? ('Chave salva (' + (hint || '••••') + ') — cole outra para substituir')
-        : (isGemini ? 'Cole sua chave Gemini API (ex: AIza...)' : 'Cole sua API key (fica oculta após salvar)');
+        : (meta.keyPlaceholder || 'Cole sua API key (fica oculta após salvar)');
     }
     if (apiKeyBadge) {
       if (hasKey) {
@@ -5150,6 +5454,9 @@
       if (ctx.applyTheme) ctx.applyTheme(payload.themeMode);
       if (!ctx.transport || !ctx.transport.updateSettings) return;
       ctx.transport.updateSettings(payload).then(function () {
+        root._generalDirty = false;
+        root._alertsDirty = false;
+        root._refinerDirty = false;
         var keyEl = root.querySelector('#set-refiner-apikey');
         if (keyEl) keyEl.value = '';
         if (ctx.showToast) ctx.showToast({ title: title, body: 'Aplicadas no Dashboard, Side Panel e Popup.', tone: 'ok' });
@@ -5159,9 +5466,22 @@
       });
     };
 
+    var markDirty = function (flag, selectors) {
+      selectors.forEach(function (sel) {
+        var el = root.querySelector(sel);
+        if (!el) return;
+        el.addEventListener('input', function () { root[flag] = true; });
+        el.addEventListener('change', function () { root[flag] = true; });
+      });
+    };
+    markDirty('_generalDirty', ['#set-themeMode', '#set-lambdaProfile', '#set-autoLaunchPopup', '#set-globalHotkey', '#set-inlineFooterMode']);
+    markDirty('_alertsDirty', ['#set-notif-quota', '#set-notif-ctx', '#set-notif-overkill', '#set-notif-anomaly', '#set-notif-stale', '#set-pred-runway', '#set-pred-surplus', '#set-pred-compact', '#set-pred-rework', '#set-pred-drift', '#set-pred-rotation', '#set-soundPreset']);
+    markDirty('_refinerDirty', ['#set-refiner-provider', '#set-refiner-model', '#set-refiner-endpoint', '#set-refiner-apikey', '#set-refiner-apikey-env']);
+
     var provSel = root.querySelector('#set-refiner-provider');
     if (provSel) {
       provSel.addEventListener('change', function () {
+        root._refinerDirty = true;
         var curRef = (ctx.state && ctx.state.settings && ctx.state.settings.predictor && ctx.state.settings.predictor.llmRefiner) || {};
         _syncRefinerProviderUI(root, curRef, true);
       });
@@ -5172,6 +5492,7 @@
       clearKeyBtn.addEventListener('click', function () {
         if (!ctx.transport || !ctx.transport.updateSettings) return;
         ctx.transport.updateSettings({ predictor: { llmRefiner: { clearApiKey: true } } }).then(function () {
+          root._refinerDirty = false;
           var keyEl = root.querySelector('#set-refiner-apikey');
           if (keyEl) keyEl.value = '';
           if (ctx.showToast) ctx.showToast({ title: 'API key removida', body: 'A chave salva localmente foi apagada.', tone: 'ok' });
@@ -5255,36 +5576,40 @@
     var setVal = function (id, val) { var el = root.querySelector('#' + id); if (el && val !== undefined && val !== null) el.value = String(val); };
     var setChk = function (id, val) { var el = root.querySelector('#' + id); if (el) el.checked = Boolean(val); };
 
-    var themeVal = s.themeMode || 'auto';
-    setVal('set-themeMode', themeVal === 'system' ? 'auto' : themeVal);
-    setVal('set-lambdaProfile', s.lambdaProfile || 'auto');
-    setVal('set-inlineFooterMode', s.inlineFooterMode || 'alerts_only');
-    setChk('set-autoLaunchPopup', s.autoLaunchPopup);
-    setVal('set-globalHotkey', s.globalHotkey || 'Ctrl+Alt+P');
-    setVal('set-soundPreset', nCfg.soundPreset || 'soft');
+    if (!root._generalDirty) {
+      var themeVal = s.themeMode || 'auto';
+      setVal('set-themeMode', themeVal === 'system' ? 'auto' : themeVal);
+      setVal('set-lambdaProfile', s.lambdaProfile || 'auto');
+      setVal('set-inlineFooterMode', s.inlineFooterMode || 'alerts_only');
+      setChk('set-autoLaunchPopup', s.autoLaunchPopup);
+      setVal('set-globalHotkey', s.globalHotkey || 'Ctrl+Alt+P');
+    }
 
-    var cats = nCfg.categories || {};
-    setChk('set-notif-quota', cats.quotaLow !== false);
-    setChk('set-notif-ctx', cats.contextCompact !== false);
-    setChk('set-notif-overkill', cats.modelMismatch !== false);
-    setChk('set-notif-anomaly', cats.quotaAnomaly !== false);
-    setChk('set-notif-stale', cats.calibrationStale !== false);
-    setChk('set-pred-runway', cats.quotaRunwayRisk !== false);
-    setChk('set-pred-surplus', cats.quotaSurplus !== false);
-    setChk('set-pred-compact', cats.contextForecast !== false);
-    setChk('set-pred-rework', cats.reworkLoopRisk !== false);
-    setChk('set-pred-drift', cats.modelHealthDrift !== false);
-    setChk('set-pred-rotation', cats.accountRotation !== false);
+    if (!root._alertsDirty) {
+      setVal('set-soundPreset', nCfg.soundPreset || 'soft');
+      var cats = nCfg.categories || {};
+      setChk('set-notif-quota', cats.quotaLow !== false);
+      setChk('set-notif-ctx', cats.contextCompact !== false);
+      setChk('set-notif-overkill', cats.modelMismatch !== false);
+      setChk('set-notif-anomaly', cats.quotaAnomaly !== false);
+      setChk('set-notif-stale', cats.calibrationStale !== false);
+      setChk('set-pred-runway', cats.quotaRunwayRisk !== false);
+      setChk('set-pred-surplus', cats.quotaSurplus !== false);
+      setChk('set-pred-compact', cats.contextForecast !== false);
+      setChk('set-pred-rework', cats.reworkLoopRisk !== false);
+      setChk('set-pred-drift', cats.modelHealthDrift !== false);
+      setChk('set-pred-rotation', cats.accountRotation !== false);
+    }
 
     var refiner = pCfg.llmRefiner || {};
-    var normProv = String(refiner.provider || 'ollama').toLowerCase();
-    if (normProv === 'gemini') normProv = 'gemini_api';
-    if (normProv === 'openai') normProv = 'openai_compatible';
-    setChk('set-refiner-enabled', refiner.enabled);
-    setVal('set-refiner-provider', normProv);
-    setVal('set-refiner-endpoint', refiner.endpoint || '');
-    setVal('set-refiner-model', refiner.model || '');
-    setVal('set-refiner-apikey-env', refiner.apiKeyEnvVar || 'GEMINI_API_KEY');
+    if (!root._refinerDirty) {
+      var normProv = _normalizeProviderId(refiner.provider);
+      setChk('set-refiner-enabled', refiner.enabled);
+      setVal('set-refiner-provider', normProv);
+      setVal('set-refiner-endpoint', refiner.endpoint || '');
+      setVal('set-refiner-model', refiner.model || '');
+      setVal('set-refiner-apikey-env', refiner.apiKeyEnvVar || (REFINER_PROVIDERS[normProv] && REFINER_PROVIDERS[normProv].envVar) || 'GEMINI_API_KEY');
+    }
     _syncRefinerProviderUI(root, refiner, false);
 
     var ttlBadge = root.querySelector('#matrix-ttl-badge');
@@ -5331,6 +5656,30 @@
       const mins = Number(durMatch[3] || 0);
       const sec = days * 86400 + hrs * 3600 + mins * 60;
       if (sec > 0) return { reset_in_sec: sec };
+    }
+    // Matches "dd/mm HH:MM" or "dd/mm/yyyy HH:MM"
+    const brDt = text.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?\s+(\d{1,2}):(\d{2})$/);
+    if (brDt) {
+      const now = new Date();
+      const dd = Number(brDt[1]);
+      const mm = Number(brDt[2]) - 1;
+      const yyyy = brDt[3] ? Number(brDt[3]) : now.getFullYear();
+      const hh = Number(brDt[4]);
+      const mi = Number(brDt[5]);
+      const target = new Date(yyyy, mm, dd, hh, mi, 0, 0);
+      if (!Number.isNaN(target.getTime())) {
+        if (!brDt[3] && target.getTime() < now.getTime() - 86400000) {
+          target.setFullYear(target.getFullYear() + 1);
+        }
+        return { reset_time: target.toISOString() };
+      }
+    }
+    // Matches ISO / datetime-local "YYYY-MM-DDTHH:MM"
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) {
+      const target = new Date(text);
+      if (!Number.isNaN(target.getTime())) {
+        return { reset_time: target.toISOString() };
+      }
     }
     // Matches clock "16:51"
     const clockMatch = text.match(/^(\d{1,2}):(\d{2})$/);
@@ -5421,11 +5770,39 @@
               </label>
             </div>
 
-            <label class="p-field">
-              <span>Quando reseta (opcional)</span>
-              <input id="qcal-reset-text" type="text" class="p-input" placeholder="Ex.: 3h30, 5d 12h ou 16:51…" />
-              <span class="p-subtle" style="font-size:12px">Se deixar vazio, mantém o relógio atual. Em 100%, a contagem começa sozinha no 1º uso.</span>
-            </label>
+            <div class="p-field" id="qcal-reset-box">
+              <div class="p-row-between" style="align-items:center;margin-bottom:4px">
+                <span>Quando reseta (opcional)</span>
+                <div class="p-seg" role="tablist" style="transform:scale(0.92);transform-origin:right center">
+                  <button type="button" class="active is-active" data-qcal-mode="dur">Tempo restante</button>
+                  <button type="button" data-qcal-mode="dt">Data e hora</button>
+                </div>
+              </div>
+
+              <div id="qcal-dur-row" class="p-row" style="gap:8px;align-items:flex-end">
+                <label class="p-field" id="qcal-days-wrap" style="flex:1;margin:0">
+                  <span class="p-subtle" style="font-size:11px">Dias</span>
+                  <input id="qcal-days" type="number" min="0" max="7" step="1" class="p-input tabular" placeholder="0" />
+                </label>
+                <label class="p-field" style="flex:1;margin:0">
+                  <span class="p-subtle" style="font-size:11px">Horas</span>
+                  <input id="qcal-hours" type="number" min="0" max="23" step="1" class="p-input tabular" placeholder="0" />
+                </label>
+                <label class="p-field" style="flex:1;margin:0">
+                  <span class="p-subtle" style="font-size:11px">Minutos</span>
+                  <input id="qcal-mins" type="number" min="0" max="59" step="1" class="p-input tabular" placeholder="0" />
+                </label>
+                <button type="button" id="qcal-clear-reset" class="p-btn p-btn-ghost p-btn-sm" title="Limpar horário de reset">Limpar</button>
+              </div>
+
+              <div id="qcal-dt-row" class="p-row" style="gap:8px;align-items:center" hidden>
+                <input id="qcal-reset-dt" type="datetime-local" class="p-input tabular" style="flex:1" />
+                <button type="button" id="qcal-clear-reset-dt" class="p-btn p-btn-ghost p-btn-sm" title="Limpar horário de reset">Limpar</button>
+              </div>
+
+              <input id="qcal-reset-text" type="hidden" />
+              <div id="qcal-reset-preview" class="p-subtle tabular" style="font-size:12px;margin-top:4px">Se deixar vazio, mantém o relógio atual. Em 100%, a contagem começa sozinha no 1º uso.</div>
+            </div>
           </div>
 
           <div class="p-modal-foot">
@@ -5503,6 +5880,80 @@
   function openAlertsDrawer(ctx) { _open(ctx.root, 'alerts-drawer-backdrop'); }
   function openHowModal(ctx) { _open(ctx.root, 'how-modal'); }
 
+  function _toLocalDatetimeInput(dt) {
+    if (!dt || Number.isNaN(dt.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+  }
+
+  function _syncQcalFromDuration(root) {
+    const core = ns.core;
+    const winType = (root.querySelector('#qcal-window') || {}).value || '5h';
+    const dEl = root.querySelector('#qcal-days');
+    const hEl = root.querySelector('#qcal-hours');
+    const mEl = root.querySelector('#qcal-mins');
+    const dtEl = root.querySelector('#qcal-reset-dt');
+    const txtEl = root.querySelector('#qcal-reset-text');
+    const prevEl = root.querySelector('#qcal-reset-preview');
+
+    const days = winType === 'weekly' ? Math.max(0, Math.min(7, Number((dEl && dEl.value) || 0))) : 0;
+    const hrs = Math.max(0, Math.min(winType === 'weekly' ? 23 : 5, Number((hEl && hEl.value) || 0)));
+    const mins = Math.max(0, Math.min(59, Number((mEl && mEl.value) || 0)));
+    const sec = days * 86400 + hrs * 3600 + mins * 60;
+
+    if (sec > 0) {
+      const target = new Date(Date.now() + sec * 1000);
+      if (dtEl) dtEl.value = _toLocalDatetimeInput(target);
+      if (txtEl) txtEl.value = core.fmtResetDuration(sec);
+      const when = core.fmtResetTarget ? core.fmtResetTarget(target.toISOString()) : '';
+      if (prevEl) prevEl.innerHTML = `Renova em: <strong style="color:var(--ink)">${core.esc(core.fmtResetDuration(sec))}</strong>${when ? ` (${core.esc(when)})` : ''}`;
+    } else {
+      if (dtEl) dtEl.value = '';
+      if (txtEl) txtEl.value = '';
+      if (prevEl) prevEl.textContent = 'Se deixar vazio, mantém o relógio atual. Em 100%, a contagem começa sozinha no 1º uso.';
+    }
+  }
+
+  function _syncQcalFromDatetime(root) {
+    const core = ns.core;
+    const winType = (root.querySelector('#qcal-window') || {}).value || '5h';
+    const dEl = root.querySelector('#qcal-days');
+    const hEl = root.querySelector('#qcal-hours');
+    const mEl = root.querySelector('#qcal-mins');
+    const dtEl = root.querySelector('#qcal-reset-dt');
+    const txtEl = root.querySelector('#qcal-reset-text');
+    const prevEl = root.querySelector('#qcal-reset-preview');
+    const raw = (dtEl && dtEl.value) || '';
+    if (!raw) {
+      if (dEl) dEl.value = '';
+      if (hEl) hEl.value = '';
+      if (mEl) mEl.value = '';
+      if (txtEl) txtEl.value = '';
+      if (prevEl) prevEl.textContent = 'Se deixar vazio, mantém o relógio atual. Em 100%, a contagem começa sozinha no 1º uso.';
+      return;
+    }
+    const target = new Date(raw);
+    if (Number.isNaN(target.getTime())) return;
+    const sec = Math.max(60, Math.round((target.getTime() - Date.now()) / 1000));
+    const days = winType === 'weekly' ? Math.floor(sec / 86400) : 0;
+    const hrs = Math.floor((sec - days * 86400) / 3600);
+    const mins = Math.floor((sec % 3600) / 60);
+    if (dEl) dEl.value = days > 0 ? String(days) : '';
+    if (hEl) hEl.value = String(hrs);
+    if (mEl) mEl.value = String(mins);
+    if (txtEl) txtEl.value = raw;
+    const when = core.fmtResetTarget ? core.fmtResetTarget(target.toISOString()) : '';
+    if (prevEl) prevEl.innerHTML = `Renova em: <strong style="color:var(--ink)">${core.esc(core.fmtResetDuration(sec))}</strong>${when ? ` (${core.esc(when)})` : ''}`;
+  }
+
+  function _updateQcalWindowFields(root) {
+    const winType = (root.querySelector('#qcal-window') || {}).value || '5h';
+    const daysWrap = root.querySelector('#qcal-days-wrap');
+    const hoursEl = root.querySelector('#qcal-hours');
+    if (daysWrap) daysWrap.hidden = winType !== 'weekly';
+    if (hoursEl) hoursEl.max = winType === 'weekly' ? '23' : '5';
+  }
+
   function openCalModal(ctx, opts) {
     const root = ctx.root;
     const core = ns.core;
@@ -5520,14 +5971,39 @@
       const el = root.querySelector(`#${id}`);
       if (el) el.value = v;
     };
+    const winType = o.windowType || '5h';
     setVal('qcal-pool', o.pool || 'gemini');
-    setVal('qcal-window', o.windowType || '5h');
+    setVal('qcal-window', winType);
     setVal('qcal-pct', o.currentPct !== undefined && o.currentPct !== '' ? String(o.currentPct) : '');
+    _updateQcalWindowFields(root);
+
+    // Reset mode toggle back to duration
+    root.querySelectorAll('[data-qcal-mode]').forEach((b) => {
+      const isDur = b.getAttribute('data-qcal-mode') === 'dur';
+      b.classList.toggle('active', isDur);
+      b.classList.toggle('is-active', isDur);
+    });
+    const durRow = root.querySelector('#qcal-dur-row');
+    const dtRow = root.querySelector('#qcal-dt-row');
+    if (durRow) durRow.hidden = false;
+    if (dtRow) dtRow.hidden = true;
+
     const sec = Number(o.resetSec);
     if (Number.isFinite(sec) && sec > 0) {
-      setVal('qcal-reset-text', core.fmtResetDuration(sec));
+      const days = winType === 'weekly' ? Math.floor(sec / 86400) : 0;
+      const hrs = Math.floor((sec - days * 86400) / 3600);
+      const mins = Math.floor((sec % 3600) / 60);
+      setVal('qcal-days', days > 0 ? String(days) : '');
+      setVal('qcal-hours', String(hrs));
+      setVal('qcal-mins', String(mins));
+      _syncQcalFromDuration(root);
     } else {
+      setVal('qcal-days', '');
+      setVal('qcal-hours', '');
+      setVal('qcal-mins', '');
+      setVal('qcal-reset-dt', '');
       setVal('qcal-reset-text', '');
+      _syncQcalFromDuration(root);
     }
     _open(root, 'quick-cal-backdrop');
   }
@@ -5837,6 +6313,30 @@
         return;
       }
 
+      const qcalModeBtn = ev.target.closest('[data-qcal-mode]');
+      if (qcalModeBtn) {
+        const mode = qcalModeBtn.getAttribute('data-qcal-mode') || 'dur';
+        root.querySelectorAll('[data-qcal-mode]').forEach((b) => {
+          const on = b === qcalModeBtn;
+          b.classList.toggle('active', on);
+          b.classList.toggle('is-active', on);
+        });
+        const durRow = root.querySelector('#qcal-dur-row');
+        const dtRow = root.querySelector('#qcal-dt-row');
+        if (durRow) durRow.hidden = mode !== 'dur';
+        if (dtRow) dtRow.hidden = mode !== 'dt';
+        return;
+      }
+
+      if (ev.target.closest('#qcal-clear-reset') || ev.target.closest('#qcal-clear-reset-dt')) {
+        ['qcal-days', 'qcal-hours', 'qcal-mins', 'qcal-reset-dt', 'qcal-reset-text'].forEach((id) => {
+          const el = root.querySelector(`#${id}`);
+          if (el) el.value = '';
+        });
+        _syncQcalFromDuration(root);
+        return;
+      }
+
       if (ev.target.closest('#qcal-save-btn') || ev.target.closest('#qcal-reset-only-btn')) {
         const resetOnly = Boolean(ev.target.closest('#qcal-reset-only-btn'));
         const accountId = (root.querySelector('#qcal-account-id') || {}).value || '';
@@ -5883,6 +6383,25 @@
         } finally {
           btn.disabled = false;
         }
+      }
+    });
+
+    root.addEventListener('input', (ev) => {
+      const id = ev.target && ev.target.id;
+      if (id === 'qcal-days' || id === 'qcal-hours' || id === 'qcal-mins') {
+        _syncQcalFromDuration(root);
+      } else if (id === 'qcal-reset-dt') {
+        _syncQcalFromDatetime(root);
+      }
+    });
+
+    root.addEventListener('change', (ev) => {
+      const id = ev.target && ev.target.id;
+      if (id === 'qcal-window') {
+        _updateQcalWindowFields(root);
+        _syncQcalFromDuration(root);
+      } else if (id === 'qcal-reset-dt') {
+        _syncQcalFromDatetime(root);
       }
     });
 

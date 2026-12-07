@@ -1133,6 +1133,11 @@ def query_tasks_explorer(
         if needs_bf is not None:
             transcript.backfill_checklist_steps(conn)
 
+        try:
+            transcript.backfill_task_adjustments(conn, max_conversations=25)
+        except Exception:
+            pass
+
         checklist_ratings, prompt_ratings = bandit.load_hierarchical_feedback_maps(conn)
 
         all_rows = [
@@ -1149,7 +1154,8 @@ def query_tasks_explorer(
                     t.input_tokens, t.cache_read_tokens, t.output_tokens,
                     t.cache_hit_ratio, t.context_after_tokens,
                     t.inference_calls, t.tool_calls, t.tool_error_count,
-                    t.user_correction_flag, t.usd_equivalent, t.subagent_count, t.subagent_usd_equivalent,
+                    t.user_correction_flag, t.semantic_correction_flag,
+                    t.usd_equivalent, t.subagent_count, t.subagent_usd_equivalent,
                     t.savings_usd_vs_baseline, t.quota_pct_delta, t.quota_source, t.extra_json
                 FROM tasks t
                 LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
@@ -1232,6 +1238,76 @@ def query_tasks_explorer(
             eff_rating, rating_src = bandit.resolve_effective_rating(
                 r, checklist_ratings, prompt_ratings
             )
+            task_adjs: list[dict[str, object]] = []
+            raw_adjs = extra_obj.get("adjustments")
+            if isinstance(raw_adjs, list):
+                for item in raw_adjs:
+                    if isinstance(item, dict) and item.get("type"):
+                        atype = str(item.get("type"))
+                        meta = transcript.ADJUSTMENT_CATALOG.get(
+                            atype, transcript.ADJUSTMENT_CATALOG["tool_error_other"]
+                        )
+                        cause_k = str(item.get("cause") or meta["cause"])
+                        task_adjs.append(
+                            {
+                                "type": atype,
+                                "label": str(item.get("label") or meta["label"]),
+                                "cause": cause_k,
+                                "cause_label": transcript.CAUSE_LABELS.get(cause_k, "Modelo"),
+                                "tool": str(item.get("tool") or ""),
+                                "count": max(1, int(item.get("count") or 1)),
+                                "hint": str(item.get("hint") or ""),
+                                "tip": meta["tip"],
+                            }
+                        )
+            t_errs = int(r.get("tool_error_count") or 0)
+            if t_errs > 0 and not task_adjs:
+                meta = transcript.ADJUSTMENT_CATALOG["tool_error_other"]
+                task_adjs.append(
+                    {
+                        "type": "tool_error_other",
+                        "label": meta["label"],
+                        "cause": meta["cause"],
+                        "cause_label": transcript.CAUSE_LABELS.get(meta["cause"], "Modelo"),
+                        "tool": "",
+                        "count": t_errs,
+                        "hint": "Sem log detalhado no transcript local",
+                        "tip": meta["tip"],
+                    }
+                )
+            if int(r.get("user_correction_flag") or 0) > 0 or int(r.get("semantic_correction_flag") or 0) > 0:
+                meta = transcript.ADJUSTMENT_CATALOG["user_correction"]
+                task_adjs.append(
+                    {
+                        "type": "user_correction",
+                        "label": meta["label"],
+                        "cause": meta["cause"],
+                        "cause_label": transcript.CAUSE_LABELS.get(meta["cause"], "Instrução / Prompt"),
+                        "tool": "",
+                        "count": 1,
+                        "hint": (
+                            "Follow-up semântico de correção detectado"
+                            if int(r.get("semantic_correction_flag") or 0) > 0
+                            else "Turno seguinte pediu correção no mesmo assunto"
+                        ),
+                        "tip": meta["tip"],
+                    }
+                )
+            if bool(extra_obj.get("file_backtrack")) or int(extra_obj.get("file_thrash") or 0) >= 3:
+                meta = transcript.ADJUSTMENT_CATALOG["file_rework"]
+                thrash_n = int(extra_obj.get("file_thrash") or 0)
+                task_adjs.append(
+                    {
+                        "type": "file_rework",
+                        "label": meta["label"],
+                        "cause": meta["cause"],
+                        "cause_label": transcript.CAUSE_LABELS.get(meta["cause"], "Modelo"),
+                        "tool": "edit_file",
+                        "count": max(1, thrash_n),
+                        "hint": f"Mesmo arquivo editado {thrash_n}x na mesma tarefa" if thrash_n >= 3 else "Volta/reversão no mesmo arquivo",
+                        "tip": meta["tip"],
+                    }
+                )
             enriched.append(
                 {
                     **r,
@@ -1264,6 +1340,7 @@ def query_tasks_explorer(
                     "prompt_rating": prompt_ratings.get((cid, rseq)),
                     "effective_rating": eff_rating,
                     "rating_source": rating_src,
+                    "adjustments": task_adjs,
                 }
             )
 
@@ -1628,6 +1705,21 @@ def query_tasks_explorer(
                     }
                 )
 
+            g_adjs_raw: list[dict[str, object]] = []
+            for x in g_tasks:
+                x_adjs = x.get("adjustments")
+                if isinstance(x_adjs, list):
+                    g_adjs_raw.extend(x_adjs)
+            g_adjs_merged = transcript.merge_adjustments([], g_adjs_raw, max_items=8)
+            for item in g_adjs_merged:
+                atype = str(item.get("type") or "tool_error_other")
+                meta = transcript.ADJUSTMENT_CATALOG.get(
+                    atype, transcript.ADJUSTMENT_CATALOG["tool_error_other"]
+                )
+                cause_k = str(item.get("cause") or meta["cause"])
+                item["cause_label"] = transcript.CAUSE_LABELS.get(cause_k, "Modelo")
+                item["tip"] = meta["tip"]
+
             groups.append(
                 {
                     "group_key": f"{cid}:{rseq}",
@@ -1659,8 +1751,85 @@ def query_tasks_explorer(
                     "rating_source": "direct" if p_rating in (1, -1) else "implicit",
                     "checklist_steps": step_nodes,
                     "unassigned_tasks": unassigned,
+                    "adjustments": g_adjs_merged,
                 }
             )
+
+        # Aggregate most common adjustments/errors across the filtered period
+        adj_type_agg: dict[str, dict[str, object]] = {}
+        cause_occ: dict[str, int] = {"model": 0, "instruction": 0, "environment": 0, "infra": 0}
+        adjusted_task_count = 0
+        total_adj_occurrences = 0
+        for row in enriched:
+            adjs = row.get("adjustments")
+            if not isinstance(adjs, list) or not adjs:
+                continue
+            adjusted_task_count += 1
+            seen_types_in_task: set[str] = set()
+            for a in adjs:
+                if not isinstance(a, dict):
+                    continue
+                atype = str(a.get("type") or "tool_error_other")
+                cnt = max(1, int(a.get("count") or 1))
+                meta = transcript.ADJUSTMENT_CATALOG.get(
+                    atype, transcript.ADJUSTMENT_CATALOG["tool_error_other"]
+                )
+                cause_k = str(a.get("cause") or meta["cause"])
+                cause_occ[cause_k] = cause_occ.get(cause_k, 0) + cnt
+                total_adj_occurrences += cnt
+                entry = adj_type_agg.get(atype)
+                if entry is None:
+                    entry = {
+                        "type": atype,
+                        "label": str(a.get("label") or meta["label"]),
+                        "cause": cause_k,
+                        "cause_label": transcript.CAUSE_LABELS.get(cause_k, "Modelo"),
+                        "tip": meta["tip"],
+                        "count": 0,
+                        "tasks_affected": 0,
+                        "sample_hints": [],
+                    }
+                    adj_type_agg[atype] = entry
+                entry["count"] = int(entry["count"]) + cnt
+                if atype not in seen_types_in_task:
+                    entry["tasks_affected"] = int(entry["tasks_affected"]) + 1
+                    seen_types_in_task.add(atype)
+                hint_s = str(a.get("hint") or "").strip()
+                hints_list = entry["sample_hints"]
+                if hint_s and isinstance(hints_list, list) and hint_s not in hints_list and len(hints_list) < 2:
+                    hints_list.append(hint_s)
+
+        top_adj_types = sorted(
+            adj_type_agg.values(),
+            key=lambda x: (-int(x["count"]), -int(x["tasks_affected"])),
+        )[:8]
+        for item in top_adj_types:
+            item["pct_of_adjusted"] = (
+                round((int(item["tasks_affected"]) / adjusted_task_count) * 100.0, 1)
+                if adjusted_task_count > 0
+                else 0.0
+            )
+            item["pct_of_occurrences"] = (
+                round((int(item["count"]) / total_adj_occurrences) * 100.0, 1)
+                if total_adj_occurrences > 0
+                else 0.0
+            )
+        by_cause = [
+            {
+                "cause": ck,
+                "label": transcript.CAUSE_LABELS.get(ck, ck),
+                "count": cnt,
+                "pct": round((cnt / total_adj_occurrences) * 100.0, 1) if total_adj_occurrences > 0 else 0.0,
+            }
+            for ck, cnt in sorted(cause_occ.items(), key=lambda kv: -kv[1])
+            if cnt > 0
+        ]
+        adjustment_insights = {
+            "total_adjusted_tasks": adjusted_task_count,
+            "total_occurrences": total_adj_occurrences,
+            "top_types": top_adj_types,
+            "by_cause": by_cause,
+        }
 
         return {
             "summary": {
@@ -1681,6 +1850,7 @@ def query_tasks_explorer(
                 "models": models,
                 "archetypes": archetypes,
             },
+            "adjustment_insights": adjustment_insights,
             "total": total_count,
             "total_groups": len(group_order),
             "offset": offset,

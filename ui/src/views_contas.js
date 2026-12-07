@@ -44,7 +44,7 @@
       '        <select id="contas-quick-pool" class="p-select" aria-label="Pool"><option value="gemini">Pool: Gemini</option><option value="claude_gpt">Pool: Claude / GPT</option></select>' +
       '        <select id="contas-quick-win" class="p-select" aria-label="Ciclo"><option value="5h">Ciclo de 5h</option><option value="weekly">Semanal</option></select>' +
       '        <input id="contas-quick-pct" class="p-input tabular" style="width:82px" type="number" min="0" max="100" placeholder="%" aria-label="Percentual atual" />' +
-      '        <input id="contas-quick-reset" class="p-input" style="width:170px" type="text" placeholder="Reset: 3h30 ou 16:51…" aria-label="Quando reseta" />' +
+      '        <input id="contas-quick-reset" class="p-input" style="width:190px" type="text" placeholder="Reset: 5d 12h ou 13/12 11:49…" aria-label="Quando reseta" />' +
       '        <button type="button" id="contas-quick-save" class="p-btn p-btn-primary p-btn-sm">Registrar %</button>' +
       '      </div>' +
       '      <button type="button" class="p-btn p-btn-warn p-btn-sm" id="contas-exhaust-btn">Cota acabou → Trocar</button>' +

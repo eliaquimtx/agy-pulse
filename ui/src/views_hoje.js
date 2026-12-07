@@ -455,10 +455,9 @@
       const raw5hPct = win5h.raw_estimated_remaining_pct != null ? Number(win5h.raw_estimated_remaining_pct) : pct5h;
       const tone5h = blockedByWeekly ? 'danger' : (rwInfo.tone === 'danger' ? 'danger' : rwInfo.tone === 'warn' ? 'warn' : _toneClass(pct5h));
       const note = _accountNote(isActive, pct5h, win5h, rwInfo, reset5h);
-      const resetClock = win5h.reset_time ? _fmtClock(win5h.reset_time) : '';
       const reset5hText = blockedByWeekly
         ? `5h: ${Number.isFinite(raw5hPct) ? `${Math.round(raw5hPct)}%` : '—'} (bloq. semanal)`
-        : (resetClock && !reset5h.awaiting ? `${reset5h.text} (${resetClock})` : reset5h.text);
+        : reset5h.text;
       const w5Fill = tone5h === 'danger' ? 'var(--danger)' : tone5h === 'warn' ? 'var(--warn)' : 'var(--ok)';
       const wkFill = Number.isFinite(pctW) && pctW <= 0 ? 'var(--danger)' : (isActive ? 'var(--brand)' : 'var(--ok)');
 
@@ -522,12 +521,63 @@
     }).join('');
 
     if (summaryEl) {
-      const combH = Number(autonomy.combined_5h_hours || 0);
+      // Compute live remaining autonomy across non-blocked accounts for the selected pool
+      const activeWins = core.getAccountQuotaWindows(globalState, activeId, pool);
+      const activePct5h = activeWins.win5h && activeWins.win5h.estimated_remaining_pct != null
+        ? Number(activeWins.win5h.estimated_remaining_pct)
+        : NaN;
+      const activeRw = predRunway[pool] || null;
+      const activeExhaustMin = activeRw ? Number(activeRw.exhaust_minutes_p50 || 0) : 0;
+
+      // Estimate current burn rate (% of 5h pool per hour) from live runway or historical average
+      let burnPctPerHour = 0;
+      if (activeExhaustMin > 0 && Number.isFinite(activePct5h) && activePct5h > 0) {
+        burnPctPerHour = activePct5h / (activeExhaustMin / 60);
+      } else {
+        const byAcc = (autonomy && autonomy.by_account) || {};
+        const histHours = [];
+        Object.values(byAcc).forEach((st) => {
+          const pSt = st && st.by_pool && st.by_pool[pool];
+          const hVal = Number((pSt && pSt.avg_5h_hours) || (st && st.avg_5h_hours) || 0);
+          if (hVal > 0.25 && hVal <= 24) histHours.push(hVal);
+        });
+        const avgCycleH = histHours.length
+          ? histHours.reduce((a, b) => a + b, 0) / histHours.length
+          : 5.0;
+        burnPctPerHour = 100 / Math.max(0.5, avgCycleH);
+      }
+      burnPctPerHour = Math.max(4, Math.min(200, burnPctPerHour));
+
+      let liveHoursTotal = 0;
+      let availableAccounts = 0;
+      accounts.forEach((acc) => {
+        const aid = acc.id || acc.account_id || '';
+        const isAct = aid === activeId || Boolean(acc.is_active);
+        const w = core.getAccountQuotaWindows(globalState, aid, pool);
+        const w5 = w.win5h || {};
+        const wW = w.winWeekly || {};
+        const p5 = w5.estimated_remaining_pct != null ? Number(w5.estimated_remaining_pct) : NaN;
+        const pW = wW.estimated_remaining_pct != null ? Number(wW.estimated_remaining_pct) : NaN;
+        const blocked = Boolean(w5.blocked_by_weekly) || (Number.isFinite(pW) && pW <= 0);
+        if (blocked || !Number.isFinite(p5) || p5 <= 0) return;
+        availableAccounts += 1;
+        if (isAct && activeExhaustMin > 0) {
+          liveHoursTotal += Math.min(24, activeExhaustMin / 60);
+        } else {
+          liveHoursTotal += Math.min(24, p5 / burnPctPerHour);
+        }
+      });
+
       const chatsNow = Number(conc.total_active_primary || 1);
-      const combTxt = combH > 0 ? `~${core.fmtDurationMin(combH * 60)} livres` : `${accounts.length} contas monitoradas`;
-      const paceColor = chatsNow >= 3 ? 'var(--warn)' : 'var(--ok)';
-      const paceLabel = chatsNow >= 3 ? `Ritmo intenso (${chatsNow} chats ativos)` : `Ritmo estável (${chatsNow} chat${chatsNow > 1 ? 's' : ''} ativo${chatsNow > 1 ? 's' : ''})`;
-      summaryEl.innerHTML = `Autonomia total combinada no ritmo de hoje: <strong style="color:var(--ink)">${core.esc(combTxt)}</strong> · <span style="color:${paceColor};font-weight:600">${core.esc(paceLabel)}</span>`;
+      const accCountTxt = `${availableAccounts} de ${accounts.length} conta${accounts.length === 1 ? '' : 's'} livre${availableAccounts === 1 ? '' : 's'}`;
+      const combTxt = availableAccounts > 0
+        ? `~${core.fmtDurationMin(liveHoursTotal * 60)} livres (${accCountTxt})`
+        : `0min livres (todas bloqueadas ou esgotadas)`;
+      const paceColor = availableAccounts === 0 ? 'var(--danger)' : chatsNow >= 3 ? 'var(--warn)' : 'var(--ok)';
+      const paceLabel = chatsNow >= 3
+        ? `Ritmo intenso (${chatsNow} chats ativos)`
+        : `Ritmo estável (${chatsNow} chat${chatsNow > 1 ? 's' : ''} ativo${chatsNow > 1 ? 's' : ''})`;
+      summaryEl.innerHTML = `Autonomia livre agora (${core.esc(_poolLabel(pool))}): <strong style="color:var(--ink)">${core.esc(combTxt)}</strong> · <span style="color:${paceColor};font-weight:600">${core.esc(paceLabel)}</span>`;
     }
   }
 

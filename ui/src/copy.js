@@ -78,6 +78,12 @@
 
   function _fmtSecShort(sec) {
     const s = Math.max(0, Math.round(Number(sec) || 0));
+    if (s >= 86400) {
+      const d = Math.floor(s / 86400);
+      const h = Math.floor((s % 86400) / 3600);
+      if (h > 0) return `${d}d ${h}h`;
+      return `${d}d`;
+    }
     const h = Math.floor(s / 3600);
     const m = Math.floor((s % 3600) / 60);
     if (h <= 0 && m <= 0) return '< 1min';
@@ -101,9 +107,15 @@
     const sec = Number(win.reset_remaining_sec);
     if (Number.isFinite(sec) && sec > 0) {
       const tone = sec <= 1800 ? 'ok' : 'neutral';
-      return { text: `Renova em ${_fmtSecShort(sec)}`, tone, awaiting: false };
+      const core = ns.core;
+      const targetIso = win.reset_time || win.reset_at || null;
+      const when = core && core.fmtResetTarget
+        ? core.fmtResetTarget(targetIso || sec)
+        : '';
+      const base = `Renova em ${_fmtSecShort(sec)}`;
+      return { text: when ? `${base} (${when})` : base, tone, awaiting: false };
     }
-    if (win.reset_at) {
+    if (win.reset_at || win.reset_time) {
       return { text: 'Renovação iminente', tone: 'ok', awaiting: false };
     }
     return { text: 'A calibrar', tone: 'neutral', awaiting: false };

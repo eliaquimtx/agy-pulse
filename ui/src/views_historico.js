@@ -76,7 +76,7 @@
       { k: '12m', label: '12m' }
     ];
     return (
-      '<section class="p-panel p-stack-lg" id="hist-root">' +
+      '<section class="p-panel p-stack-lg" id="hist-root" data-module-id="historico_evolution">' +
       '  <div class="p-panel-head">' +
       '    <div>' +
       '      <h2 class="p-panel-title">Histórico e evolução</h2>' +

@@ -30,7 +30,7 @@
 
         <!-- 2A: Simulador Pré-voo -->
         <div class="p-subpanel p-stack" data-planejar-panel="sim">
-          <section class="p-panel p-stack">
+          <section class="p-panel p-stack" data-module-id="planejar_simulator">
             <div class="p-panel-head">
               <div>
                 <h2 class="p-panel-title">Testar custo antes de enviar</h2>
@@ -214,7 +214,7 @@
             </div>
           </section>
 
-          <section class="p-panel p-stack" id="pareto-panel">
+          <section class="p-panel p-stack" id="pareto-panel" data-module-id="planejar_pareto">
             <div class="p-panel-head" style="align-items:flex-start;gap:12px">
               <div>
                 <h3 class="p-panel-title-sm p-tip-lbl" data-tip="planejar_pareto" tabindex="0">Mapa de eficiência · Custo × Taxa de acerto<span class="p-tip-i" aria-hidden="true">i</span></h3>
@@ -272,7 +272,7 @@
 
         <!-- 2C: Previsão dos ciclos (2 painéis lado a lado como no mockup) -->
         <div class="p-subpanel" data-planejar-panel="runway" hidden>
-          <div class="p-grid-2">
+          <div class="p-grid-2" data-module-id="planejar_cycles">
             <section class="p-panel p-stack">
               <div class="p-row-between">
                 <div>
@@ -300,7 +300,7 @@
 
         <!-- 2D: Histórico de Análises IA & Auto-aprendizado Local -->
         <div class="p-subpanel p-stack" data-planejar-panel="ai_history" hidden>
-          <section class="p-panel p-stack">
+          <section class="p-panel p-stack" data-module-id="planejar_ai_history">
             <div class="p-panel-head">
               <div>
                 <h2 class="p-panel-title">Histórico de análises com IA</h2>

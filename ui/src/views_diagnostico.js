@@ -166,7 +166,7 @@
     });
 
     const advisorCard =
-      '<section class="p-panel p-stack-sm">' +
+      '<section class="p-panel p-stack-sm" data-module-id="diag_chat_consultant">' +
       '  <div class="p-row-between" style="flex-wrap:wrap;gap:8px">' +
       '    <h3 class="p-card-title">' + ico('compass', 16) + ' Consultor do chat atual</h3>' +
       '    <span class="p-pill p-pill-' + actInfo.tone + '">' + core.esc(actInfo.label) + '</span>' +
@@ -264,7 +264,7 @@
 
     return (
       advisorCard +
-      '<div class="p-grid-2">' +
+      '<div class="p-grid-2" data-module-id="diag_quota_breakdown">' +
       '  <section class="p-panel p-stack-sm">' +
       '    <h3 class="p-card-title">' + ico('flame', 16) + ' Para onde foi sua cota (30 dias · ' + core.esc(diag.quota_plan_label || anatomy.plan_label || 'Pro') + ')</h3>' +
       '    <p class="p-diag-explain">Separa o trabalho produtivo do gasto extra com contexto muito longo, cache frio ou tentativas repetidas.</p>' +
@@ -416,7 +416,7 @@
       : '<p class="p-muted">Sem chamadas de ferramentas registradas no período.</p>';
 
     return (
-      '<div class="p-grid-2">' +
+      '<div class="p-grid-2" data-module-id="diag_performance">' +
       '  <section class="p-panel p-stack-sm">' +
       '    <h3 class="p-card-title">' + ico('stethoscope', 16) + ' Radar de desempenho e calibração</h3>' +
       '    <p class="p-diag-explain">Monitora continuamente se algum modelo ficou mais lento, passou a errar mais ou se a estimativa de cota está desalinhada.</p>' +
@@ -510,7 +510,7 @@
       : '<p class="p-muted">Nenhuma sequência repetitiva detectada ainda.</p>';
 
     return (
-      '<div class="p-stack">' +
+      '<div class="p-stack" data-module-id="diag_habits">' +
       '  <section class="p-panel p-stack-sm">' +
       '    <h3 class="p-card-title">' + ico('sparkles', 16) + ' Ritmo de entrega &amp; Fadiga</h3>' +
       '    <p class="p-diag-explain">Mostra o quanto suas interações com a IA estão se convertendo em entregas reais (commits) sem desgaste.</p>' +
@@ -587,10 +587,10 @@
       (Array.isArray(drift.latency_drifts) ? drift.latency_drifts.length : 0) +
       (Array.isArray(drift.quota_drifts) ? drift.quota_drifts.length : 0);
 
-    let body = '';
-    if (sub === 'saude') body = _renderSaude(diag);
-    else if (sub === 'produtividade') body = _renderProdutividade(diag);
-    else body = _renderContexto(diag);
+    const diagPanels =
+      '<div class="p-stack" data-diag-panel="contexto"' + (sub !== 'contexto' ? ' hidden' : '') + '>' + _renderContexto(diag) + '</div>' +
+      '<div class="p-stack" data-diag-panel="saude"' + (sub !== 'saude' ? ' hidden' : '') + '>' + _renderSaude(diag) + '</div>' +
+      '<div class="p-stack" data-diag-panel="produtividade"' + (sub !== 'produtividade' ? ' hidden' : '') + '>' + _renderProdutividade(diag) + '</div>';
 
     host.innerHTML =
       _renderExecutiveHero(diag) +
@@ -598,7 +598,7 @@
         wastePct: totalUsd > 0 ? (wasteUsd / totalUsd) * 100 : 0,
         alerts: alertCount,
       }) +
-      body;
+      diagPanels;
   }
 
   function loadData(ctx) {
@@ -642,18 +642,7 @@
     if (!root) return;
     const container = root.querySelector('#diagnostico-root');
     if (!container) return;
-    container.addEventListener('click', (e) => {
-      const subBtn = e.target.closest('[data-diag-sub]');
-      if (subBtn) {
-        if (ctx.state) ctx.state.diagSubTab = subBtn.getAttribute('data-diag-sub') || 'contexto';
-        render(ctx, ctx.state);
-        return;
-      }
-      const refBtn = e.target.closest('[data-diag-refresh]');
-      if (refBtn) {
-        loadData(ctx);
-        return;
-      }
+    root.addEventListener('click', (e) => {
       const copyBtn = e.target.closest('[data-copy-diag-handoff]');
       if (copyBtn) {
         const snippet =
@@ -666,6 +655,18 @@
           navigator.clipboard.writeText(snippet).catch(() => {});
         }
         if (ctx.showToast) ctx.showToast('Resumo de handoff copiado!', 'ok');
+      }
+    });
+    container.addEventListener('click', (e) => {
+      const subBtn = e.target.closest('[data-diag-sub]');
+      if (subBtn) {
+        if (ctx.state) ctx.state.diagSubTab = subBtn.getAttribute('data-diag-sub') || 'contexto';
+        render(ctx, ctx.state);
+        return;
+      }
+      const refBtn = e.target.closest('[data-diag-refresh]');
+      if (refBtn) {
+        loadData(ctx);
       }
     });
   }

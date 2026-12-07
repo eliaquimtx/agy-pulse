@@ -104,3 +104,173 @@ console.log('OK');
     assert proc.returncode == 0, proc.stderr or proc.stdout
     assert "OK" in proc.stdout
 
+
+def test_mode_portal_move_restore_and_zero_duplicate_ids() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    script = r"""
+const fs = require('fs');
+const vm = require('vm');
+
+class FakeNode {
+  constructor(nodeType, tagOrText, attrs = {}) {
+    this.nodeType = nodeType;
+    this.tagName = nodeType === 1 ? String(tagOrText).toUpperCase() : null;
+    this.data = nodeType === 8 ? String(tagOrText) : '';
+    this.attrs = { ...attrs };
+    this.id = attrs.id || '';
+    this.parentNode = null;
+    this.children = [];
+  }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); }
+  appendChild(child) {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+  insertBefore(newNode, refNode) {
+    if (newNode.parentNode) newNode.parentNode.removeChild(newNode);
+    const idx = refNode ? this.children.indexOf(refNode) : -1;
+    newNode.parentNode = this;
+    if (idx === -1) this.children.push(newNode);
+    else this.children.splice(idx, 0, newNode);
+    return newNode;
+  }
+  removeChild(child) {
+    const idx = this.children.indexOf(child);
+    if (idx !== -1) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  querySelector(sel) {
+    const m = /^\[data-module-id="([^"]+)"\]$/.exec(sel);
+    if (!m) return null;
+    const target = m[1];
+    const walk = (n) => {
+      for (const c of n.children) {
+        if (c.nodeType === 1 && c.getAttribute('data-module-id') === target) return c;
+        const found = walk(c);
+        if (found) return found;
+      }
+      return null;
+    };
+    return walk(this);
+  }
+  countById(id) {
+    let count = this.id === id ? 1 : 0;
+    for (const c of this.children) count += c.countById(id);
+    return count;
+  }
+}
+
+const document = {
+  createComment: (text) => new FakeNode(8, text),
+};
+const sandbox = { window: {}, document };
+vm.runInNewContext(fs.readFileSync('ui/src/mode_catalog.js', 'utf8'), sandbox);
+vm.runInNewContext(fs.readFileSync('ui/src/mode_portal.js', 'utf8'), sandbox);
+
+const root = new FakeNode(1, 'div');
+const paneHoje = root.appendChild(new FakeNode(1, 'div', { id: 'pane-hoje' }));
+const beforeSec = paneHoje.appendChild(new FakeNode(1, 'section', { id: 'sec-before' }));
+const targetSec = paneHoje.appendChild(new FakeNode(1, 'section', { id: 'sec-target', 'data-module-id': 'hoje_accounts_runway' }));
+targetSec.appendChild(new FakeNode(1, 'input', { id: 'inner-input' }));
+const afterSec = paneHoje.appendChild(new FakeNode(1, 'section', { id: 'sec-after' }));
+
+const paneSimples = root.appendChild(new FakeNode(1, 'div', { id: 'pane-simples' }));
+const slot1 = paneSimples.appendChild(new FakeNode(1, 'div', { id: 'slot-1' }));
+const slot2 = paneSimples.appendChild(new FakeNode(1, 'div', { id: 'slot-2' }));
+
+const portal = sandbox.window.__AgyPulseInternal.modePortal.createPortalManager(root);
+
+if (!portal.mountInto('hoje_accounts_runway', slot1)) throw new Error('mountInto returned false');
+if (!portal.isMounted('hoje_accounts_runway')) throw new Error('expected isMounted true');
+if (slot1.children[0] !== targetSec) throw new Error('expected live node moved, not cloned');
+if (root.countById('inner-input') !== 1) throw new Error('duplicate id after mount');
+if (paneHoje.children[1].nodeType !== 8 || paneHoje.children[1].data !== 'portal-home:hoje_accounts_runway') {
+  throw new Error('missing portal-home comment marker in exact position');
+}
+const tabs = portal.getActiveSourceTabs();
+if (tabs.length !== 1 || tabs[0] !== 'hoje') throw new Error('bad active source tabs: ' + JSON.stringify(tabs));
+
+// Re-mount into another slot should not lose original home or duplicate marker
+if (!portal.mountInto('hoje_accounts_runway', slot2)) throw new Error('re-mount failed');
+if (slot2.children[0] !== targetSec || slot1.children.length !== 0) throw new Error('re-mount did not move cleanly');
+if (root.countById('inner-input') !== 1) throw new Error('duplicate id after re-mount');
+
+// Restore returns exact node to exact position and removes marker
+portal.restore('hoje_accounts_runway');
+if (portal.isMounted('hoje_accounts_runway')) throw new Error('expected isMounted false after restore');
+if (paneHoje.children[0] !== beforeSec || paneHoje.children[1] !== targetSec || paneHoje.children[2] !== afterSec) {
+  throw new Error('did not restore to exact original position');
+}
+if (root.countById('inner-input') !== 1) throw new Error('duplicate id after restore');
+
+// Idempotent restore and restoreAll
+portal.restore('hoje_accounts_runway');
+portal.mountInto('hoje_accounts_runway', slot1);
+portal.restoreAll();
+if (portal.isMounted('hoje_accounts_runway') || paneHoje.children[1] !== targetSec) {
+  throw new Error('restoreAll failed');
+}
+if (portal.getActiveSourceTabs().length !== 0) throw new Error('active source tabs should be empty');
+console.log('OK');
+"""
+    proc = subprocess.run(
+        ["node", "-e", script],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert "OK" in proc.stdout
+
+
+def test_all_views_contain_required_module_anchors() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    view_files = [
+        repo_root / "ui" / "src" / "views_hoje.js",
+        repo_root / "ui" / "src" / "views_planejar.js",
+        repo_root / "ui" / "src" / "views_historico.js",
+        repo_root / "ui" / "src" / "views_contas.js",
+        repo_root / "ui" / "src" / "views_diagnostico.js",
+        repo_root / "ui" / "src" / "views_ajustes.js",
+    ]
+    combined = "\n".join(p.read_text(encoding="utf-8") for p in view_files)
+    expected_ids = [
+        # Hoje (6)
+        "hoje_accounts_runway",
+        "hoje_chat_context",
+        "hoje_actions_now",
+        "hoje_kpis",
+        "hoje_concurrency",
+        "hoje_recent_tasks",
+        # Planejar (4)
+        "planejar_simulator",
+        "planejar_pareto",
+        "planejar_cycles",
+        "planejar_ai_history",
+        # Historico (1)
+        "historico_evolution",
+        # Contas (2)
+        "contas_timeline",
+        "contas_calibrations",
+        # Diagnostico (4)
+        "diag_chat_consultant",
+        "diag_quota_breakdown",
+        "diag_performance",
+        "diag_habits",
+        # Ajustes (3)
+        "ajustes_general",
+        "ajustes_alerts",
+        "ajustes_ai_refiner",
+    ]
+    for mid in expected_ids:
+        token = f'data-module-id="{mid}"'
+        count = combined.count(token)
+        assert count == 1, f"Expected {token} exactly once across views, found {count}"
+
+

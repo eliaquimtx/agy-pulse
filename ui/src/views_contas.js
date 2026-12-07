@@ -18,7 +18,7 @@
   function template() {
     return (
       '<div class="p-view" id="contas-root">' +
-      '  <section class="p-panel p-stack-lg">' +
+      '  <section class="p-panel p-stack-lg" data-module-id="contas_timeline">' +
       '    <div class="p-panel-head">' +
       '      <div>' +
       '        <h2 class="p-panel-title">Contas e linha do tempo de uso</h2>' +
@@ -50,7 +50,7 @@
       '      <button type="button" class="p-btn p-btn-warn p-btn-sm" id="contas-exhaust-btn">Cota acabou → Trocar</button>' +
       '    </div>' +
       '  </section>' +
-      '  <section class="p-panel p-stack">' +
+      '  <section class="p-panel p-stack" data-module-id="contas_calibrations">' +
       '    <div class="p-panel-head">' +
       '      <div>' +
       '        <h3 class="p-panel-title-sm">Histórico de conferências de cota</h3>' +

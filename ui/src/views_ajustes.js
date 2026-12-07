@@ -8,7 +8,7 @@
     return (
       '<div class="p-view" id="ajustes-root">' +
       '  <div class="p-grid-2">' +
-      '    <section class="p-panel p-stack-lg">' +
+      '    <section class="p-panel p-stack-lg" data-module-id="ajustes_general">' +
       '      <h2 class="p-panel-title">Preferências gerais</h2>' +
       '      <div class="p-stack">' +
       '        <div class="p-setting-row">' +
@@ -48,7 +48,7 @@
       '      </div>' +
       '    </section>' +
       '  </div>' +
-      '  <section class="p-panel p-stack-lg" id="ajustes-alerts-panel">' +
+      '  <section class="p-panel p-stack-lg" id="ajustes-alerts-panel" data-module-id="ajustes_alerts">' +
       '    <div class="p-panel-head">' +
       '      <div><h2 class="p-panel-title">Alertas e notificações</h2><p class="p-section-sub">Sincronizado entre Dashboard, Side Panel e Popup HUD.</p></div>' +
       '      <div class="p-row-actions">' +
@@ -80,7 +80,7 @@
       '      </div>' +
       '    </div>' +
       '  </section>' +
-      '  <section class="p-panel p-stack">' +
+      '  <section class="p-panel p-stack" data-module-id="ajustes_ai_refiner">' +
       '    <div class="p-panel-head">' +
       '      <div><h3 class="p-panel-title-sm">Análise profunda com IA (opcional)</h3><p class="p-section-sub">Refina o simulador usando um modelo local (Ollama) ou API própria. Nenhum texto bruto é salvo no banco.</p></div>' +
       '      <div class="p-row-actions">' +

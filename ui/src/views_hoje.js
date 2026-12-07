@@ -37,7 +37,7 @@
         <div id="quota-anomaly-banner" class="p-banner p-banner-warn" hidden></div>
 
         <!-- HERO: Suas contas e tempo disponível (direto no canvas, 3 cards independentes) -->
-        <section class="p-stack">
+        <section class="p-stack" data-module-id="hoje_accounts_runway">
           <div class="p-section-head">
             <div>
               <h2 class="p-panel-title">Suas contas e tempo disponível</h2>
@@ -52,7 +52,7 @@
         </section>
 
         <!-- INSIGHTS INTELIGENTES -->
-        <section class="p-panel p-stack">
+        <section class="p-panel p-stack" data-module-id="hoje_actions_now">
           <div class="p-panel-head">
             <div>
               <h2 class="p-panel-title">O que você pode melhorar agora</h2>
@@ -64,7 +64,7 @@
         </section>
 
         <!-- 4 KPIs ESSENCIAIS -->
-        <section id="hoje-kpi-grid" class="p-grid-4" aria-label="Resumo geral">
+        <section id="hoje-kpi-grid" class="p-grid-4" aria-label="Resumo geral" data-module-id="hoje_kpis">
           <div class="p-panel p-panel-compact" data-tip="kpi_active_hours" tabindex="0">
             <div class="p-subtle p-tip-lbl" style="font-size:12px">Horas ativas (30d)<span class="p-tip-i" aria-hidden="true">i</span></div>
             <div id="kpi-active-hours" class="p-kpi-val tabular">—</div>
@@ -88,7 +88,7 @@
         </section>
 
         <!-- CONCORRÊNCIA & RITMO -->
-        <section id="pool-concurrency-card" class="p-panel p-panel-compact p-row-between" hidden>
+        <section id="pool-concurrency-card" class="p-panel p-panel-compact p-row-between" hidden data-module-id="hoje_concurrency">
           <div class="p-row" style="gap:10px;min-width:0">
             <span id="pool-concurrency-pill" class="p-pill p-pill-ok">Ritmo saudável</span>
             <div id="pool-concurrency-text" class="p-muted" style="font-size:12.5px"></div>
@@ -98,7 +98,7 @@
 
         <!-- CHAT ATUAL + ÚLTIMAS TAREFAS (2 painéis lado a lado como no mockup) -->
         <div id="hoje-chat" class="p-grid-2">
-          <section class="p-panel p-stack" data-tip="chat_context">
+          <section class="p-panel p-stack" data-tip="chat_context" data-module-id="hoje_chat_context">
             <div class="p-row-between">
               <h3 class="p-panel-title-sm p-tip-lbl">Chat atual · Memória de contexto<span class="p-tip-i" aria-hidden="true">i</span></h3>
               <span id="chat-ctx-pill" class="p-pill p-pill-neutral tabular">—</span>
@@ -136,7 +136,7 @@
             </div>
           </section>
 
-          <section class="p-panel p-stack">
+          <section class="p-panel p-stack" data-module-id="hoje_recent_tasks">
             <div class="p-row-between">
               <h3 class="p-panel-title-sm">Últimas tarefas deste chat</h3>
               <span class="p-subtle p-tip-lbl" style="font-size:12px" data-tip="chat_recent_impact" tabindex="0">Impacto na cota 5h<span class="p-tip-i" aria-hidden="true">i</span></span>

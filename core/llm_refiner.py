@@ -35,6 +35,12 @@ VALID_ARCHETYPES: tuple[str, ...] = (
 VALID_SCALES: tuple[str, ...] = ("S", "M", "L", "XL")
 VALID_MODES: tuple[str, ...] = ("single", "subagent", "orchestrator", "swarm")
 VALID_PROVIDERS: tuple[str, ...] = ("ollama", "openai_compatible", "gemini_api")
+_PROVIDER_ALIASES: dict[str, str] = {
+    "gemini": "gemini_api",
+    "google": "gemini_api",
+    "openai": "openai_compatible",
+    "openai-compatible": "openai_compatible",
+}
 
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
@@ -61,15 +67,18 @@ def compute_prompt_hash(prompt_text: str) -> str:
 
 def _normalize_cfg(cfg: dict[str, Any] | None) -> dict[str, Any]:
     raw = cfg if isinstance(cfg, dict) else {}
-    provider = str(raw.get("provider") or "ollama").strip().lower()
+    provider_raw = str(raw.get("provider") or "ollama").strip().lower()
+    provider = _PROVIDER_ALIASES.get(provider_raw, provider_raw)
     endpoint = str(raw.get("endpoint") or "http://127.0.0.1:11434").strip().rstrip("/")
+    if endpoint and "://" not in endpoint and provider in ("ollama", "openai_compatible"):
+        endpoint = f"http://{endpoint}"
     model = str(raw.get("model") or "qwen2.5:3b").strip()
     api_key_env_var = str(raw.get("apiKeyEnvVar") or "GEMINI_API_KEY").strip()
     try:
-        timeout_sec = float(raw.get("timeoutSec", 6.0))
+        timeout_sec = float(raw.get("timeoutSec", 15.0))
     except (TypeError, ValueError):
-        timeout_sec = 6.0
-    timeout_sec = max(0.5, min(30.0, timeout_sec))
+        timeout_sec = 15.0
+    timeout_sec = max(0.5, min(45.0, timeout_sec))
     return {
         "enabled": bool(raw.get("enabled", False)),
         "mode": str(raw.get("mode") or "on_demand").strip().lower(),
@@ -262,7 +271,8 @@ def _call_ollama(
         "model": cfg["model"],
         "stream": False,
         "format": "json",
-        "options": {"temperature": 0.1},
+        "keep_alive": "10m",
+        "options": {"temperature": 0.1, "num_ctx": 2048, "num_predict": 260},
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},

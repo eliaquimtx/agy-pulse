@@ -44,6 +44,38 @@ _FILE_REF_RE = re.compile(
     re.IGNORECASE,
 )
 _TIER_RANK: dict[str, int] = {"T4": 1, "T3": 2, "T2": 3, "T1": 4}
+_ARCHETYPE_LABELS_PT: dict[str, str] = {
+    "code_edit": "edição de código",
+    "debug": "depuração",
+    "chat": "conversa rápida",
+    "plan": "planejamento",
+    "planning": "planejamento",
+    "research": "pesquisa",
+    "refactor": "refatoração",
+    "review": "revisão",
+    "ops": "operações/infra",
+    "tests": "testes",
+    "docs": "documentação",
+    "quick_fix": "ajuste rápido",
+}
+
+
+def _human_model_name(model_id: str) -> str:
+    raw = str(model_id or "").strip()
+    if not raw:
+        return "modelo sugerido"
+    parts = [p for p in raw.replace("_", "-").split("-") if p]
+    effort_tokens = {"low", "medium", "high", "xhigh"}
+    if len(parts) >= 2 and parts[-1].lower() in effort_tokens:
+        effort = parts[-1].capitalize()
+        base = " ".join(p.capitalize() if p.isalpha() else p for p in parts[:-1])
+        return f"{base} ({effort})"
+    return " ".join(p.capitalize() if p.isalpha() else p for p in parts)
+
+
+def _human_archetype_pt(archetype: str) -> str:
+    key = str(archetype or "").strip().lower()
+    return _ARCHETYPE_LABELS_PT.get(key, key.replace("_", " ") or "esta tarefa")
 
 
 def _utc_now_iso() -> str:
@@ -283,11 +315,15 @@ def evaluate_live_advisory(
     action_reason = ""
     should_notify = False
 
+    rec_name = _human_model_name(rec_spec.model_id)
+    curr_name = _human_model_name(curr_spec.model_id)
+    arch_lbl = _human_archetype_pt(archetype)
+
     if over_compact:
         severity = "compact_handoff"
         action_reason = (
-            f"Contexto em {context_tokens // 1000}k (zona /compact). "
-            f"Abra Novo Chat usando {rec_spec.model_id} ({rec_spec.tier}) para {archetype}."
+            f"Contexto em {context_tokens // 1000}k tokens. "
+            f"Abra um Novo Chat com {rec_name} para {arch_lbl} e evite custo extra de contexto longo."
         )
         should_notify = notif_mode != "off"
     elif not same_model and curr_rank > 0 and rec_rank > 0:
@@ -295,17 +331,16 @@ def evaluate_live_advisory(
             # Under-powered model risking Small Model Retry Tax
             severity = "underpowered"
             action_reason = (
-                f"Tarefa detectada como {archetype} ({session_mode}); "
-                f"{curr_spec.model_id} ({curr_spec.tier}) tem risco de retries. "
-                f"Recomendado: {rec_spec.model_id} ({rec_spec.tier})."
+                f"Para {arch_lbl}, {curr_name} tem mais risco de retrabalho. "
+                f"Prefira {rec_name}."
             )
             should_notify = notif_mode != "off"
         elif curr_rank > rec_rank:
             if warm_cache and notif_mode != "always":
                 severity = "keep_cache"
                 action_reason = (
-                    f"Chat quente ({context_tokens // 1000}k) — mantenha {curr_spec.model_id} "
-                    f"para preservar o cache (próximo chat limpo: {rec_spec.model_id})."
+                    f"Chat aquecido ({context_tokens // 1000}k) — mantenha {curr_name} "
+                    f"para aproveitar o cache (no próximo chat novo, use {rec_name})."
                 )
                 should_notify = False
             else:
@@ -317,9 +352,8 @@ def evaluate_live_advisory(
                 ):
                     severity = "overkill"
                     action_reason = (
-                        f"Para {archetype} ({session_mode}), {rec_spec.model_id} ({rec_spec.tier}) "
-                        f"entrega resultado equivalente economizando ~{savings_pct:.0f}% de custo/cota "
-                        f"em vez de {curr_spec.model_id} ({curr_spec.tier})."
+                        f"Para {arch_lbl}, {rec_name} entrega resultado equivalente "
+                        f"economizando ~{savings_pct:.0f}% de cota em vez de {curr_name}."
                     )
                     should_notify = True
 

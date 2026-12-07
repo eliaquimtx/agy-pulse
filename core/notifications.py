@@ -108,6 +108,32 @@ def _extract_notif_config(settings: dict[str, Any]) -> dict[str, Any]:
     return base
 
 
+def _human_model(model_id: str) -> str:
+    raw = str(model_id or "").strip()
+    if not raw:
+        return ""
+    parts = [p for p in raw.replace("_", "-").split("-") if p]
+    effort_tokens = {"low", "medium", "high", "xhigh"}
+    if len(parts) >= 2 and parts[-1].lower() in effort_tokens:
+        effort = parts[-1].capitalize()
+        base = " ".join(p.capitalize() if p.isalpha() else p for p in parts[:-1])
+        return f"{base} ({effort})"
+    return " ".join(p.capitalize() if p.isalpha() else p for p in parts)
+
+
+def _resolve_account_info(account_id: str | None, global_state: dict[str, Any]) -> dict[str, str] | None:
+    aid = str(account_id or "").strip()
+    if not aid:
+        return None
+    accounts_list = global_state.get("accounts")
+    if isinstance(accounts_list, list):
+        for a in accounts_list:
+            if isinstance(a, dict) and str(a.get("id") or "") == aid:
+                lbl = str(a.get("label") or a.get("name") or aid).strip()
+                return {"id": aid, "label": lbl}
+    return {"id": aid, "label": aid}
+
+
 def _resolve_chat_info(
     conv_id: str | None,
     global_state: dict[str, Any],
@@ -359,7 +385,8 @@ def build_notifications(
                                     "category": "quotaLow",
                                     "severity": "warning",
                                     "title": f"Cota 5h baixa: {pool_label} em {rem_val:.0f}%",
-                                    "body": f"Pool {pool_label} está abaixo de {quota_5h_warn:.0f}%. O Bandit/BwK já aumenta automaticamente a proteção de cota.",
+                                    "body": f"Pool {pool_label} abaixo de {quota_5h_warn:.0f}%. Priorize modelos mais econômicos ou alterne de conta.",
+                                    "account": _resolve_account_info(active_acc, global_state),
                                     "timestamp": str(q.get("last_calibrated_at") or now_iso),
                                     "read": nid in read_ids,
                                     "action": {
@@ -382,6 +409,7 @@ def build_notifications(
                                     "severity": "warning",
                                     "title": f"Cota semanal baixa: {pool_label} em {wk_val:.0f}%",
                                     "body": f"Restante semanal estimado do pool {pool_label} abaixo de {quota_wk_warn:.0f}%.",
+                                    "account": _resolve_account_info(active_acc, global_state),
                                     "timestamp": str(q.get("last_calibrated_at") or now_iso),
                                     "read": nid in read_ids,
                                     "action": {
@@ -491,12 +519,13 @@ def build_notifications(
                     continue
                 conv = (full_cid or "live")[:12]
                 rec_m = str(advisory.get("recommended_model_id") or "")
+                rec_m_human = _human_model(rec_m)
                 nid = f"advisory:{conv}:{sev_raw}:{rec_m}"
                 if nid not in dismissed:
                     title = (
-                        f"Sugestão de modelo: {rec_m}"
-                        if rec_m
-                        else "Alerta de alinhamento de modelo"
+                        f"Sugestão de modelo: {rec_m_human}"
+                        if rec_m_human
+                        else "Sugestão de modelo para este chat"
                     )
                     chat_info = _resolve_chat_info(full_cid, global_state)
                     item_dict: dict[str, Any] = {
@@ -619,8 +648,8 @@ def build_notifications(
                             "kind": "reactive",
                             "category": "modelHealthDrift",
                             "severity": "warning",
-                            "title": f"Queda de qualidade detectada em {mid}",
-                            "body": f"Qualidade recente caiu de {float(qd.get('baseline_quality') or 0) * 100:.0f}% para {float(qd.get('recent_quality') or 0) * 100:.0f}% (CUSUM).",
+                            "title": f"Queda de qualidade em {_human_model(mid) or mid}",
+                            "body": f"Acerto recente caiu de {float(qd.get('baseline_quality') or 0) * 100:.0f}% para {float(qd.get('recent_quality') or 0) * 100:.0f}%.",
                             "timestamp": now_iso,
                             "read": nid in read_ids,
                             "action": {
@@ -642,8 +671,8 @@ def build_notifications(
                             "kind": "reactive",
                             "category": "modelHealthDrift",
                             "severity": "warning",
-                            "title": f"Pico de latência P90 em {mid} ({ld.get('ratio', '?')}×)",
-                            "body": f"P90 recente em {ld.get('p90_recent_ms', '?')}ms vs baseline {ld.get('p90_baseline_ms', '?')}ms.",
+                            "title": f"Lentidão em {_human_model(mid) or mid} ({ld.get('ratio', '?')}x)",
+                            "body": f"Tempo recente em {ld.get('p90_recent_ms', '?')}ms vs normal de {ld.get('p90_baseline_ms', '?')}ms.",
                             "timestamp": now_iso,
                             "read": nid in read_ids,
                             "action": {
@@ -691,7 +720,8 @@ def build_notifications(
                                         "category": "quotaRunwayRisk",
                                         "severity": sev,
                                         "title": f"Risco de esgotar {pool_label} antes do reset{eta_str}",
-                                        "body": f"Probabilidade estimada de {breach_prob:.0f}% de romper a janela 5h no ritmo atual.",
+                                        "body": f"Probabilidade estimada de {breach_prob:.0f}% de zerar a janela 5h no ritmo atual.",
+                                        "account": _resolve_account_info(active_acc, global_state),
                                         "confidence_label": f"{round(breach_prob)}% risco",
                                         "timestamp": now_iso,
                                         "read": nid in read_ids,
@@ -735,8 +765,9 @@ def build_notifications(
                                     "kind": "predictive",
                                     "category": "quotaSurplus",
                                     "severity": "info",
-                                    "title": f"Sobra projetada em {pool_label}: ~{surplus_pct:.0f}%",
-                                    "body": f"Faltam {hours_val:.1f}h para o reset com folga de cota. Bom momento para tarefas T1/revisões.",
+                                    "title": f"Sobra de cota em {pool_label}: ~{surplus_pct:.0f}%",
+                                    "body": f"Faltam {hours_val:.1f}h para o reset com folga. Bom momento para tarefas complexas ou revisões.",
+                                    "account": _resolve_account_info(active_acc, global_state),
                                     "confidence_label": f"{round(surplus_pct)}% sobra",
                                     "timestamp": now_iso,
                                     "read": nid in read_ids,
@@ -779,8 +810,8 @@ def build_notifications(
                                     "kind": "predictive",
                                     "category": "contextForecast",
                                     "severity": "warning" if turns_val <= 2 else "info",
-                                    "title": f"/compact previsto em ~{turns_val} turno(s)",
-                                    "body": f"Contexto atual em {round(curr_ctx / 1000)}k tokens. Planeje /compact antes de cruzar 150k.",
+                                    "title": f"Compactar chat em ~{turns_val} turno(s)",
+                                    "body": f"Contexto em {round(curr_ctx / 1000)}k tokens. Use /compact antes de cruzar 150k para evitar custo extra.",
                                     "confidence_label": f"~{turns_val} turnos",
                                     "timestamp": now_iso,
                                     "read": nid in read_ids,

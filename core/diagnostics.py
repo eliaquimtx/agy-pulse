@@ -84,11 +84,11 @@ def compute_context_rot_curves(
     *,
     days: int = 60,
 ) -> dict[str, Any]:
-    """3. Context Rot Curves: error/rework rate by context bucket per model + empirical safe ceiling."""
+    """3. Context Rot Curves: tool-normalized error rate by context bucket per model + empirical safe ceiling."""
     since = _cutoff_iso(days)
     rows = conn.execute(
         """
-        SELECT model_id, context_after_tokens, tool_error_count, semantic_correction_flag, usd_equivalent
+        SELECT model_id, context_after_tokens, tool_calls, tool_error_count, semantic_correction_flag, usd_equivalent
         FROM tasks
         WHERE started_at >= ? AND COALESCE(model_id, '') != ''
         """,
@@ -102,14 +102,17 @@ def compute_context_rot_curves(
         ("150k-200k", 150_000, 200_000),
         ("200k+", 200_000, 10_000_000),
     ]
-    by_model: dict[str, dict[str, list[tuple[int, int]]]] = defaultdict(lambda: defaultdict(list))
+    # Tuple per task: (ctx_tokens, tool_calls, tool_errors, is_rework)
+    by_model: dict[str, dict[str, list[tuple[int, int, int, int]]]] = defaultdict(lambda: defaultdict(list))
     for r in rows:
         mid = str(r["model_id"])
         ctx = _safe_int(r["context_after_tokens"], 0)
-        bad = 1 if (_safe_int(r["tool_error_count"]) > 0 or _safe_int(r["semantic_correction_flag"]) > 0) else 0
+        t_calls = max(1, _safe_int(r["tool_calls"], 0))
+        t_errs = max(0, _safe_int(r["tool_error_count"], 0))
+        rework = 1 if (t_errs >= 3 or _safe_int(r["semantic_correction_flag"]) > 0) else 0
         for label, lo, hi in buckets:
             if lo <= ctx < hi:
-                by_model[mid][label].append((ctx, bad))
+                by_model[mid][label].append((ctx, t_calls, t_errs, rework))
                 break
 
     models_out: dict[str, Any] = {}
@@ -122,12 +125,25 @@ def compute_context_rot_curves(
             pts = bmap.get(label, [])
             n = len(pts)
             total_n += n
-            err_rate = (sum(b for _, b in pts) / n) if n > 0 else 0.0
+            sum_tools = sum(tc for _, tc, _, _ in pts)
+            sum_errs = sum(te for _, _, te, _ in pts)
+            sum_rework = sum(rw for _, _, _, rw in pts)
+            err_rate = (sum_errs / sum_tools) if sum_tools > 0 else 0.0
+            rework_rate = (sum_rework / n) if n > 0 else 0.0
             if base_rate is None and n >= 2:
                 base_rate = err_rate
-            if n >= 3 and base_rate is not None and err_rate >= max(0.35, base_rate * 1.8) and lo >= 100_000:
+            if n >= 3 and base_rate is not None and err_rate >= max(0.08, base_rate * 1.8) and lo >= 100_000:
                 safe_ceiling = min(safe_ceiling, lo)
-            curve.append({"bucket": label, "samples": n, "error_rate_pct": round(err_rate * 100.0, 1)})
+            curve.append(
+                {
+                    "bucket": label,
+                    "samples": n,
+                    "tool_calls": sum_tools,
+                    "tool_errors": sum_errs,
+                    "error_rate_pct": round(err_rate * 100.0, 2),
+                    "rework_rate_pct": round(rework_rate * 100.0, 1),
+                }
+            )
         if total_n < 6:
             safe_ceiling = _DEFAULT_SAFE_CEILING
         models_out[mid] = {
@@ -136,7 +152,12 @@ def compute_context_rot_curves(
             "buckets": curve,
         }
 
-    return {"days": days, "default_safe_ceiling_tokens": _DEFAULT_SAFE_CEILING, "models": models_out}
+    return {
+        "days": days,
+        "metric": "errors_per_100_tool_calls",
+        "default_safe_ceiling_tokens": _DEFAULT_SAFE_CEILING,
+        "models": models_out,
+    }
 
 
 def advise_context_action(

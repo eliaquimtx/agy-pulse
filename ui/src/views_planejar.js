@@ -347,7 +347,41 @@
       `;
     }).join('');
 
+    const clsInfo = (data && data.classification) || {};
+    const refStatus = String(data.refiner_status || clsInfo.refiner_status || 'not_requested');
+    const refError = String(data.refiner_error || clsInfo.refiner_error || '');
+    const refModel = String(clsInfo.refiner_model || '');
+    const refLatMs = Number(clsInfo.refiner_latency_ms || 0);
+    const refSubtasks = Array.isArray(clsInfo.subtasks) ? clsInfo.subtasks : [];
+    const refRationale = String(clsInfo.rationale || '').trim();
+    let aiAnalysisHtml = '';
+    if (refStatus === 'ok') {
+      const metaParts = [
+        clsInfo.category_label || copy.humanizeArchetype(clsInfo.inferred_archetype || ''),
+        clsInfo.complexity_scale ? `Escala ${clsInfo.complexity_scale}` : '',
+        clsInfo.estimated_steps ? `~${Math.round(Number(clsInfo.estimated_steps))} passos` : '',
+      ].filter(Boolean).join(' · ');
+      aiAnalysisHtml = `
+        <div class="p-panel p-panel-compact p-stack-sm" style="border-color:var(--pred-border)">
+          <div class="p-row-between" style="flex-wrap:wrap;gap:6px">
+            <span class="p-pill p-pill-pred">Análise com IA${refModel ? ` · ${core.esc(refModel)}` : ''}${refLatMs > 0 ? ` (${(refLatMs / 1000).toFixed(1)}s)` : ''}</span>
+            <span class="p-subtle" style="font-size:12px">${core.esc(metaParts)}</span>
+          </div>
+          ${refRationale ? `<div style="font-size:12.5px">${core.esc(refRationale)}</div>` : ''}
+          ${refSubtasks.length ? `<div class="p-row" style="gap:6px;flex-wrap:wrap">${refSubtasks.slice(0, 6).map((st) => `<span class="p-pill p-pill-neutral">${core.esc(st)}</span>`).join('')}</div>` : ''}
+        </div>
+      `;
+    } else if (refStatus === 'disabled' || refStatus === 'fallback') {
+      aiAnalysisHtml = `
+        <div class="p-panel p-panel-compact" style="border-color:var(--warn);font-size:12px">
+          <strong style="color:var(--warn)">${refStatus === 'disabled' ? 'Análise com IA desativada' : 'IA indisponível — estimativa local usada'}:</strong>
+          <span class="p-muted"> ${core.esc(refError || 'Ative ou teste o provedor em Ajustes → Análise profunda com IA.')}</span>
+        </div>
+      `;
+    }
+
     box.innerHTML = `
+      ${aiAnalysisHtml}
       <div class="p-row-between">
         <div>
           <div class="p-subtle" style="font-size:12px">Recomendação para esta tarefa</div>
@@ -798,10 +832,25 @@
           }
         }
         btn.disabled = true;
+        const hint = root.querySelector('#sim-status-hint');
+        if (hint) hint.textContent = useAi ? 'Analisando prompt com IA...' : 'Calculando estimativa...';
         try {
           const res = await ctx.transport.simulatePrompt(payload);
-          const hint = root.querySelector('#sim-status-hint');
-          if (hint) hint.textContent = useAi ? 'Refinado com análise profunda' : 'Recalculado agora · 0 tokens gastos';
+          const refSt = String((res && res.refiner_status) || '');
+          const refErr = String((res && res.refiner_error) || '');
+          const clsR = (res && res.classification) || {};
+          if (hint) {
+            if (!useAi) {
+              hint.textContent = 'Recalculado agora · 0 tokens gastos';
+            } else if (refSt === 'ok') {
+              const ms = Number(clsR.refiner_latency_ms || 0);
+              hint.textContent = `Refinado com IA (${clsR.refiner_model || 'LLM'}${ms > 0 ? ` · ${(ms / 1000).toFixed(1)}s` : ''})`;
+            } else if (refSt === 'disabled') {
+              hint.textContent = 'IA desativada em Ajustes · estimativa local usada';
+            } else {
+              hint.textContent = `Fallback local · ${refErr || 'IA indisponível'}`;
+            }
+          }
           _renderSimResult(ctx, root, res || {}, mode);
         } catch (err) {
           if (ctx.showToast) ctx.showToast({ title: 'Falha na simulação', body: String(err.message || err), tone: 'danger' });

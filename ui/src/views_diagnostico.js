@@ -146,10 +146,15 @@
       const bHigh = buckets.filter((b) => b.bucket === '150k-200k' || b.bucket === '200k+');
       const bLow = buckets.filter((b) => b.bucket === '0-50k' || b.bucket === '50k-100k' || b.bucket === '100k-150k');
       const sumErr = (arr) => {
-        const tot = arr.reduce((a, x) => a + Number(x.samples || 0), 0);
-        if (!tot) return null;
+        const totSamples = arr.reduce((a, x) => a + Number(x.samples || 0), 0);
+        if (!totSamples) return null;
+        const totTools = arr.reduce((a, x) => a + Number(x.tool_calls || 0), 0);
+        if (totTools > 0) {
+          const totErrs = arr.reduce((a, x) => a + Number(x.tool_errors || 0), 0);
+          return (totErrs / totTools) * 100.0;
+        }
         const w = arr.reduce((a, x) => a + Number(x.samples || 0) * Number(x.error_rate_pct || 0), 0);
-        return w / tot;
+        return w / totSamples;
       };
       return {
         model_id: mid,
@@ -233,7 +238,7 @@
       : '<p class="p-muted">Abra ou selecione um chat ativo do Antigravity para medir o peso exato de Regras, Skills e MCP carregados antes da 1ª mensagem.</p>';
 
     const rotHtml = rotRows.length
-      ? '<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Modelo</th><th>Limite seguro</th><th>Erros ≤150k</th><th>Erros &gt;150k</th><th>Amostras</th></tr></thead><tbody>' +
+      ? '<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Modelo</th><th>Limite seguro</th><th>Erros/100 tools ≤150k</th><th>Erros/100 tools &gt;150k</th><th>Amostras</th></tr></thead><tbody>' +
         rotRows
           .sort((a, b) => b.samples - a.samples)
           .slice(0, 6)
@@ -244,11 +249,11 @@
               '</strong></td><td class="p-mono">' +
               core.fmtK(r.safe_limit_tokens) +
               '</td><td class="p-mono">' +
-              (r.low_err != null ? r.low_err.toFixed(0) + '%' : '—') +
+              (r.low_err != null ? r.low_err.toFixed(1) + '%' : '—') +
               '</td><td class="p-mono" style="color:' +
-              (r.high_err != null && r.high_err >= 20 ? 'var(--warn)' : 'inherit') +
+              (r.high_err != null && r.high_err >= 5 ? 'var(--warn)' : 'inherit') +
               '">' +
-              (r.high_err != null ? r.high_err.toFixed(0) + '%' : '—') +
+              (r.high_err != null ? r.high_err.toFixed(1) + '%' : '—') +
               '</td><td class="p-mono">' +
               r.samples +
               '</td></tr>'
@@ -270,7 +275,7 @@
       '    <p class="p-diag-explain">Tudo o que o Antigravity carrega automaticamente (regras, skills e ferramentas MCP) antes da sua primeira mensagem e reenvia em cada turno.</p>' +
       turn0Html +
       '    <h4 class="p-sub-heading" style="margin-top:12px">Limite seguro por modelo (seu histórico real)</h4>' +
-      '    <p class="p-diag-explain">Compara a taxa de erro quando o chat está leve (≤150k) versus pesado (&gt;150k).</p>' +
+      '    <p class="p-diag-explain">Taxa de erros a cada 100 chamadas de ferramenta (normalizada pelo tamanho da tarefa) com chat leve (≤150k) vs pesado (&gt;150k).</p>' +
       rotHtml +
       '  </section>' +
       '</div>'

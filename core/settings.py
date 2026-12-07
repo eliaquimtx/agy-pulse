@@ -81,7 +81,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
             "endpoint": "http://127.0.0.1:11434",
             "model": "qwen2.5:3b",
             "apiKeyEnvVar": "GEMINI_API_KEY",
-            "timeoutSec": 6.0,
+            "timeoutSec": 15.0,
         },
     },
     "uiPrefs": {},

@@ -83,12 +83,16 @@
       '  <section class="p-panel p-stack">' +
       '    <div class="p-panel-head">' +
       '      <div><h3 class="p-panel-title-sm">Análise profunda com IA (opcional)</h3><p class="p-section-sub">Refina o simulador usando um modelo local (Ollama) ou API própria. Nenhum texto bruto é salvo no banco.</p></div>' +
-      '      <label class="p-switch"><input type="checkbox" id="set-refiner-enabled"><span class="p-switch-track"></span></label>' +
+      '      <div class="p-row-actions">' +
+      '        <label class="p-switch" title="Ativar análise profunda com IA"><input type="checkbox" id="set-refiner-enabled"><span class="p-switch-track"></span></label>' +
+      '        <button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-save-refiner-btn">Salvar IA</button>' +
+      '      </div>' +
       '    </div>' +
-      '    <div class="p-grid-3">' +
-      '      <select class="p-select" id="set-refiner-provider" aria-label="Provedor"><option value="ollama">Ollama (Local)</option><option value="gemini">Gemini API</option><option value="openai">OpenAI-compatible</option></select>' +
-      '      <input class="p-input" id="set-refiner-endpoint" placeholder="127.0.0.1:11434" aria-label="Endereço" />' +
-      '      <div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" style="flex:1" placeholder="qwen2.5:3b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div>' +
+      '    <div class="p-grid-2" style="gap:10px">' +
+      '      <label class="p-field"><span>Provedor</span><select class="p-select" id="set-refiner-provider" aria-label="Provedor"><option value="ollama">Ollama (Local)</option><option value="gemini_api">Gemini API</option><option value="openai_compatible">OpenAI-compatible</option></select></label>' +
+      '      <label class="p-field"><span>Modelo</span><div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" style="flex:1" placeholder="qwen2.5:3b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div></label>' +
+      '      <label class="p-field"><span>Endereço (Ollama / OpenAI-compatible)</span><input class="p-input" id="set-refiner-endpoint" placeholder="127.0.0.1:11434" aria-label="Endereço" /></label>' +
+      '      <label class="p-field"><span>Variável de ambiente da API key (nuvem)</span><input class="p-input" id="set-refiner-apikey-env" placeholder="GEMINI_API_KEY" aria-label="Variável de ambiente da API key" /></label>' +
       '    </div>' +
       '  </section>' +
       '  <section class="p-panel p-stack" id="ajustes-advanced-slot" style="border-style:dashed;border-color:var(--border-strong)">' +
@@ -142,7 +146,8 @@
           enabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked),
           provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
           endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
-          model: (root.querySelector('#set-refiner-model') || {}).value || ''
+          model: (root.querySelector('#set-refiner-model') || {}).value || '',
+          apiKeyEnvVar: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
         })
       })
     };
@@ -166,6 +171,10 @@
     if (saveBtn) saveBtn.addEventListener('click', function () { saveHandler('Preferências salvas'); });
     var saveAlertsBtn = root.querySelector('#set-save-alerts-btn');
     if (saveAlertsBtn) saveAlertsBtn.addEventListener('click', function () { saveHandler('Alertas salvos'); });
+    var saveRefinerBtn = root.querySelector('#set-save-refiner-btn');
+    if (saveRefinerBtn) saveRefinerBtn.addEventListener('click', function () { saveHandler('Configuração de IA salva'); });
+    var refinerToggle = root.querySelector('#set-refiner-enabled');
+    if (refinerToggle) refinerToggle.addEventListener('change', function () { saveHandler(refinerToggle.checked ? 'Análise com IA ativada' : 'Análise com IA desativada'); });
 
     var syncBtn = root.querySelector('#set-sync-prices');
     if (syncBtn) syncBtn.addEventListener('click', function () { if (ctx.openPriceSyncModal) ctx.openPriceSyncModal(); });
@@ -205,7 +214,9 @@
         ctx.transport.testLlmRefiner({
           provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
           endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
-          model: (root.querySelector('#set-refiner-model') || {}).value || ''
+          model: (root.querySelector('#set-refiner-model') || {}).value || '',
+          api_key_env_var: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY',
+          apiKeyEnvVar: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
         }).then(function (res) {
           if (ctx.showToast) ctx.showToast({ title: res && res.ok ? 'Conexão OK' : 'Sem resposta', body: (res && (res.message || res.error)) || 'Teste concluído.', tone: res && res.ok ? 'ok' : 'warn' });
         }).catch(function () {
@@ -247,10 +258,14 @@
     setChk('set-pred-rotation', cats.accountRotation !== false);
 
     var refiner = pCfg.llmRefiner || {};
+    var normProv = String(refiner.provider || 'ollama').toLowerCase();
+    if (normProv === 'gemini') normProv = 'gemini_api';
+    if (normProv === 'openai') normProv = 'openai_compatible';
     setChk('set-refiner-enabled', refiner.enabled);
-    setVal('set-refiner-provider', refiner.provider || 'ollama');
+    setVal('set-refiner-provider', normProv);
     setVal('set-refiner-endpoint', refiner.endpoint || '');
     setVal('set-refiner-model', refiner.model || '');
+    setVal('set-refiner-apikey-env', refiner.apiKeyEnvVar || 'GEMINI_API_KEY');
 
     var ttlBadge = root.querySelector('#matrix-ttl-badge');
     if (ttlBadge && state.model_matrix_health) {

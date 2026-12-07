@@ -287,6 +287,53 @@
     setTimeout(() => { if (toast.parentNode) toast.remove(); }, Number(item.durationMs || 4200));
   }
 
+  function _humanizeNotifText(text, core) {
+    let out = String(text || '');
+    if (!out) return '';
+    // Replace raw model slugs like gemini-4-neon-low or claude-opus-5.5-high
+    out = out.replace(/\b(?:gemini|claude|gpt|o\d)-[a-z0-9._-]+\b/gi, (slug) =>
+      core && core.modelLabel ? core.modelLabel(slug) : slug
+    );
+    // Clean internal mode / tier jargon
+    out = out.replace(/\s*\((?:adhoc|plan|T[1-4])\)/gi, '');
+    out = out.replace(/\bcode_edit\b/g, 'edição de código');
+    out = out.replace(/\bquick_fix\b/g, 'ajuste rápido');
+    out = out.replace(/\bdebug\b/g, 'depuração');
+    out = out.replace(/\brefactor\b/g, 'refatoração');
+    out = out.replace(/\bresearch\b/g, 'pesquisa');
+    out = out.replace(/\breview\b/g, 'revisão');
+    out = out.replace(/\bchat\b/g, 'conversa rápida');
+    out = out.replace(/\btarefas T1\/revisões\b/gi, 'tarefas complexas ou revisões');
+    out = out.replace(/\bzona \/compact\b/gi, 'faixa de compactação');
+    out = out.replace(/\s{2,}/g, ' ').trim();
+    return out;
+  }
+
+  function _resolveNotifContext(n, state, core) {
+    const chatObj = n && typeof n.chat === 'object' && n.chat ? n.chat : null;
+    const actPayload = (n && n.action && n.action.payload) || {};
+    const cid = (chatObj && chatObj.conversation_id) || n.conversation_id || actPayload.conversation_id || '';
+    const chatMetaMap = (state && state.chat_meta_by_id) || {};
+    const meta = (cid && chatMetaMap[cid]) || {};
+    const chatLabel = (chatObj && (chatObj.chat_title || chatObj.label)) || meta.chat_title || meta.chat_label || meta.project_name || '';
+    const repoName = (chatObj && chatObj.repo_name) || meta.repo_name || '';
+    if (chatLabel || cid) {
+      return {
+        kind: 'chat',
+        cid,
+        label: chatLabel || (cid ? `Chat ${String(cid).slice(0, 8)}` : ''),
+        repo: repoName && repoName !== chatLabel ? repoName : '',
+      };
+    }
+    const accObj = n && typeof n.account === 'object' && n.account ? n.account : null;
+    const accId = (accObj && accObj.id) || actPayload.account_id || (n.category && /quota|calibration|rotation/i.test(String(n.category)) ? (state && state.active_account_id) || '' : '');
+    const accLabel = (accObj && accObj.label) || (accId && core && core.accountLabel ? core.accountLabel(state, accId) : '');
+    if (accLabel) {
+      return { kind: 'account', accountId: accId, label: accLabel };
+    }
+    return null;
+  }
+
   function renderNotifications(ctx, globalOrNotifState) {
     const root = ctx.root;
     const core = ns.core;
@@ -335,18 +382,40 @@
       const isCrit = String(n.severity || '').toLowerCase() === 'critical';
       const cls = isPred ? 'p-notif-pred' : isCrit ? 'p-notif-critical' : 'p-notif-reactive';
       const pill = isPred ? '<span class="p-pill p-pill-pred">Antecipado</span>' : isCrit ? '<span class="p-pill p-pill-danger">Crítico</span>' : '<span class="p-pill p-pill-warn">Agora</span>';
+      const cleanTitle = _humanizeNotifText(n.title || 'Alerta', core);
+      const cleanBody = _humanizeNotifText(n.body || n.message || '', core);
+      const ctxMeta = _resolveNotifContext(n, ctx.state, core);
+      let ctxLineHtml = '';
+      if (ctxMeta && ctxMeta.kind === 'chat') {
+        ctxLineHtml = `<div class="p-row" style="gap:6px;flex-wrap:wrap;font-size:11.5px;margin-top:2px"><span class="p-subtle">Chat:</span><strong style="font-weight:500">${core.esc(ctxMeta.label)}</strong>${ctxMeta.repo ? `<span class="p-pill p-pill-neutral" style="font-size:10.5px">${core.esc(ctxMeta.repo)}</span>` : ''}</div>`;
+      } else if (ctxMeta && ctxMeta.kind === 'account') {
+        ctxLineHtml = `<div class="p-row" style="gap:6px;font-size:11.5px;margin-top:2px"><span class="p-subtle">Conta:</span><span class="p-pill p-pill-neutral" style="font-size:10.5px">${core.esc(ctxMeta.label)}</span></div>`;
+      }
+      const act = n && typeof n.action === 'object' ? n.action : null;
+      let shortcutBtn = '';
+      if (tab === 'active') {
+        if (ctxMeta && ctxMeta.kind === 'chat' && ctxMeta.cid) {
+          shortcutBtn = `<button type="button" class="p-btn p-btn-primary p-btn-xs" data-notif-open-chat="${core.esc(ctxMeta.cid)}">Ver chat</button>`;
+        } else if (act && act.type === 'calibrate') {
+          shortcutBtn = `<button type="button" class="p-btn p-btn-primary p-btn-xs" data-notif-open-cal="1">Calibrar</button>`;
+        } else if (act && act.type === 'switch_tab' && act.payload && act.payload.tab) {
+          const targetTab = String(act.payload.tab);
+          const tabLbl = targetTab === 'accounts' ? 'Ver contas' : targetTab === 'diagnostics' ? 'Ver diagnóstico' : targetTab === 'predict' ? 'Ver plano' : 'Abrir';
+          shortcutBtn = `<button type="button" class="p-btn p-btn-xs" data-notif-open-tab="${core.esc(targetTab)}">${core.esc(tabLbl)}</button>`;
+        }
+      }
       return `
         <div class="p-notif-item ${cls} ${n.read ? 'is-read' : ''}">
           <div class="p-row-between">
             ${pill}
             <span class="p-subtle tabular" style="font-size:12px">${core.fmtSpDateTime(n.created_at || n.timestamp)}</span>
           </div>
-          <strong style="font-size:12.5px">${core.esc(n.title || 'Alerta')}</strong>
-          <p class="p-muted" style="margin:0;font-size:12px">${core.esc(n.body || n.message || '')}</p>
+          <strong style="font-size:12.5px">${core.esc(cleanTitle)}</strong>
+          ${ctxLineHtml}
+          <p class="p-muted" style="margin:0;font-size:12px">${core.esc(cleanBody)}</p>
           <div class="p-row-actions">
             ${tab === 'active'
-              ? `<button type="button" class="p-btn p-btn-xs" data-notif-act="mark_read" data-notif-id="${core.esc(nid)}">Marcar lido</button>
-                 <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-notif-act="dismiss" data-notif-id="${core.esc(nid)}">Dispensar</button>`
+              ? `${shortcutBtn}${!n.read ? `<button type="button" class="p-btn p-btn-xs" data-notif-act="mark_read" data-notif-id="${core.esc(nid)}">Lido</button>` : ''}<button type="button" class="p-btn p-btn-ghost p-btn-xs" data-notif-act="dismiss" data-notif-id="${core.esc(nid)}">Dispensar</button>`
               : `<button type="button" class="p-btn p-btn-xs" data-notif-act="restore" data-notif-id="${core.esc(nid)}">Restaurar</button>`}
           </div>
         </div>
@@ -388,6 +457,34 @@
           b.classList.toggle('is-active', b === kindBtn);
         });
         renderNotifications(ctx, ctx.state);
+        return;
+      }
+
+      const openChatBtn = ev.target.closest('[data-notif-open-chat]');
+      if (openChatBtn) {
+        const cid = openChatBtn.getAttribute('data-notif-open-chat') || '';
+        if (cid && ctx.state) {
+          ctx.state.selectedChatId = cid;
+          ctx.state.chatPinned = true;
+        }
+        _close(root, 'alerts-drawer');
+        if (ctx.switchTab) ctx.switchTab('hoje');
+        if (ctx.refresh) ctx.refresh();
+        return;
+      }
+
+      const openCalBtn = ev.target.closest('[data-notif-open-cal]');
+      if (openCalBtn) {
+        _close(root, 'alerts-drawer');
+        if (ctx.openCalModal) ctx.openCalModal();
+        return;
+      }
+
+      const openTabBtn = ev.target.closest('[data-notif-open-tab]');
+      if (openTabBtn) {
+        const t = openTabBtn.getAttribute('data-notif-open-tab') || 'hoje';
+        _close(root, 'alerts-drawer');
+        if (ctx.switchTab) ctx.switchTab(t);
         return;
       }
 

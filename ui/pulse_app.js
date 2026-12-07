@@ -2024,7 +2024,41 @@
       `;
     }).join('');
 
+    const clsInfo = (data && data.classification) || {};
+    const refStatus = String(data.refiner_status || clsInfo.refiner_status || 'not_requested');
+    const refError = String(data.refiner_error || clsInfo.refiner_error || '');
+    const refModel = String(clsInfo.refiner_model || '');
+    const refLatMs = Number(clsInfo.refiner_latency_ms || 0);
+    const refSubtasks = Array.isArray(clsInfo.subtasks) ? clsInfo.subtasks : [];
+    const refRationale = String(clsInfo.rationale || '').trim();
+    let aiAnalysisHtml = '';
+    if (refStatus === 'ok') {
+      const metaParts = [
+        clsInfo.category_label || copy.humanizeArchetype(clsInfo.inferred_archetype || ''),
+        clsInfo.complexity_scale ? `Escala ${clsInfo.complexity_scale}` : '',
+        clsInfo.estimated_steps ? `~${Math.round(Number(clsInfo.estimated_steps))} passos` : '',
+      ].filter(Boolean).join(' · ');
+      aiAnalysisHtml = `
+        <div class="p-panel p-panel-compact p-stack-sm" style="border-color:var(--pred-border)">
+          <div class="p-row-between" style="flex-wrap:wrap;gap:6px">
+            <span class="p-pill p-pill-pred">Análise com IA${refModel ? ` · ${core.esc(refModel)}` : ''}${refLatMs > 0 ? ` (${(refLatMs / 1000).toFixed(1)}s)` : ''}</span>
+            <span class="p-subtle" style="font-size:12px">${core.esc(metaParts)}</span>
+          </div>
+          ${refRationale ? `<div style="font-size:12.5px">${core.esc(refRationale)}</div>` : ''}
+          ${refSubtasks.length ? `<div class="p-row" style="gap:6px;flex-wrap:wrap">${refSubtasks.slice(0, 6).map((st) => `<span class="p-pill p-pill-neutral">${core.esc(st)}</span>`).join('')}</div>` : ''}
+        </div>
+      `;
+    } else if (refStatus === 'disabled' || refStatus === 'fallback') {
+      aiAnalysisHtml = `
+        <div class="p-panel p-panel-compact" style="border-color:var(--warn);font-size:12px">
+          <strong style="color:var(--warn)">${refStatus === 'disabled' ? 'Análise com IA desativada' : 'IA indisponível — estimativa local usada'}:</strong>
+          <span class="p-muted"> ${core.esc(refError || 'Ative ou teste o provedor em Ajustes → Análise profunda com IA.')}</span>
+        </div>
+      `;
+    }
+
     box.innerHTML = `
+      ${aiAnalysisHtml}
       <div class="p-row-between">
         <div>
           <div class="p-subtle" style="font-size:12px">Recomendação para esta tarefa</div>
@@ -2475,10 +2509,25 @@
           }
         }
         btn.disabled = true;
+        const hint = root.querySelector('#sim-status-hint');
+        if (hint) hint.textContent = useAi ? 'Analisando prompt com IA...' : 'Calculando estimativa...';
         try {
           const res = await ctx.transport.simulatePrompt(payload);
-          const hint = root.querySelector('#sim-status-hint');
-          if (hint) hint.textContent = useAi ? 'Refinado com análise profunda' : 'Recalculado agora · 0 tokens gastos';
+          const refSt = String((res && res.refiner_status) || '');
+          const refErr = String((res && res.refiner_error) || '');
+          const clsR = (res && res.classification) || {};
+          if (hint) {
+            if (!useAi) {
+              hint.textContent = 'Recalculado agora · 0 tokens gastos';
+            } else if (refSt === 'ok') {
+              const ms = Number(clsR.refiner_latency_ms || 0);
+              hint.textContent = `Refinado com IA (${clsR.refiner_model || 'LLM'}${ms > 0 ? ` · ${(ms / 1000).toFixed(1)}s` : ''})`;
+            } else if (refSt === 'disabled') {
+              hint.textContent = 'IA desativada em Ajustes · estimativa local usada';
+            } else {
+              hint.textContent = `Fallback local · ${refErr || 'IA indisponível'}`;
+            }
+          }
           _renderSimResult(ctx, root, res || {}, mode);
         } catch (err) {
           if (ctx.showToast) ctx.showToast({ title: 'Falha na simulação', body: String(err.message || err), tone: 'danger' });
@@ -3549,10 +3598,15 @@
       const bHigh = buckets.filter((b) => b.bucket === '150k-200k' || b.bucket === '200k+');
       const bLow = buckets.filter((b) => b.bucket === '0-50k' || b.bucket === '50k-100k' || b.bucket === '100k-150k');
       const sumErr = (arr) => {
-        const tot = arr.reduce((a, x) => a + Number(x.samples || 0), 0);
-        if (!tot) return null;
+        const totSamples = arr.reduce((a, x) => a + Number(x.samples || 0), 0);
+        if (!totSamples) return null;
+        const totTools = arr.reduce((a, x) => a + Number(x.tool_calls || 0), 0);
+        if (totTools > 0) {
+          const totErrs = arr.reduce((a, x) => a + Number(x.tool_errors || 0), 0);
+          return (totErrs / totTools) * 100.0;
+        }
         const w = arr.reduce((a, x) => a + Number(x.samples || 0) * Number(x.error_rate_pct || 0), 0);
-        return w / tot;
+        return w / totSamples;
       };
       return {
         model_id: mid,
@@ -3636,7 +3690,7 @@
       : '<p class="p-muted">Abra ou selecione um chat ativo do Antigravity para medir o peso exato de Regras, Skills e MCP carregados antes da 1ª mensagem.</p>';
 
     const rotHtml = rotRows.length
-      ? '<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Modelo</th><th>Limite seguro</th><th>Erros ≤150k</th><th>Erros &gt;150k</th><th>Amostras</th></tr></thead><tbody>' +
+      ? '<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Modelo</th><th>Limite seguro</th><th>Erros/100 tools ≤150k</th><th>Erros/100 tools &gt;150k</th><th>Amostras</th></tr></thead><tbody>' +
         rotRows
           .sort((a, b) => b.samples - a.samples)
           .slice(0, 6)
@@ -3647,11 +3701,11 @@
               '</strong></td><td class="p-mono">' +
               core.fmtK(r.safe_limit_tokens) +
               '</td><td class="p-mono">' +
-              (r.low_err != null ? r.low_err.toFixed(0) + '%' : '—') +
+              (r.low_err != null ? r.low_err.toFixed(1) + '%' : '—') +
               '</td><td class="p-mono" style="color:' +
-              (r.high_err != null && r.high_err >= 20 ? 'var(--warn)' : 'inherit') +
+              (r.high_err != null && r.high_err >= 5 ? 'var(--warn)' : 'inherit') +
               '">' +
-              (r.high_err != null ? r.high_err.toFixed(0) + '%' : '—') +
+              (r.high_err != null ? r.high_err.toFixed(1) + '%' : '—') +
               '</td><td class="p-mono">' +
               r.samples +
               '</td></tr>'
@@ -3673,7 +3727,7 @@
       '    <p class="p-diag-explain">Tudo o que o Antigravity carrega automaticamente (regras, skills e ferramentas MCP) antes da sua primeira mensagem e reenvia em cada turno.</p>' +
       turn0Html +
       '    <h4 class="p-sub-heading" style="margin-top:12px">Limite seguro por modelo (seu histórico real)</h4>' +
-      '    <p class="p-diag-explain">Compara a taxa de erro quando o chat está leve (≤150k) versus pesado (&gt;150k).</p>' +
+      '    <p class="p-diag-explain">Taxa de erros a cada 100 chamadas de ferramenta (normalizada pelo tamanho da tarefa) com chat leve (≤150k) vs pesado (&gt;150k).</p>' +
       rotHtml +
       '  </section>' +
       '</div>'
@@ -4156,12 +4210,16 @@
       '  <section class="p-panel p-stack">' +
       '    <div class="p-panel-head">' +
       '      <div><h3 class="p-panel-title-sm">Análise profunda com IA (opcional)</h3><p class="p-section-sub">Refina o simulador usando um modelo local (Ollama) ou API própria. Nenhum texto bruto é salvo no banco.</p></div>' +
-      '      <label class="p-switch"><input type="checkbox" id="set-refiner-enabled"><span class="p-switch-track"></span></label>' +
+      '      <div class="p-row-actions">' +
+      '        <label class="p-switch" title="Ativar análise profunda com IA"><input type="checkbox" id="set-refiner-enabled"><span class="p-switch-track"></span></label>' +
+      '        <button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-save-refiner-btn">Salvar IA</button>' +
+      '      </div>' +
       '    </div>' +
-      '    <div class="p-grid-3">' +
-      '      <select class="p-select" id="set-refiner-provider" aria-label="Provedor"><option value="ollama">Ollama (Local)</option><option value="gemini">Gemini API</option><option value="openai">OpenAI-compatible</option></select>' +
-      '      <input class="p-input" id="set-refiner-endpoint" placeholder="127.0.0.1:11434" aria-label="Endereço" />' +
-      '      <div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" style="flex:1" placeholder="qwen2.5:3b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div>' +
+      '    <div class="p-grid-2" style="gap:10px">' +
+      '      <label class="p-field"><span>Provedor</span><select class="p-select" id="set-refiner-provider" aria-label="Provedor"><option value="ollama">Ollama (Local)</option><option value="gemini_api">Gemini API</option><option value="openai_compatible">OpenAI-compatible</option></select></label>' +
+      '      <label class="p-field"><span>Modelo</span><div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" style="flex:1" placeholder="qwen2.5:3b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div></label>' +
+      '      <label class="p-field"><span>Endereço (Ollama / OpenAI-compatible)</span><input class="p-input" id="set-refiner-endpoint" placeholder="127.0.0.1:11434" aria-label="Endereço" /></label>' +
+      '      <label class="p-field"><span>Variável de ambiente da API key (nuvem)</span><input class="p-input" id="set-refiner-apikey-env" placeholder="GEMINI_API_KEY" aria-label="Variável de ambiente da API key" /></label>' +
       '    </div>' +
       '  </section>' +
       '  <section class="p-panel p-stack" id="ajustes-advanced-slot" style="border-style:dashed;border-color:var(--border-strong)">' +
@@ -4215,7 +4273,8 @@
           enabled: Boolean((root.querySelector('#set-refiner-enabled') || {}).checked),
           provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
           endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
-          model: (root.querySelector('#set-refiner-model') || {}).value || ''
+          model: (root.querySelector('#set-refiner-model') || {}).value || '',
+          apiKeyEnvVar: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
         })
       })
     };
@@ -4239,6 +4298,10 @@
     if (saveBtn) saveBtn.addEventListener('click', function () { saveHandler('Preferências salvas'); });
     var saveAlertsBtn = root.querySelector('#set-save-alerts-btn');
     if (saveAlertsBtn) saveAlertsBtn.addEventListener('click', function () { saveHandler('Alertas salvos'); });
+    var saveRefinerBtn = root.querySelector('#set-save-refiner-btn');
+    if (saveRefinerBtn) saveRefinerBtn.addEventListener('click', function () { saveHandler('Configuração de IA salva'); });
+    var refinerToggle = root.querySelector('#set-refiner-enabled');
+    if (refinerToggle) refinerToggle.addEventListener('change', function () { saveHandler(refinerToggle.checked ? 'Análise com IA ativada' : 'Análise com IA desativada'); });
 
     var syncBtn = root.querySelector('#set-sync-prices');
     if (syncBtn) syncBtn.addEventListener('click', function () { if (ctx.openPriceSyncModal) ctx.openPriceSyncModal(); });
@@ -4278,7 +4341,9 @@
         ctx.transport.testLlmRefiner({
           provider: (root.querySelector('#set-refiner-provider') || {}).value || 'ollama',
           endpoint: (root.querySelector('#set-refiner-endpoint') || {}).value || '',
-          model: (root.querySelector('#set-refiner-model') || {}).value || ''
+          model: (root.querySelector('#set-refiner-model') || {}).value || '',
+          api_key_env_var: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY',
+          apiKeyEnvVar: (root.querySelector('#set-refiner-apikey-env') || {}).value || 'GEMINI_API_KEY'
         }).then(function (res) {
           if (ctx.showToast) ctx.showToast({ title: res && res.ok ? 'Conexão OK' : 'Sem resposta', body: (res && (res.message || res.error)) || 'Teste concluído.', tone: res && res.ok ? 'ok' : 'warn' });
         }).catch(function () {
@@ -4320,10 +4385,14 @@
     setChk('set-pred-rotation', cats.accountRotation !== false);
 
     var refiner = pCfg.llmRefiner || {};
+    var normProv = String(refiner.provider || 'ollama').toLowerCase();
+    if (normProv === 'gemini') normProv = 'gemini_api';
+    if (normProv === 'openai') normProv = 'openai_compatible';
     setChk('set-refiner-enabled', refiner.enabled);
-    setVal('set-refiner-provider', refiner.provider || 'ollama');
+    setVal('set-refiner-provider', normProv);
     setVal('set-refiner-endpoint', refiner.endpoint || '');
     setVal('set-refiner-model', refiner.model || '');
+    setVal('set-refiner-apikey-env', refiner.apiKeyEnvVar || 'GEMINI_API_KEY');
 
     var ttlBadge = root.querySelector('#matrix-ttl-badge');
     if (ttlBadge && state.model_matrix_health) {
@@ -4642,6 +4711,53 @@
     setTimeout(() => { if (toast.parentNode) toast.remove(); }, Number(item.durationMs || 4200));
   }
 
+  function _humanizeNotifText(text, core) {
+    let out = String(text || '');
+    if (!out) return '';
+    // Replace raw model slugs like gemini-4-neon-low or claude-opus-5.5-high
+    out = out.replace(/\b(?:gemini|claude|gpt|o\d)-[a-z0-9._-]+\b/gi, (slug) =>
+      core && core.modelLabel ? core.modelLabel(slug) : slug
+    );
+    // Clean internal mode / tier jargon
+    out = out.replace(/\s*\((?:adhoc|plan|T[1-4])\)/gi, '');
+    out = out.replace(/\bcode_edit\b/g, 'edição de código');
+    out = out.replace(/\bquick_fix\b/g, 'ajuste rápido');
+    out = out.replace(/\bdebug\b/g, 'depuração');
+    out = out.replace(/\brefactor\b/g, 'refatoração');
+    out = out.replace(/\bresearch\b/g, 'pesquisa');
+    out = out.replace(/\breview\b/g, 'revisão');
+    out = out.replace(/\bchat\b/g, 'conversa rápida');
+    out = out.replace(/\btarefas T1\/revisões\b/gi, 'tarefas complexas ou revisões');
+    out = out.replace(/\bzona \/compact\b/gi, 'faixa de compactação');
+    out = out.replace(/\s{2,}/g, ' ').trim();
+    return out;
+  }
+
+  function _resolveNotifContext(n, state, core) {
+    const chatObj = n && typeof n.chat === 'object' && n.chat ? n.chat : null;
+    const actPayload = (n && n.action && n.action.payload) || {};
+    const cid = (chatObj && chatObj.conversation_id) || n.conversation_id || actPayload.conversation_id || '';
+    const chatMetaMap = (state && state.chat_meta_by_id) || {};
+    const meta = (cid && chatMetaMap[cid]) || {};
+    const chatLabel = (chatObj && (chatObj.chat_title || chatObj.label)) || meta.chat_title || meta.chat_label || meta.project_name || '';
+    const repoName = (chatObj && chatObj.repo_name) || meta.repo_name || '';
+    if (chatLabel || cid) {
+      return {
+        kind: 'chat',
+        cid,
+        label: chatLabel || (cid ? `Chat ${String(cid).slice(0, 8)}` : ''),
+        repo: repoName && repoName !== chatLabel ? repoName : '',
+      };
+    }
+    const accObj = n && typeof n.account === 'object' && n.account ? n.account : null;
+    const accId = (accObj && accObj.id) || actPayload.account_id || (n.category && /quota|calibration|rotation/i.test(String(n.category)) ? (state && state.active_account_id) || '' : '');
+    const accLabel = (accObj && accObj.label) || (accId && core && core.accountLabel ? core.accountLabel(state, accId) : '');
+    if (accLabel) {
+      return { kind: 'account', accountId: accId, label: accLabel };
+    }
+    return null;
+  }
+
   function renderNotifications(ctx, globalOrNotifState) {
     const root = ctx.root;
     const core = ns.core;
@@ -4690,18 +4806,40 @@
       const isCrit = String(n.severity || '').toLowerCase() === 'critical';
       const cls = isPred ? 'p-notif-pred' : isCrit ? 'p-notif-critical' : 'p-notif-reactive';
       const pill = isPred ? '<span class="p-pill p-pill-pred">Antecipado</span>' : isCrit ? '<span class="p-pill p-pill-danger">Crítico</span>' : '<span class="p-pill p-pill-warn">Agora</span>';
+      const cleanTitle = _humanizeNotifText(n.title || 'Alerta', core);
+      const cleanBody = _humanizeNotifText(n.body || n.message || '', core);
+      const ctxMeta = _resolveNotifContext(n, ctx.state, core);
+      let ctxLineHtml = '';
+      if (ctxMeta && ctxMeta.kind === 'chat') {
+        ctxLineHtml = `<div class="p-row" style="gap:6px;flex-wrap:wrap;font-size:11.5px;margin-top:2px"><span class="p-subtle">Chat:</span><strong style="font-weight:500">${core.esc(ctxMeta.label)}</strong>${ctxMeta.repo ? `<span class="p-pill p-pill-neutral" style="font-size:10.5px">${core.esc(ctxMeta.repo)}</span>` : ''}</div>`;
+      } else if (ctxMeta && ctxMeta.kind === 'account') {
+        ctxLineHtml = `<div class="p-row" style="gap:6px;font-size:11.5px;margin-top:2px"><span class="p-subtle">Conta:</span><span class="p-pill p-pill-neutral" style="font-size:10.5px">${core.esc(ctxMeta.label)}</span></div>`;
+      }
+      const act = n && typeof n.action === 'object' ? n.action : null;
+      let shortcutBtn = '';
+      if (tab === 'active') {
+        if (ctxMeta && ctxMeta.kind === 'chat' && ctxMeta.cid) {
+          shortcutBtn = `<button type="button" class="p-btn p-btn-primary p-btn-xs" data-notif-open-chat="${core.esc(ctxMeta.cid)}">Ver chat</button>`;
+        } else if (act && act.type === 'calibrate') {
+          shortcutBtn = `<button type="button" class="p-btn p-btn-primary p-btn-xs" data-notif-open-cal="1">Calibrar</button>`;
+        } else if (act && act.type === 'switch_tab' && act.payload && act.payload.tab) {
+          const targetTab = String(act.payload.tab);
+          const tabLbl = targetTab === 'accounts' ? 'Ver contas' : targetTab === 'diagnostics' ? 'Ver diagnóstico' : targetTab === 'predict' ? 'Ver plano' : 'Abrir';
+          shortcutBtn = `<button type="button" class="p-btn p-btn-xs" data-notif-open-tab="${core.esc(targetTab)}">${core.esc(tabLbl)}</button>`;
+        }
+      }
       return `
         <div class="p-notif-item ${cls} ${n.read ? 'is-read' : ''}">
           <div class="p-row-between">
             ${pill}
             <span class="p-subtle tabular" style="font-size:12px">${core.fmtSpDateTime(n.created_at || n.timestamp)}</span>
           </div>
-          <strong style="font-size:12.5px">${core.esc(n.title || 'Alerta')}</strong>
-          <p class="p-muted" style="margin:0;font-size:12px">${core.esc(n.body || n.message || '')}</p>
+          <strong style="font-size:12.5px">${core.esc(cleanTitle)}</strong>
+          ${ctxLineHtml}
+          <p class="p-muted" style="margin:0;font-size:12px">${core.esc(cleanBody)}</p>
           <div class="p-row-actions">
             ${tab === 'active'
-              ? `<button type="button" class="p-btn p-btn-xs" data-notif-act="mark_read" data-notif-id="${core.esc(nid)}">Marcar lido</button>
-                 <button type="button" class="p-btn p-btn-ghost p-btn-xs" data-notif-act="dismiss" data-notif-id="${core.esc(nid)}">Dispensar</button>`
+              ? `${shortcutBtn}${!n.read ? `<button type="button" class="p-btn p-btn-xs" data-notif-act="mark_read" data-notif-id="${core.esc(nid)}">Lido</button>` : ''}<button type="button" class="p-btn p-btn-ghost p-btn-xs" data-notif-act="dismiss" data-notif-id="${core.esc(nid)}">Dispensar</button>`
               : `<button type="button" class="p-btn p-btn-xs" data-notif-act="restore" data-notif-id="${core.esc(nid)}">Restaurar</button>`}
           </div>
         </div>
@@ -4743,6 +4881,34 @@
           b.classList.toggle('is-active', b === kindBtn);
         });
         renderNotifications(ctx, ctx.state);
+        return;
+      }
+
+      const openChatBtn = ev.target.closest('[data-notif-open-chat]');
+      if (openChatBtn) {
+        const cid = openChatBtn.getAttribute('data-notif-open-chat') || '';
+        if (cid && ctx.state) {
+          ctx.state.selectedChatId = cid;
+          ctx.state.chatPinned = true;
+        }
+        _close(root, 'alerts-drawer');
+        if (ctx.switchTab) ctx.switchTab('hoje');
+        if (ctx.refresh) ctx.refresh();
+        return;
+      }
+
+      const openCalBtn = ev.target.closest('[data-notif-open-cal]');
+      if (openCalBtn) {
+        _close(root, 'alerts-drawer');
+        if (ctx.openCalModal) ctx.openCalModal();
+        return;
+      }
+
+      const openTabBtn = ev.target.closest('[data-notif-open-tab]');
+      if (openTabBtn) {
+        const t = openTabBtn.getAttribute('data-notif-open-tab') || 'hoje';
+        _close(root, 'alerts-drawer');
+        if (ctx.switchTab) ctx.switchTab(t);
         return;
       }
 

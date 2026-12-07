@@ -18,7 +18,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from core import accounts, bandit, db, intent, pricing, quota, taxonomy
+from core import accounts, bandit, db, decision_engine, doom_loop, intent, pricing, quota, taxonomy
 
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S+", re.MULTILINE)
 _HIGH_SCOPE_RE = re.compile(
@@ -758,6 +758,136 @@ def _prior_usd_for_spec(
 # ---------------------------------------------------------------------------
 
 
+def compute_conformal_multipliers(
+    conn: sqlite3.Connection,
+    category: str = "",
+    *,
+    window: int = 80,
+) -> dict[str, Any]:
+    """Finite-sample Conformalized Quantile Regression (CQR) multipliers over log-residuals."""
+    prior = {
+        "mult_p50": 1.0,
+        "mult_p85": 1.45,
+        "mult_p95": 1.95,
+        "sample_count": 0,
+        "method": "prior",
+    }
+    rows: list[sqlite3.Row] = []
+    try:
+        if category:
+            rows = conn.execute(
+                """
+                SELECT pred_usd_p50, actual_usd
+                FROM prediction_runs
+                WHERE resolved_at IS NOT NULL
+                  AND pred_usd_p50 > 0.001
+                  AND actual_usd > 0.0001
+                  AND inferred_category = ?
+                ORDER BY resolved_at DESC, id DESC
+                LIMIT ?
+                """,
+                (category, int(window)),
+            ).fetchall()
+        if len(rows) < 12:
+            rows = conn.execute(
+                """
+                SELECT pred_usd_p50, actual_usd
+                FROM prediction_runs
+                WHERE resolved_at IS NOT NULL
+                  AND pred_usd_p50 > 0.001
+                  AND actual_usd > 0.0001
+                ORDER BY resolved_at DESC, id DESC
+                LIMIT ?
+                """,
+                (int(window),),
+            ).fetchall()
+    except sqlite3.OperationalError:
+        return prior
+
+    n = len(rows)
+    if n < 12:
+        prior["sample_count"] = n
+        return prior
+
+    log_res = sorted(
+        math.log(max(1e-6, float(r["actual_usd"])) / max(1e-6, float(r["pred_usd_p50"])))
+        for r in rows
+    )
+
+    def _cqr_q(alpha: float) -> float:
+        idx = int(math.ceil(alpha * (n + 1))) - 1
+        idx = max(0, min(n - 1, idx))
+        return math.exp(log_res[idx])
+
+    m50 = _clamp(_cqr_q(0.50), 0.35, 2.5)
+    m85 = max(m50 * 1.05, _clamp(_cqr_q(0.85), 0.45, 3.5))
+    m95 = max(m85 * 1.05, _clamp(_cqr_q(0.95), 0.55, 5.0))
+    return {
+        "mult_p50": round(m50, 4),
+        "mult_p85": round(m85, 4),
+        "mult_p95": round(m95, 4),
+        "sample_count": n,
+        "method": "cqr",
+    }
+
+
+def compute_circadian_hourly_profile(
+    conn: sqlite3.Connection,
+    account_id: str | None = None,
+    *,
+    days: int = 30,
+) -> dict[str, Any]:
+    """Compute expected quota burn per UTC-3 hour bucket (0..23) and peak hours from last N days."""
+    tz_brt = timezone(timedelta(hours=-3))
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    buckets = [0.0] * 24
+    seen_days: set[str] = set()
+    try:
+        params: list[Any] = [cutoff]
+        acc_clause = ""
+        if account_id:
+            acc_clause = "AND account_id = ?"
+            params.append(account_id)
+        rows = conn.execute(
+            f"""
+            SELECT started_at, COALESCE(usd_equivalent, 0.0) AS usd
+            FROM tasks
+            WHERE started_at >= ?
+              {acc_clause}
+            """,
+            params,
+        ).fetchall()
+        for r in rows:
+            dt = _parse_iso(str(r["started_at"] or ""))
+            if dt is None:
+                continue
+            local_dt = dt.astimezone(tz_brt)
+            buckets[local_dt.hour] += max(0.0, float(r["usd"] or 0.0))
+            seen_days.add(local_dt.strftime("%Y-%m-%d"))
+    except sqlite3.OperationalError:
+        pass
+
+    n_days = max(1, len(seen_days))
+    hourly_avg = [round(v / n_days, 4) for v in buckets]
+    total_avg = sum(hourly_avg)
+    if total_avg > 0.001:
+        hourly_weights = [round((v / total_avg) * 24.0, 3) for v in hourly_avg]
+        avg_w = 1.0
+        peak_hours = [h for h, w in enumerate(hourly_weights) if w >= avg_w * 1.4]
+    else:
+        hourly_weights = [1.0] * 24
+        peak_hours = []
+    return {
+        "hourly_burn_usd": hourly_avg,
+        "hourly_weights": hourly_weights,
+        "peak_hours": peak_hours,
+        "sample_days": len(seen_days),
+        "timezone": "UTC-3",
+    }
+
+
 def simulate_prompt(
     conn: sqlite3.Connection,
     matrix: dict[str, Any],
@@ -875,17 +1005,32 @@ def simulate_prompt(
         key=lambda s: (tier_order.get(s.tier, 5), 0 if s.pool == "gemini" else 1, s.input_per_1m),
     )
 
+    cqr = compute_conformal_multipliers(conn, category)
+    cqr_m50 = float(cqr["mult_p50"])
+    cqr_m85 = float(cqr["mult_p85"])
+    cqr_m95 = float(cqr["mult_p95"])
+
     model_rows: list[dict[str, Any]] = []
     for spec in sorted_specs:
         prior_usd, prior_dur = _prior_usd_for_spec(spec, category, scale, context_tokens)
-        usd_p50 = prior_usd * ((1.0 - blend_w) + blend_w * emp_ratio) * mode_cost_mult
-        usd_p50 = max(0.001, _safe_float(usd_p50, 0.05))
-        usd_p85 = usd_p50 * emp_spread
-        sigma_usd = max(0.001, (usd_p85 - usd_p50) / _Z_85)
-        usd_p95 = usd_p50 + _Z_95 * sigma_usd
+        raw_usd_p50 = prior_usd * ((1.0 - blend_w) + blend_w * emp_ratio) * mode_cost_mult
+        raw_usd_p50 = max(0.001, _safe_float(raw_usd_p50, 0.05))
+        if cqr["method"] == "cqr":
+            usd_p50 = max(0.001, raw_usd_p50 * cqr_m50)
+            usd_p85 = max(usd_p50 * 1.05, raw_usd_p50 * cqr_m85)
+            usd_p95 = max(usd_p85 * 1.05, raw_usd_p50 * cqr_m95)
+        else:
+            usd_p50 = raw_usd_p50
+            usd_p85 = usd_p50 * emp_spread
+            sigma_usd = max(0.001, (usd_p85 - usd_p50) / _Z_85)
+            usd_p95 = usd_p50 + _Z_95 * sigma_usd
 
-        q50 = quota.estimate_task_quota_deltas(conn, account_id, spec.pool, usd_p50, model_id=spec.model_id)
-        q85 = quota.estimate_task_quota_deltas(conn, account_id, spec.pool, usd_p85, model_id=spec.model_id)
+        q50 = quota.estimate_task_quota_deltas(
+            conn, account_id, spec.pool, usd_p50, model_id=spec.model_id, context_tokens=context_tokens
+        )
+        q85 = quota.estimate_task_quota_deltas(
+            conn, account_id, spec.pool, usd_p85, model_id=spec.model_id, context_tokens=context_tokens
+        )
         quota_5h_p50 = _safe_float(q50.get("pct_5h"), 0.0)
         quota_5h_p85 = max(quota_5h_p50, _safe_float(q85.get("pct_5h"), quota_5h_p50 * emp_spread))
         quota_weekly_p50 = _safe_float(q50.get("pct_weekly"), 0.0)
@@ -932,20 +1077,31 @@ def simulate_prompt(
             }
         )
 
-    # Pick recommended model: balance scale/category target tier with viability
-    target_tier = "T1" if (scale == "XL" or category == "plan_design") else ("T3" if scale == "S" and category in ("git_release", "test_verify") else "T2")
-    preferred = [m for m in model_rows if m["tier"] == target_tier and m["viability"] != "breach"]
-    if not preferred:
-        preferred = [m for m in model_rows if m["viability"] != "breach"]
-    if not preferred:
-        preferred = model_rows
-    recommended = max(
-        preferred,
-        key=lambda m: (
-            1 if m["tier"] == target_tier else 0,
-            float(m["predicted_success_pct"]) - float(m["quota_5h_p50"]) * 0.6,
-        ),
+    # Pick recommended model via unified DecisionEngine (respecting poolPreference)
+    pool_pref = str((settings_cfg or {}).get("poolPreference") or "gemini_first")
+    de_rec = decision_engine.recommend_decision(
+        conn,
+        matrix,
+        conversation_id="",
+        current_model_id=current_model_id or (model_rows[0]["model_id"] if model_rows else ""),
+        prompt_text=prompt_text,
+        context_tokens=context_tokens,
+        settings_cfg=settings_cfg,
     )
+    de_mid = str(de_rec.get("recommended_model_id") or "")
+    recommended = next((m for m in model_rows if m["model_id"] == de_mid), None)
+    if recommended is None:
+        pool_candidates = (
+            [m for m in model_rows if m["pool"] == "gemini" and m["viability"] != "breach"]
+            if pool_pref == "gemini_first"
+            else [m for m in model_rows if m["viability"] != "breach"]
+        )
+        if not pool_candidates:
+            pool_candidates = [m for m in model_rows if m["viability"] != "breach"] or model_rows
+        recommended = max(
+            pool_candidates,
+            key=lambda m: float(m["predicted_success_pct"]) - float(m["quota_5h_p50"]) * 0.6,
+        )
 
     # Execution mode comparison anchored on the recommended model
     rec_base_usd_p50 = float(recommended["usd_p50"]) / max(0.1, mode_cost_mult)
@@ -1233,12 +1389,15 @@ def _project_runway_metrics(
     hours_to_reset: float | None,
     vel_mu: float,
     vel_sigma: float,
+    *,
+    idle_minutes: float = 0.0,
 ) -> tuple[int | None, int | None, int | None, float]:
     if rem_5h_pct is None:
         return None, None, None, 0.0
     rem = max(0.0, _safe_float(rem_5h_pct, 0.0))
-    mu = max(0.0, _safe_float(vel_mu, 0.0))
-    sig = max(0.0, _safe_float(vel_sigma, 0.0))
+    decay = math.exp(-max(0.0, _safe_float(idle_minutes, 0.0)) / 20.0)
+    mu = max(0.0, _safe_float(vel_mu, 0.0)) * decay
+    sig = max(0.0, _safe_float(vel_sigma, 0.0)) * decay
 
     if rem <= 0.1:
         return 0, 0, 0, 99.0
@@ -1254,10 +1413,14 @@ def _project_runway_metrics(
     breach_prob = 0.0
     if hours_to_reset is not None and hours_to_reset > 0.0 and (mu > 0.05 or sig > 0.05):
         h = _safe_float(hours_to_reset, 0.0)
-        exp_cons = mu * h
+        exp_cons = max(0.01, mu * h)
         # Dispersion over horizon scales sublinearly with sqrt(max(h, 0.25))
         cons_std = max(1.0, sig * math.sqrt(max(h, 0.25)))
-        z = (exp_cons - rem) / cons_std
+        # Log-Normal tail for positive skewed quota burn
+        cv = cons_std / exp_cons
+        sigma_ln = math.sqrt(math.log(1.0 + cv * cv))
+        mu_ln = math.log(exp_cons) - 0.5 * sigma_ln * sigma_ln
+        z = (mu_ln - math.log(max(0.01, rem))) / max(1e-6, sigma_ln)
         breach_prob = round(_clamp(_normal_cdf(z) * 100.0, 0.0, 99.5), 1)
     elif rem <= 5.0 and mu > 0.05:
         breach_prob = 90.0
@@ -1498,8 +1661,17 @@ def compute_quota_forecast(
                 if elapsed_h < 5.0:
                     hours_to_reset = round(5.0 - elapsed_h, 2)
 
+        # Estimate idle_minutes when no active chats are running on this pool
+        idle_minutes = 0.0
+        if int(cp.get("active_primary_count") or 0) == 0 and int(cp.get("active_worker_count") or 0) == 0:
+            last_ts_60 = cons_60m.get("last_task_ts")
+            if last_ts_60:
+                lt_dt = _parse_iso(str(last_ts_60))
+                if lt_dt is not None:
+                    idle_minutes = max(0.0, (now_dt - lt_dt).total_seconds() / 60.0)
+
         ex_p50, ex_p85, ex_p95, breach_prob = _project_runway_metrics(
-            rem_5h, hours_to_reset, vel_mu, vel_sigma
+            rem_5h, hours_to_reset, vel_mu, vel_sigma, idle_minutes=idle_minutes
         )
 
         # Weekly envelope projection (last 7 days weighted daily rate)
@@ -1579,6 +1751,7 @@ def compute_quota_forecast(
         }
 
     burndown = _compute_active_plans_burndown(conn, account_id, live_windows, now_dt)
+    circadian = compute_circadian_hourly_profile(conn, account_id)
     any_cal = any(p["calibrated_5h"] or p["calibrated_weekly"] for p in pools_out.values())
 
     return {
@@ -1588,6 +1761,7 @@ def compute_quota_forecast(
         "confidence": 0.72 if any_cal else 0.25,
         "pools": pools_out,
         "plan_burndown": burndown,
+        "circadian_profile": circadian,
     }
 
 
@@ -1764,6 +1938,16 @@ def compute_chat_behavior_forecast(
     except sqlite3.OperationalError:
         pass
 
+    # Wire rework_loop to unified doom_loop detector when available
+    dl = doom_loop.detect_doom_loop(conn, conversation_id)
+    dl_score = int(dl.get("risk_score") or 0)
+    if dl_score > risk_score:
+        risk_score = dl_score
+        dl_status = str(dl.get("status") or "ok")
+        loop_status = "loop_risk" if dl_status == "doom_loop" else dl_status
+        if dl.get("reason"):
+            reason_text = str(dl["reason"])
+
     return {
         "conversation_id": conversation_id,
         "title": chat_title,
@@ -1785,6 +1969,7 @@ def compute_chat_behavior_forecast(
                 "tool_error_rate_pct": round(err_rate * 100.0, 1),
                 "user_corrections": correction_hits,
                 "inference_to_tool_ratio": round(avg_inf_ratio, 2),
+                "doom_loop_signals": dl.get("signals", {}),
             },
         },
         "kv_breakeven": kv_be,
@@ -1811,6 +1996,7 @@ def compute_pacing_and_spillover(
 
     surplus_min_pct = _safe_float(thresholds.get("surplusMinPct"), 20.0)
     surplus_max_hours = _safe_float(thresholds.get("surplusMaxHoursToReset"), 2.0)
+    pool_pref = str((settings_cfg or {}).get("poolPreference") or "gemini_first")
 
     pools_fc = forecast.get("pools") if isinstance(forecast.get("pools"), dict) else {}
     surplus_by_pool: dict[str, dict[str, Any]] = {}
@@ -1820,14 +2006,20 @@ def compute_pacing_and_spillover(
         rem_5h = p_info.get("remaining_5h_pct")
         h_reset = p_info.get("hours_to_reset")
         vel = _safe_float(p_info.get("velocity_pct_per_hour_p50"), 0.0)
+        weekly_breach = _safe_float(p_info.get("weekly_breach_prob_pct"), 0.0)
+        rem_weekly = p_info.get("remaining_weekly_pct")
+        weekly_tight = weekly_breach >= 50.0 or (
+            rem_weekly is not None and _safe_float(rem_weekly, 100.0) <= 25.0
+        )
 
         proj_rem: float | None = None
         is_surplus = False
         if rem_5h is not None and h_reset is not None:
             h_f = _safe_float(h_reset, 0.0)
             proj_rem = round(max(0.0, _safe_float(rem_5h, 0.0) - vel * h_f), 1)
-            if 0.0 < h_f <= surplus_max_hours and proj_rem >= surplus_min_pct:
-                is_surplus = True
+            if 0.0 < h_f <= surplus_max_hours and proj_rem >= surplus_min_pct and not weekly_tight:
+                if not (pool == "claude_gpt" and pool_pref == "gemini_first"):
+                    is_surplus = True
 
         surplus_by_pool[pool] = {
             "pool": pool,

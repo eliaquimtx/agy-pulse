@@ -23,6 +23,7 @@ BUNDLE_ORDER: tuple[str, ...] = (
     "views_planejar.js",
     "views_historico.js",
     "views_contas.js",
+    "views_diagnostico.js",
     "views_ajustes.js",
     "overlays.js",
     "app.js",

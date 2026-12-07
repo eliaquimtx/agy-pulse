@@ -199,6 +199,9 @@
       applyPriceSync: (updates) =>
         callTool('app_apply_price_sync', { updates: Array.isArray(updates) ? updates : [] }),
       getRecommendation: (params) => callTool('app_get_recommendation', params || {}),
+      getDiagnostics: (params) => callTool('app_get_diagnostics', params || {}),
+      getAccountSchedule: () => callTool('app_get_account_schedule', {}),
+      snoozeChat: (payload) => callTool('app_snooze_chat', payload || {}),
       queryExplorer: (params) => callTool('app_explore_tasks', params || {}),
       queryLongTerm: (horizon) => callTool('app_long_term_analytics', { horizon: horizon || '12m' }),
       submitTaskFeedback: (taskId, rating) =>
@@ -348,6 +351,10 @@
           body: JSON.stringify({ updates: Array.isArray(updates) ? updates : [] }),
         }),
       getRecommendation: (params) => req(`/api/recommendation${qs(params)}`),
+      getDiagnostics: (params) => req(`/api/diagnostics${qs(params)}`),
+      getAccountSchedule: () => req('/api/accounts/schedule'),
+      snoozeChat: (payload) =>
+        req('/api/chats/snooze', { method: 'POST', body: JSON.stringify(payload || {}) }),
       queryExplorer: (params) =>
         req('/api/explore', { method: 'POST', body: JSON.stringify(params || {}) }),
       queryLongTerm: (horizon) => req(`/api/long-term${qs({ horizon: horizon || '12m' })}`),

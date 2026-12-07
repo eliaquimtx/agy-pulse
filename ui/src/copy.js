@@ -19,6 +19,8 @@
     historico: { tab: 'historico' },
     accounts: { tab: 'contas' },
     contas: { tab: 'contas' },
+    diagnostico: { tab: 'diagnostico' },
+    diagnostics: { tab: 'diagnostico' },
     settings: { tab: 'ajustes' },
     config: { tab: 'ajustes' },
     ajustes: { tab: 'ajustes' },

@@ -8,6 +8,7 @@
   var viewsPlanejar = ns.viewsPlanejar;
   var viewsHistorico = ns.viewsHistorico;
   var viewsContas = ns.viewsContas;
+  var viewsDiagnostico = ns.viewsDiagnostico;
   var viewsAjustes = ns.viewsAjustes;
   var overlays = ns.overlays;
 
@@ -16,6 +17,7 @@
     { id: 'planejar', label: 'Planejar', view: viewsPlanejar },
     { id: 'historico', label: 'Histórico', view: viewsHistorico },
     { id: 'contas', label: 'Contas', view: viewsContas },
+    { id: 'diagnostico', label: 'Diagnóstico', view: viewsDiagnostico },
     { id: 'ajustes', label: 'Ajustes', view: viewsAjustes }
   ];
 

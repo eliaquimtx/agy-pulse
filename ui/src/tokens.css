@@ -1054,3 +1054,15 @@ body {
     scroll-behavior: auto !important;
   }
 }
+
+/* Diagnóstico v2 styles */
+.p-ico { display: inline-block; vertical-align: -0.15em; flex-shrink: 0; }
+.p-subtabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.p-subtab { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--ink-2); font-size: 12.5px; cursor: pointer; }
+.p-subtab.active { background: var(--brand-soft); color: var(--brand-ink); border-color: var(--brand); font-weight: 600; }
+.p-diag-row { margin-bottom: 10px; }
+.p-bar-track { height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; margin-top: 4px; }
+.p-bar-fill { height: 100%; background: var(--brand); border-radius: 999px; }
+.p-sub-heading { font-size: 12.5px; font-weight: 600; margin: 14px 0 8px; color: var(--ink-2); }
+.p-hours-strip { display: flex; gap: 6px; flex-wrap: wrap; }
+.p-hour-chip { padding: 6px 10px; border-radius: 8px; background: var(--surface-2); font-size: 12px; display: flex; flex-direction: column; align-items: center; }

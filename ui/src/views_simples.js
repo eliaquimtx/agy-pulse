@@ -73,8 +73,8 @@
     if (blockId === "hoje_chat_context") {
       const ctxData = state.context || {};
       const pct = ctxData.pct != null ? core.fmtPct(ctxData.pct) : "0%";
-      const tokens = core.fmtNum(ctxData.tokens || 0);
-      const maxTokens = core.fmtNum(ctxData.maxTokens || 0);
+      const tokens = core.fmtK ? core.fmtK(ctxData.tokens || 0) : String(ctxData.tokens || 0);
+      const maxTokens = core.fmtK ? core.fmtK(ctxData.maxTokens || 0) : String(ctxData.maxTokens || 0);
       return [
         '<div class="p-compact-row">',
         `  <div class="p-compact-kpi"><span class="p-compact-label">Uso do contexto</span><strong>${esc(pct)}</strong></div>`,
@@ -113,7 +113,7 @@
       const k = state.kpis || {};
       return [
         '<div class="p-compact-row">',
-        `  <div class="p-compact-kpi"><span class="p-compact-label">Tarefas hoje</span><strong>${esc(core.fmtNum(k.tasksToday || 0))}</strong></div>`,
+        `  <div class="p-compact-kpi"><span class="p-compact-label">Tarefas hoje</span><strong>${esc(String(k.tasksToday || 0))}</strong></div>`,
         `  <div class="p-compact-kpi"><span class="p-compact-label">Custo médio</span><strong>${esc(core.fmtPct(k.avgCostPct || 0))}</strong></div>`,
         `  <div class="p-compact-kpi"><span class="p-compact-label">Autonomia</span><strong>${esc(core.fmtHours(k.runwayHours || 0))}</strong></div>`,
         '</div>',

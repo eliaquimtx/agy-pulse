@@ -48,7 +48,10 @@
     var initialSpec = resolveTabSpec(opts.initialTab || savedTab);
     var appMode = 'simples';
     var prevAppMode = 'simples';
-    var lastLocalModeChangeTs = 0;
+    var uiPrefsInFlight = 0;
+    var lastLocalUiPrefsChangeTs = 0;
+    var optimisticAppMode = null;
+    var optimisticSimplesBlocks = null;
     try {
       var savedMode = window.localStorage ? window.localStorage.getItem('agypulse_app_mode') : '';
       if (savedMode === 'simples' || savedMode === 'completo' || savedMode === 'avancado') {
@@ -332,6 +335,7 @@
       var targetCid = pinnedCid || (surface === 'aux' ? hostCtx.conversationId : '');
       var targetWs = pinnedCid ? '' : (surface === 'aux' ? hostCtx.workspace : '');
 
+      var startedAt = Date.now();
       var globalP = transport.getGlobal(targetCid).catch(function () { return null; });
       var chatP = (transport.mode === 'http' && transport.getChat)
         ? transport.getChat(targetCid, targetWs).catch(function () { return null; })
@@ -344,6 +348,26 @@
         var effectiveChat = (chatRes && (chatRes.conversation_id || (chatRes.contextReport && !chatRes.contextReport.error)))
           ? chatRes
           : (base.latest_chat || prev.chatState || null);
+        var protectLocalUiPrefs = uiPrefsInFlight > 0 ||
+          startedAt < lastLocalUiPrefsChangeTs ||
+          (Date.now() - lastLocalUiPrefsChangeTs < 1200);
+        if (protectLocalUiPrefs && (optimisticAppMode || optimisticSimplesBlocks)) {
+          var mergedSettings = Object.assign({}, base.settings || prev.settings || {});
+          var mergedUiPrefs = Object.assign({}, mergedSettings.uiPrefs || {});
+          if (optimisticAppMode) {
+            mergedUiPrefs.appMode = optimisticAppMode;
+          }
+          if (optimisticSimplesBlocks) {
+            mergedUiPrefs.simples = Object.assign({}, mergedUiPrefs.simples || {}, {
+              blocks: optimisticSimplesBlocks
+            });
+          }
+          mergedSettings.uiPrefs = mergedUiPrefs;
+          base = Object.assign({}, base, { settings: mergedSettings });
+        } else if (!protectLocalUiPrefs) {
+          optimisticAppMode = null;
+          optimisticSimplesBlocks = null;
+        }
         ctx.state = Object.assign({}, base, {
           chatState: effectiveChat,
           selectedPool: prev.selectedPool || 'gemini',
@@ -373,9 +397,9 @@
           lastSimResult: prev.lastSimResult || null
         });
         var remoteMode = ctx.state.settings && ctx.state.settings.uiPrefs && ctx.state.settings.uiPrefs.appMode;
-        if ((remoteMode === 'simples' || remoteMode === 'completo' || remoteMode === 'avancado') &&
-            remoteMode !== appMode &&
-            (Date.now() - lastLocalModeChangeTs > 1500)) {
+        if (!protectLocalUiPrefs &&
+            (remoteMode === 'simples' || remoteMode === 'completo' || remoteMode === 'avancado') &&
+            remoteMode !== appMode) {
           applyAppMode(remoteMode, { persist: false });
           return ctx.state;
         }
@@ -500,7 +524,8 @@
         appMode = mode;
       }
       if (shouldPersist) {
-        lastLocalModeChangeTs = Date.now();
+        lastLocalUiPrefsChangeTs = Date.now();
+        optimisticAppMode = appMode;
       }
       try { if (window.localStorage) window.localStorage.setItem('agypulse_app_mode', appMode); } catch (_) {}
       if (ctx.state) {
@@ -508,7 +533,13 @@
         ctx.state.settings.uiPrefs = Object.assign({}, ctx.state.settings.uiPrefs || {}, { appMode: appMode });
       }
       if (shouldPersist && transport && transport.updateSettings) {
-        transport.updateSettings({ uiPrefs: { appMode: appMode } }).catch(function () {});
+        uiPrefsInFlight += 1;
+        Promise.resolve(transport.updateSettings({ uiPrefs: { appMode: appMode } }))
+          .catch(function () {})
+          .finally(function () {
+            uiPrefsInFlight = Math.max(0, uiPrefsInFlight - 1);
+            lastLocalUiPrefsChangeTs = Date.now();
+          });
       }
       var targetTab = mOpts.tab || (appMode === 'simples' ? 'simples_home' : (appMode === 'avancado' ? 'avancado_preview' : (lastCompletoTab || 'hoje')));
       activeTab = targetTab;
@@ -527,6 +558,8 @@
     };
     ctx.saveSimplesBlocks = function (blocks) {
       var normalized = ns.modeCatalog ? ns.modeCatalog.normalizeBlocks(blocks) : blocks;
+      lastLocalUiPrefsChangeTs = Date.now();
+      optimisticSimplesBlocks = normalized;
       if (ctx.state) {
         if (!ctx.state.settings) ctx.state.settings = {};
         var prevPrefs = ctx.state.settings.uiPrefs || {};
@@ -535,7 +568,13 @@
         });
       }
       if (transport && transport.updateSettings) {
-        transport.updateSettings({ uiPrefs: { simples: { blocks: normalized } } }).catch(function () {});
+        uiPrefsInFlight += 1;
+        Promise.resolve(transport.updateSettings({ uiPrefs: { simples: { blocks: normalized } } }))
+          .catch(function () {})
+          .finally(function () {
+            uiPrefsInFlight = Math.max(0, uiPrefsInFlight - 1);
+            lastLocalUiPrefsChangeTs = Date.now();
+          });
       }
       rerender();
     };

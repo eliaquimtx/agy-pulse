@@ -561,7 +561,14 @@ const storage = {};
 const simCalls = [];
 const settingsCalls = [];
 
+const origDateNow = Date.now;
+let fakeNowOffset = 0;
 const sandbox = {
+  Date: Object.assign(function (...args) { return args.length ? new Date(...args) : new Date(origDateNow() + fakeNowOffset); }, {
+    now: () => origDateNow() + fakeNowOffset,
+    parse: Date.parse,
+    UTC: Date.UTC,
+  }),
   window: {
     localStorage: {
       getItem: (k) => (k in storage ? storage[k] : null),
@@ -734,7 +741,24 @@ setImmediate(() => {
     const simResText = rootEl.querySelector("[data-simples-sim-result]").textContent;
     assert.ok(simResText.includes("Gemini 4 Hydrogen"), "compact simulator must render recommended model");
 
+    // 2b) Layout attributes: compact chat context uses sleek bar layout
+    const chatCard = rootEl.querySelector('[data-simples-block-id="hoje_chat_context"]');
+    assert.ok(chatCard && chatCard.getAttribute("data-simples-layout") === "bar", "hoje_chat_context compact must use bar layout");
+
+    // 2c) Anti-ping-pong race: stale refresh() while saveSimplesBlocks updateSettings is in-flight must NOT revert variant!
+    let resolveSave;
+    const origUpdate = handle.transport.updateSettings;
+    handle.transport.updateSettings = () => new Promise((r) => { resolveSave = r; });
+    handle.transport.getGlobal = async () => JSON.parse(JSON.stringify(realState)); // stale: all compact
+    const fullBtn = rootEl.querySelector('[data-block-id="hoje_accounts_runway"][data-simples-variant="full"]');
+    assert.ok(fullBtn, "Completa variant button must exist on hoje_accounts_runway");
+    fullBtn.click();
+    const accCardAfterClick = rootEl.querySelector('[data-simples-block-id="hoje_accounts_runway"]');
+    assert.strictEqual(accCardAfterClick.getAttribute("data-simples-variant-active"), "full", "hoje_accounts_runway must immediately switch to full");
+    assert.strictEqual(accCardAfterClick.getAttribute("data-simples-layout"), "full", "full variant must use full-width layout");
+
     // 4) Hide block -> Undo toast restores it
+    handle.transport.updateSettings = origUpdate;
     const hideBtn = rootEl.querySelector('[data-simples-hide="hoje_kpis"]');
     assert.ok(hideBtn, "hide button must exist");
     hideBtn.click();
@@ -757,15 +781,24 @@ setImmediate(() => {
     const moveBtns = rootEl.querySelectorAll("[data-config-move]");
     assert.ok(moveBtns.length > 0 && moveBtns.every((b) => b.disabled), "Reorder buttons must be disabled while search filter is active");
 
-    // 6) SSE/refresh remote appMode sync (without mutating popupMode or letting legacy activeTab clobber Simples)
-    handle.transport.getGlobal = async () => Object.assign({}, realState, {
-      settings: {
-        popupMode: "compact",
-        uiPrefs: { appMode: "completo", dashboard: { activeTab: "planejar" }, simples: { blocks: allCompactBlocks } },
-      },
-    });
+    // 6) Verify stale refresh while save is in-flight keeps optimistic full variant, then after save+cooldown remote appMode syncs
+    handle.openTab("simples_home");
     handle.refresh().then(() => {
-      assert.strictEqual(handle.getAppMode(), "completo", "refresh() must sync remote appMode");
+      const accCardAfterStaleRefresh = rootEl.querySelector('[data-simples-block-id="hoje_accounts_runway"]');
+      assert.strictEqual(accCardAfterStaleRefresh.getAttribute("data-simples-variant-active"), "full", "Stale refresh must NOT ping-pong block back to compact");
+      if (resolveSave) resolveSave({ settings: handle.state.settings });
+      return new Promise((r) => setImmediate(r));
+    }).then(() => {
+      fakeNowOffset += 5000; // advance past 1200ms cooldown
+      handle.transport.getGlobal = async () => Object.assign({}, realState, {
+        settings: {
+          popupMode: "compact",
+          uiPrefs: { appMode: "completo", dashboard: { activeTab: "planejar" }, simples: { blocks: allCompactBlocks } },
+        },
+      });
+      return handle.refresh();
+    }).then(() => {
+      assert.strictEqual(handle.getAppMode(), "completo", "refresh() must sync remote appMode after cooldown");
       assert.strictEqual(handle.getState().settings.popupMode, "compact", "popupMode must remain untouched after sync");
       console.log("OK");
     }).catch((err) => {
@@ -804,7 +837,14 @@ const assert = require("assert");
 
 const rootEl = makeEl("div");
 const storage = {};
+const origDateNow = Date.now;
+let fakeNowOffset = 0;
 const sandbox = {
+  Date: Object.assign(function (...args) { return args.length ? new Date(...args) : new Date(origDateNow() + fakeNowOffset); }, {
+    now: () => origDateNow() + fakeNowOffset,
+    parse: Date.parse,
+    UTC: Date.UTC,
+  }),
   window: {
     localStorage: {
       getItem: (k) => (k in storage ? storage[k] : null),

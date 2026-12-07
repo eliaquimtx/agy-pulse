@@ -336,14 +336,16 @@
       const pillTxt = ctxTokens > 0 ? `${core.fmtK(ctxTokens)} / ${core.fmtK(limitTok)} (${windowPct.toFixed(1)}%)` : 'Sem uso ainda';
 
       return [
-        '<div class="p-compact-stack">',
-        '  <div class="p-row-between" style="flex-wrap:wrap;gap:6px">',
-        `    <span class="p-pill p-pill-${tone} tabular">${esc(pillTxt)}</span>`,
-        `    <span class="p-pill ${turn0 >= 50000 ? 'p-pill-warn' : 'p-pill-neutral'} tabular">Contexto fixo inicial: ${esc(turn0Label)}</span>`,
+        '<div class="p-compact-chat-bar">',
+        '  <div class="p-compact-chat-main">',
+        '    <div class="p-row" style="gap:8px;flex-wrap:wrap;align-items:center">',
+        `      <span class="p-pill p-pill-${tone} tabular">${esc(pillTxt)}</span>`,
+        `      <span class="p-compact-meta">${esc(hintTxt)}</span>`,
+        '    </div>',
+        `    <div class="p-bar p-bar-sm" style="margin-top:6px"><div class="p-bar-fill p-fill-${tone}" style="width:${Math.max(ctxTokens > 0 ? 2 : 0, Math.min(100, windowPct)).toFixed(1)}%"></div></div>`,
         '  </div>',
-        `  <div class="p-bar"><div class="p-bar-fill p-fill-${tone}" style="width:${Math.max(ctxTokens > 0 ? 2 : 0, Math.min(100, windowPct)).toFixed(1)}%"></div></div>`,
-        `  <div class="p-compact-meta">${esc(hintTxt)}</div>`,
         '  <div class="p-compact-actions">',
+        `    <span class="p-pill ${turn0 >= 50000 ? 'p-pill-warn' : 'p-pill-neutral'} tabular">Contexto fixo inicial: ${esc(turn0Label)}</span>`,
         '    <button type="button" class="p-btn p-btn-xs" data-copy-handoff="1">Copiar /compact</button>',
         `    <button type="button" class="p-btn p-btn-xs ${isSnoozed ? 'p-btn-soft' : ''}" data-snooze-chat="${esc(convId)}" data-snoozed="${isSnoozed ? '1' : '0'}" aria-pressed="${isSnoozed ? 'true' : 'false'}" ${convId ? '' : 'disabled'}>${esc(snoozeLabel)}</button>`,
         '  </div>',
@@ -476,9 +478,13 @@
       if (listEl.dataset) listEl.dataset.layoutSig = layoutSig;
 
       resolved.forEach(({ meta, variant }) => {
+        const isCompactBar = variant === 'compact' && (meta.id === 'hoje_chat_context' || meta.id === 'hoje_kpis');
+        const layoutKind = variant === 'full' ? 'full' : (isCompactBar ? 'bar' : 'card');
         const card = document.createElement('article');
         card.className = 'p-card p-simples-block';
         card.setAttribute('data-simples-block-id', meta.id);
+        card.setAttribute('data-simples-variant-active', variant);
+        card.setAttribute('data-simples-layout', layoutKind);
 
         const header = document.createElement('header');
         header.className = 'p-simples-block-head';

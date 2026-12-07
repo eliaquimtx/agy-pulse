@@ -4,9 +4,16 @@
   var copy = ns.copy;
   var core = ns.core;
 
+  var LIVE_PREF_KEY = 'agy-pulse-show-live-inf';
   var timelineZoom = '7d';
   var editingAccountId = null;
   var showLiveInference = false;
+  var livePrefHydrated = false;
+  try {
+    showLiveInference = window.localStorage && window.localStorage.getItem(LIVE_PREF_KEY) === '1';
+  } catch (_e) {
+    showLiveInference = false;
+  }
 
   function template() {
     return (
@@ -224,7 +231,18 @@
     if (liveBtn) {
       liveBtn.addEventListener('click', function () {
         showLiveInference = !showLiveInference;
+        livePrefHydrated = true;
+        try {
+          if (window.localStorage) window.localStorage.setItem(LIVE_PREF_KEY, showLiveInference ? '1' : '0');
+        } catch (_e) {}
+        if (ctx.state) {
+          ctx.state.settings = ctx.state.settings || {};
+          ctx.state.settings.uiPrefs = Object.assign({}, ctx.state.settings.uiPrefs || {}, { showLiveInference: showLiveInference });
+        }
         render(ctx, ctx.state);
+        if (ctx.transport && ctx.transport.updateSettings) {
+          ctx.transport.updateSettings({ uiPrefs: { showLiveInference: showLiveInference } }).catch(function () {});
+        }
       });
     }
 
@@ -246,6 +264,13 @@
   function render(ctx, globalState) {
     var root = ctx.root;
     var state = globalState || ctx.state || {};
+    if (!livePrefHydrated && state.settings && state.settings.uiPrefs && typeof state.settings.uiPrefs.showLiveInference === 'boolean') {
+      showLiveInference = state.settings.uiPrefs.showLiveInference;
+      livePrefHydrated = true;
+      try {
+        if (window.localStorage) window.localStorage.setItem(LIVE_PREF_KEY, showLiveInference ? '1' : '0');
+      } catch (_e) {}
+    }
     var accounts = Array.isArray(state.accounts) ? state.accounts : [];
     var activeId = state.active_account_id || '';
     var defaultColors = ['var(--brand)', 'var(--ok)', 'var(--ink-3)'];

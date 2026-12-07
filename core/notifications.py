@@ -392,35 +392,92 @@ def build_notifications(
                                 }
                             )
 
-                # Calibration staleness check
-                if cats.get("calibrationStale", True) and stale_hours > 0:
-                    last_cal = q.get("last_calibrated_at")
-                    if last_cal:
-                        try:
-                            cal_dt = datetime.fromisoformat(str(last_cal).replace("Z", "+00:00"))
-                            age_h = (now_dt - cal_dt).total_seconds() / 3600.0
-                            if age_h >= stale_hours:
-                                nid = f"cal-stale:{active_acc}:{pool_key}:{str(last_cal)[:10]}"
-                                if nid not in dismissed:
-                                    items.append(
-                                        {
-                                            "id": nid,
-                                            "kind": "reactive",
-                                            "category": "calibrationStale",
-                                            "severity": "info",
-                                            "title": f"Calibração de {pool_label} há {age_h:.0f}h",
-                                            "body": f"Registre a % restante atual de {pool_label} para manter o modelo de queima Ridge preciso.",
-                                            "timestamp": str(last_cal),
-                                            "read": nid in read_ids,
-                                            "action": {
-                                                "type": "calibrate",
-                                                "label": "Calibrar Agora",
-                                                "payload": {"pool": pool_key, "window_type": "5h"},
-                                            },
-                                        }
-                                    )
-                        except ValueError:
-                            pass
+                # Calibration staleness check: prefer Page-Hinkley drift trigger, gentle 72h fallback if spend > $2.00
+                drift_summary = global_state.get("drift_summary") if isinstance(global_state.get("drift_summary"), dict) else None
+                if cats.get("calibrationStale", True):
+                    if isinstance(drift_summary, dict):
+                        q_drifts = [
+                            d for d in (drift_summary.get("quota_drifts") or [])
+                            if isinstance(d, dict) and str(d.get("pool") or "") == pool_key
+                        ]
+                        if q_drifts:
+                            qd = q_drifts[0]
+                            nid = f"cal-drift:{active_acc}:{pool_key}:{qd.get('window_type', '5h')}"
+                            if nid not in dismissed:
+                                items.append(
+                                    {
+                                        "id": nid,
+                                        "kind": "reactive",
+                                        "category": "calibrationStale",
+                                        "severity": "warning",
+                                        "title": f"Desvio de calibração em {pool_label}",
+                                        "body": str(drift_summary.get("calibration_reason") or f"Erro sistemático detectado em {pool_label}; recalibre agora."),
+                                        "timestamp": now_iso,
+                                        "read": nid in read_ids,
+                                        "action": {
+                                            "type": "calibrate",
+                                            "label": "Calibrar Agora",
+                                            "payload": {"pool": pool_key, "window_type": str(qd.get("window_type") or "5h")},
+                                        },
+                                    }
+                                )
+                        else:
+                            last_cal = q.get("last_calibrated_at")
+                            spend_since = float(q.get("usd_since_snapshot") or 0.0)
+                            if last_cal and spend_since > 2.0:
+                                try:
+                                    cal_dt = datetime.fromisoformat(str(last_cal).replace("Z", "+00:00"))
+                                    age_h = (now_dt - cal_dt).total_seconds() / 3600.0
+                                    if age_h >= 72.0:
+                                        nid = f"cal-stale:{active_acc}:{pool_key}:{str(last_cal)[:10]}"
+                                        if nid not in dismissed:
+                                            items.append(
+                                                {
+                                                    "id": nid,
+                                                    "kind": "reactive",
+                                                    "category": "calibrationStale",
+                                                    "severity": "info",
+                                                    "title": f"Calibração de {pool_label} há {age_h:.0f}h",
+                                                    "body": f"Mais de 72h e ${spend_since:.2f} gastos desde a última calibração de {pool_label}.",
+                                                    "timestamp": str(last_cal),
+                                                    "read": nid in read_ids,
+                                                    "action": {
+                                                        "type": "calibrate",
+                                                        "label": "Calibrar Agora",
+                                                        "payload": {"pool": pool_key, "window_type": "5h"},
+                                                    },
+                                                }
+                                            )
+                                except ValueError:
+                                    pass
+                    elif stale_hours > 0:
+                        last_cal = q.get("last_calibrated_at")
+                        if last_cal:
+                            try:
+                                cal_dt = datetime.fromisoformat(str(last_cal).replace("Z", "+00:00"))
+                                age_h = (now_dt - cal_dt).total_seconds() / 3600.0
+                                if age_h >= stale_hours:
+                                    nid = f"cal-stale:{active_acc}:{pool_key}:{str(last_cal)[:10]}"
+                                    if nid not in dismissed:
+                                        items.append(
+                                            {
+                                                "id": nid,
+                                                "kind": "reactive",
+                                                "category": "calibrationStale",
+                                                "severity": "info",
+                                                "title": f"Calibração de {pool_label} há {age_h:.0f}h",
+                                                "body": f"Registre a % restante atual de {pool_label} para manter o modelo de queima Ridge preciso.",
+                                                "timestamp": str(last_cal),
+                                                "read": nid in read_ids,
+                                                "action": {
+                                                    "type": "calibrate",
+                                                    "label": "Calibrar Agora",
+                                                    "payload": {"pool": pool_key, "window_type": "5h"},
+                                                },
+                                            }
+                                        )
+                            except ValueError:
+                                pass
 
         # 4. Live advisory (model mismatch / overkill / underpowered) across active chats
         snoozed_chats = cfg_all.get("snoozedConversations")
@@ -546,6 +603,56 @@ def build_notifications(
                         },
                     }
                 )
+
+        # 6b. Model health drift (CUSUM quality or P90 latency drift)
+        drift_summary_top = global_state.get("drift_summary")
+        if cats.get("modelHealthDrift", True) and isinstance(drift_summary_top, dict):
+            for qd in drift_summary_top.get("quality_drifts") or []:
+                if not isinstance(qd, dict) or qd.get("status") != "drift_detected":
+                    continue
+                mid = str(qd.get("model_id") or "")
+                nid = f"drift-quality:{mid}"
+                if nid not in dismissed:
+                    items.append(
+                        {
+                            "id": nid,
+                            "kind": "reactive",
+                            "category": "modelHealthDrift",
+                            "severity": "warning",
+                            "title": f"Queda de qualidade detectada em {mid}",
+                            "body": f"Qualidade recente caiu de {float(qd.get('baseline_quality') or 0) * 100:.0f}% para {float(qd.get('recent_quality') or 0) * 100:.0f}% (CUSUM).",
+                            "timestamp": now_iso,
+                            "read": nid in read_ids,
+                            "action": {
+                                "type": "switch_tab",
+                                "label": "Ver Saúde",
+                                "payload": {"tab": "diagnostics"},
+                            },
+                        }
+                    )
+            for ld in drift_summary_top.get("latency_drifts") or []:
+                if not isinstance(ld, dict) or ld.get("status") != "drift_detected":
+                    continue
+                mid = str(ld.get("model_id") or "")
+                nid = f"drift-latency:{mid}"
+                if nid not in dismissed:
+                    items.append(
+                        {
+                            "id": nid,
+                            "kind": "reactive",
+                            "category": "modelHealthDrift",
+                            "severity": "warning",
+                            "title": f"Pico de latência P90 em {mid} ({ld.get('ratio', '?')}×)",
+                            "body": f"P90 recente em {ld.get('p90_recent_ms', '?')}ms vs baseline {ld.get('p90_baseline_ms', '?')}ms.",
+                            "timestamp": now_iso,
+                            "read": nid in read_ids,
+                            "action": {
+                                "type": "switch_tab",
+                                "label": "Ver Saúde",
+                                "payload": {"tab": "diagnostics"},
+                            },
+                        }
+                    )
 
         # 7. Predictive notifications (kind="predictive") from global_state["predictions"]
         preds = global_state.get("predictions")

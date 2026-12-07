@@ -834,6 +834,11 @@
     setSubTab(ctx, ctx.state.planejarSub || 'sim');
     _renderModelsGuide(ctx, root, globalState || {});
     _renderRunway(root, globalState || {});
+    const simRes = (ctx.state && ctx.state.lastSimResult) || {};
+    const blocksEl = root.querySelector('#sim-blocks-preview');
+    if (blocksEl && Array.isArray(simRes.suggested_blocks)) {
+      blocksEl.innerHTML = simRes.suggested_blocks.map((b) => '<div class="p-pill p-pill-neutral">' + core.esc(b.label || b.id || 'Bloco') + '</div>').join('');
+    }
   }
 
   ns.viewsPlanejar = { template, bind, render, setSubTab };

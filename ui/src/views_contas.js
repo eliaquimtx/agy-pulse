@@ -393,6 +393,16 @@
         }).join('');
       }
     }
+    const schedHost = root.querySelector('#contas-rotation-schedule');
+    const sched = (ctx.state && ctx.state.account_schedule) || (globalState && globalState.account_schedule);
+    if (schedHost && sched && Array.isArray(sched.slots)) {
+      schedHost.innerHTML = sched.slots.map((s) => '<div class="p-pill p-pill-neutral">' + core.esc(s.account_id || '') + '</div>').join('');
+    } else if (ctx.transport && ctx.transport.getAccountSchedule && !ctx.state._schedLoaded) {
+      ctx.state._schedLoaded = true;
+      ctx.transport.getAccountSchedule().then((res) => {
+        if (ctx.state) ctx.state.account_schedule = res;
+      }).catch(() => {});
+    }
   }
 
   ns.viewsContas = { template: template, bind: bind, render: render };

@@ -25,3 +25,27 @@ def test_diagnostico_tab_and_transport_methods_present():
     transport_js = Path("ui/src/transport.js").read_text(encoding="utf-8")
     for fn in ("getDiagnostics", "getAccountSchedule", "snoozeChat"):
         assert fn in transport_js
+
+
+def test_v2_surgical_enhancements_in_existing_tabs_and_overlays():
+    hoje = Path("ui/src/views_hoje.js").read_text(encoding="utf-8")
+    assert "Manter modelo neste chat" in hoje
+    assert "data-copy-handoff" in hoje
+
+    planejar = Path("ui/src/views_planejar.js").read_text(encoding="utf-8")
+    assert "suggested_blocks" in planejar
+
+    historico = Path("ui/src/views_historico.js").read_text(encoding="utf-8")
+    assert "thumbs-up" in historico
+    assert "thumbs-down" in historico
+
+    contas = Path("ui/src/views_contas.js").read_text(encoding="utf-8")
+    assert "account_schedule" in contas or "getAccountSchedule" in contas
+
+    ajustes = Path("ui/src/views_ajustes.js").read_text(encoding="utf-8")
+    assert "modelHealthDrift" in ajustes
+    assert "accountRotation" in ajustes
+
+    overlays = Path("ui/src/overlays.js").read_text(encoding="utf-8")
+    assert "modelHealthDrift" in overlays
+    assert "accountRotation" in overlays

@@ -268,6 +268,21 @@
         }).join('')
         : '<div class="p-muted" style="font-size:12px">Catálogo padrão ativo.</div>';
     }
+    var alertsHost = root.querySelector('#ajustes-v2-alerts');
+    if (!alertsHost) {
+      var view = root.querySelector('[data-view="ajustes"]');
+      if (view) {
+        alertsHost = document.createElement('section');
+        alertsHost.id = 'ajustes-v2-alerts';
+        alertsHost.className = 'p-card';
+        alertsHost.style.marginTop = '12px';
+        alertsHost.innerHTML =
+          '<h3 class="p-card-title">Alertas Inteligentes (v2)</h3>' +
+          '<label class="p-row" style="gap:8px;font-size:12.5px"><input type="checkbox" data-v2-alert="modelHealthDrift" checked /> Deriva de saúde do modelo (modelHealthDrift)</label>' +
+          '<label class="p-row" style="gap:8px;font-size:12.5px;margin-top:6px"><input type="checkbox" data-v2-alert="accountRotation" checked /> Rotação de contas (accountRotation)</label>';
+        view.appendChild(alertsHost);
+      }
+    }
   }
 
   ns.viewsAjustes = { template: template, bind: bind, render: render };

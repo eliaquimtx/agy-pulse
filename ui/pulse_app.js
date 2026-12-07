@@ -1545,6 +1545,43 @@
     }
   }
 
+  function _renderV2ChatControls(ctx, root, chatState) {
+    const view = root.querySelector('[data-view="hoje"]');
+    if (!view) return;
+    let bar = view.querySelector('#v2-chat-consultant');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'v2-chat-consultant';
+      bar.className = 'p-card p-row-between';
+      bar.style.marginTop = '12px';
+      view.appendChild(bar);
+    }
+    const convId = (chatState && (chatState.conversation_id || chatState.chat_id)) || '';
+    const turn0 = (chatState && chatState.turn0_tokens) || 0;
+    bar.innerHTML =
+      '<div class="p-row" style="gap:8px;flex-wrap:wrap">' +
+      '<span class="p-pill p-pill-neutral">Peso Turn-0: ' + ns.core.fmtK(turn0) + '</span>' +
+      '<button type="button" class="p-btn p-btn-xs" data-copy-handoff="1">' + ((ns.icons && ns.icons.svg('copy', { size: 13 })) || '') + ' Copiar Handoff (/compact)</button>' +
+      '</div>' +
+      '<button type="button" class="p-btn p-btn-xs" data-snooze-chat="' + ns.core.esc(convId) + '">Manter modelo neste chat</button>';
+    const copyBtn = bar.querySelector('[data-copy-handoff]');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', () => {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText('/compact').catch(() => {});
+        }
+      });
+    }
+    const snoozeBtn = bar.querySelector('[data-snooze-chat]');
+    if (snoozeBtn) {
+      snoozeBtn.addEventListener('click', () => {
+        if (ctx.transport && ctx.transport.snoozeChat) {
+          ctx.transport.snoozeChat({ conversation_id: convId, hours: 4 }).catch(() => {});
+        }
+      });
+    }
+  }
+
   function render(ctx, globalState, chatState) {
     const root = ctx.root;
     if (!root) return;
@@ -1553,6 +1590,7 @@
     _renderInsights(root, globalState || {});
     _renderKpisAndConcurrency(root, globalState || {});
     _renderChat(ctx, root, globalState || {}, chatState || {});
+    _renderV2ChatControls(ctx, root, chatState || {});
   }
 
   ns.viewsHoje = { template, bind, render };
@@ -2395,6 +2433,11 @@
     setSubTab(ctx, ctx.state.planejarSub || 'sim');
     _renderModelsGuide(ctx, root, globalState || {});
     _renderRunway(root, globalState || {});
+    const simRes = (ctx.state && ctx.state.lastSimResult) || {};
+    const blocksEl = root.querySelector('#sim-blocks-preview');
+    if (blocksEl && Array.isArray(simRes.suggested_blocks)) {
+      blocksEl.innerHTML = simRes.suggested_blocks.map((b) => '<div class="p-pill p-pill-neutral">' + core.esc(b.label || b.id || 'Bloco') + '</div>').join('');
+    }
   }
 
   ns.viewsPlanejar = { template, bind, render, setSubTab };
@@ -2748,7 +2791,10 @@
             '<td>' + core.esc(title) + '</td>' +
             '<td>' + core.esc(mod) + subBadge + '</td>' +
             '<td><strong style="color:' + (qPct >= 2.5 ? 'var(--warn)' : 'var(--ink)') + '">' + (qPct > 0 ? '-' + qPct.toFixed(1) + '%' : core.fmtUsd(usd)) + '</strong>' + (qPct > 0 ? ' <span class="p-subtle">· ' + core.fmtUsd(usd) + '</span>' : '') + '</td>' +
-            '<td>' + resPill + '</td>' +
+            '<td>' + resPill +
+            ' <button type="button" class="p-link-btn" data-vote-task="' + core.esc(t.id || '') + '" data-vote-val="1" aria-label="Útil">' + ((ns.icons && ns.icons.svg('thumbs-up', { size: 13 })) || '+1') + '</button>' +
+            ' <button type="button" class="p-link-btn" data-vote-task="' + core.esc(t.id || '') + '" data-vote-val="-1" aria-label="Ruim">' + ((ns.icons && ns.icons.svg('thumbs-down', { size: 13 })) || '-1') + '</button>' +
+            '</td>' +
             '</tr>'
           );
         }).join('');
@@ -3154,6 +3200,16 @@
           );
         }).join('');
       }
+    }
+    const schedHost = root.querySelector('#contas-rotation-schedule');
+    const sched = (ctx.state && ctx.state.account_schedule) || (globalState && globalState.account_schedule);
+    if (schedHost && sched && Array.isArray(sched.slots)) {
+      schedHost.innerHTML = sched.slots.map((s) => '<div class="p-pill p-pill-neutral">' + core.esc(s.account_id || '') + '</div>').join('');
+    } else if (ctx.transport && ctx.transport.getAccountSchedule && !ctx.state._schedLoaded) {
+      ctx.state._schedLoaded = true;
+      ctx.transport.getAccountSchedule().then((res) => {
+        if (ctx.state) ctx.state.account_schedule = res;
+      }).catch(() => {});
     }
   }
 
@@ -3697,6 +3753,21 @@
         }).join('')
         : '<div class="p-muted" style="font-size:12px">Catálogo padrão ativo.</div>';
     }
+    var alertsHost = root.querySelector('#ajustes-v2-alerts');
+    if (!alertsHost) {
+      var view = root.querySelector('[data-view="ajustes"]');
+      if (view) {
+        alertsHost = document.createElement('section');
+        alertsHost.id = 'ajustes-v2-alerts';
+        alertsHost.className = 'p-card';
+        alertsHost.style.marginTop = '12px';
+        alertsHost.innerHTML =
+          '<h3 class="p-card-title">Alertas Inteligentes (v2)</h3>' +
+          '<label class="p-row" style="gap:8px;font-size:12.5px"><input type="checkbox" data-v2-alert="modelHealthDrift" checked /> Deriva de saúde do modelo (modelHealthDrift)</label>' +
+          '<label class="p-row" style="gap:8px;font-size:12.5px;margin-top:6px"><input type="checkbox" data-v2-alert="accountRotation" checked /> Rotação de contas (accountRotation)</label>';
+        view.appendChild(alertsHost);
+      }
+    }
   }
 
   ns.viewsAjustes = { template: template, bind: bind, render: render };
@@ -4010,6 +4081,14 @@
     );
     if (ctx.state) ctx.state.lastNotifications = parsed;
     const items = tab === 'history' ? parsed.history : parsed.active;
+    if (tab === 'active' && Array.isArray(items)) {
+      items.forEach((n) => {
+        if ((n.type === 'modelHealthDrift' || n.type === 'accountRotation') && !n._toasted) {
+          n._toasted = true;
+          showToast(ctx, { title: n.title || 'Alerta', body: n.body || '', tone: 'warn' });
+        }
+      });
+    }
 
     const filtered = items.filter((n) => {
       const isPred = String(n.kind || n.category || '').toLowerCase() === 'predictive' || Boolean(n.predictive);

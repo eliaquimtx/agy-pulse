@@ -721,6 +721,43 @@
     }
   }
 
+  function _renderV2ChatControls(ctx, root, chatState) {
+    const view = root.querySelector('[data-view="hoje"]');
+    if (!view) return;
+    let bar = view.querySelector('#v2-chat-consultant');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'v2-chat-consultant';
+      bar.className = 'p-card p-row-between';
+      bar.style.marginTop = '12px';
+      view.appendChild(bar);
+    }
+    const convId = (chatState && (chatState.conversation_id || chatState.chat_id)) || '';
+    const turn0 = (chatState && chatState.turn0_tokens) || 0;
+    bar.innerHTML =
+      '<div class="p-row" style="gap:8px;flex-wrap:wrap">' +
+      '<span class="p-pill p-pill-neutral">Peso Turn-0: ' + ns.core.fmtK(turn0) + '</span>' +
+      '<button type="button" class="p-btn p-btn-xs" data-copy-handoff="1">' + ((ns.icons && ns.icons.svg('copy', { size: 13 })) || '') + ' Copiar Handoff (/compact)</button>' +
+      '</div>' +
+      '<button type="button" class="p-btn p-btn-xs" data-snooze-chat="' + ns.core.esc(convId) + '">Manter modelo neste chat</button>';
+    const copyBtn = bar.querySelector('[data-copy-handoff]');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', () => {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText('/compact').catch(() => {});
+        }
+      });
+    }
+    const snoozeBtn = bar.querySelector('[data-snooze-chat]');
+    if (snoozeBtn) {
+      snoozeBtn.addEventListener('click', () => {
+        if (ctx.transport && ctx.transport.snoozeChat) {
+          ctx.transport.snoozeChat({ conversation_id: convId, hours: 4 }).catch(() => {});
+        }
+      });
+    }
+  }
+
   function render(ctx, globalState, chatState) {
     const root = ctx.root;
     if (!root) return;
@@ -729,6 +766,7 @@
     _renderInsights(root, globalState || {});
     _renderKpisAndConcurrency(root, globalState || {});
     _renderChat(ctx, root, globalState || {}, chatState || {});
+    _renderV2ChatControls(ctx, root, chatState || {});
   }
 
   ns.viewsHoje = { template, bind, render };

@@ -305,6 +305,14 @@
     );
     if (ctx.state) ctx.state.lastNotifications = parsed;
     const items = tab === 'history' ? parsed.history : parsed.active;
+    if (tab === 'active' && Array.isArray(items)) {
+      items.forEach((n) => {
+        if ((n.type === 'modelHealthDrift' || n.type === 'accountRotation') && !n._toasted) {
+          n._toasted = true;
+          showToast(ctx, { title: n.title || 'Alerta', body: n.body || '', tone: 'warn' });
+        }
+      });
+    }
 
     const filtered = items.filter((n) => {
       const isPred = String(n.kind || n.category || '').toLowerCase() === 'predictive' || Boolean(n.predictive);

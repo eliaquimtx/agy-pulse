@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 from core import settings
 
@@ -272,5 +276,162 @@ def test_all_views_contain_required_module_anchors() -> None:
         token = f'data-module-id="{mid}"'
         count = combined.count(token)
         assert count == 1, f"Expected {token} exactly once across views, found {count}"
+
+
+def test_views_simples_smoke_and_render() -> None:
+    node_exe = shutil.which("node")
+    if not node_exe:
+        pytest.skip("node executable not available")
+
+    src = Path(__file__).resolve().parent.parent / "ui" / "src" / "views_simples.js"
+    assert src.exists(), "ui/src/views_simples.js must exist"
+
+    script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+function makeEl(tag) {
+  const el = {
+    tagName: tag.toUpperCase(),
+    children: [],
+    dataset: {},
+    attributes: {},
+    style: {},
+    hidden: false,
+    className: "",
+    _innerHTML: "",
+    textContent: "",
+    _listeners: {},
+    classList: {
+      _set: new Set(),
+      add(...cls) { cls.forEach((c) => this._set.add(c)); },
+      remove(...cls) { cls.forEach((c) => this._set.delete(c)); },
+      toggle(c, force) {
+        if (force === undefined) {
+          if (this._set.has(c)) this._set.delete(c);
+          else this._set.add(c);
+        } else if (force) this._set.add(c);
+        else this._set.delete(c);
+      },
+      contains(c) { return this._set.has(c); }
+    },
+    setAttribute(k, v) { this.attributes[k] = String(v); },
+    getAttribute(k) { return this.attributes[k] ?? null; },
+    addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); },
+    appendChild(child) { this.children.push(child); child.parentNode = this; return child; },
+    querySelector(sel) {
+      if (sel.startsWith("#")) {
+        const id = sel.slice(1);
+        for (const c of this.children) {
+          if (c.attributes.id === id) return c;
+          const found = c.querySelector ? c.querySelector(sel) : null;
+          if (found) return found;
+        }
+      }
+      return null;
+    },
+    querySelectorAll() { return []; },
+    closest() { return null; },
+  };
+  Object.defineProperty(el, "innerHTML", {
+    get() { return this._innerHTML; },
+    set(v) { this._innerHTML = String(v); }
+  });
+  return el;
+}
+
+const rootEl = makeEl("div");
+const sandbox = {
+  window: {
+    __AgyPulseInternal: {
+      core: {
+        esc: (s) => String(s ?? ""),
+        fmtPct: (v) => `${Math.round(Number(v || 0))}%`,
+        fmtHours: (v) => `${Number(v || 0).toFixed(1)}h`,
+        fmtNum: (v) => String(v ?? 0),
+        fmtModelShort: (m) => String(m || ""),
+        toast: () => {},
+      },
+      copy: {},
+      icons: { svg: () => "<svg></svg>" },
+    },
+  },
+  document: {
+    createElement: (tag) => makeEl(tag),
+  },
+  setTimeout,
+  clearTimeout,
+};
+sandbox.window.window = sandbox.window;
+
+vm.runInNewContext(fs.readFileSync(process.env.CATALOG_PATH, "utf8"), sandbox);
+vm.runInNewContext(fs.readFileSync(process.env.VIEWS_SIMPLES_PATH, "utf8"), sandbox);
+
+const vs = sandbox.window.__AgyPulseInternal.viewsSimples;
+assert.ok(vs && typeof vs.template === "function");
+assert.ok(typeof vs.bind === "function");
+assert.ok(typeof vs.render === "function");
+assert.ok(typeof vs.renderConfigure === "function");
+assert.ok(typeof vs.renderAvancadoPreview === "function");
+
+const tpl = vs.template();
+assert.ok(tpl.includes("simples-home-list"));
+assert.ok(tpl.includes("simples-config-root"));
+assert.ok(tpl.includes("avancado-preview-root"));
+
+const mountCalls = [];
+const ctx = {
+  root: rootEl,
+  portal: {
+    mountInto(id, slot) { mountCalls.push(id); return true; },
+    restore() { return true; },
+    restoreAll() {},
+    isMounted() { return false; },
+  },
+  transport: {
+    estimateTask: async () => ({}),
+    updateSettings: async () => ({}),
+    refreshTelemetry: async () => ({}),
+  },
+  setAppMode: () => {},
+  saveSimplesBlocks: () => {},
+  openTab: () => {},
+  getPreviousMode: () => "simples",
+};
+
+const state = {
+  settings: {
+    uiPrefs: {
+      appMode: "simples",
+      simples: {
+        blocks: sandbox.window.__AgyPulseInternal.modeCatalog.getDefaultBlocks(),
+      },
+    },
+  },
+  accounts: [{ id: "acc1", label: "Conta Principal", remainingPct: 68, resetAt: "2026-12-07T23:00:00Z", active: true }],
+  context: { pct: 42, tokens: 42000, maxTokens: 100000 },
+  recommendations: [{ title: "Trocar para Hydrogen", detail: "Economia estimada de 40%", action: "switch" }],
+  kpis: { tasksToday: 7, avgCostPct: 2.1, runwayHours: 4.5 },
+  cycles: { nextResetHours: 3.2, projectedEndPct: 18 },
+};
+
+vs.bind(ctx);
+vs.render(ctx, state);
+vs.renderConfigure(ctx, state);
+vs.renderAvancadoPreview(ctx);
+console.log("OK");
+"""
+    catalog_path = Path(__file__).resolve().parent.parent / "ui" / "src" / "mode_catalog.js"
+    proc = subprocess.run(
+        [node_exe, "-e", script],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "CATALOG_PATH": str(catalog_path), "VIEWS_SIMPLES_PATH": str(src)},
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "OK" in proc.stdout
+
 
 

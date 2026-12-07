@@ -176,6 +176,91 @@ class TestPhase3Features(unittest.TestCase):
             health = pricing.check_matrix_health(matrix, today_iso="2026-12-06")
             self.assertFalse(health["needs_attention"])
 
+    def test_query_tasks_explorer_imports_sqlite3_selects_step_category_and_paginates_groups(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            settings_path = Path(tmp) / "settings.json"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                conn.execute(
+                    "INSERT INTO sessions(conversation_id, account_id, project_name, last_active_at, is_subagent) "
+                    "VALUES ('c-pg', 'acc-1', 'proj', '2026-12-06T12:00:00Z', 0)"
+                )
+                for rseq in (1, 2, 3):
+                    conn.execute(
+                        "INSERT INTO checklist_steps(conversation_id, root_task_seq, step_order, title, normalized_title, step_category, status, first_seen_at, last_updated_at) "
+                        "VALUES ('c-pg', ?, 0, 'Passo generico', 'passo generico', 'db_schema', 'done', '2026-12-06T12:00:00Z', '2026-12-06T12:01:00Z')",
+                        (rseq,),
+                    )
+                    cs_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+                    conn.execute(
+                        "INSERT INTO tasks(conversation_id, task_seq, root_task_seq, checklist_step_id, account_id, started_at, ended_at, duration_sec, "
+                        "model_id, tier, task_archetype, inference_calls, usd_equivalent) "
+                        "VALUES ('c-pg', ?, ?, ?, 'acc-1', '2026-12-06T12:00:00Z', '2026-12-06T12:01:00Z', 60, 'gemini-4-neon-low', 'T2', 'code_edit', 2, 0.20)",
+                        (rseq, rseq, cs_id),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+            page = queries.query_tasks_explorer({"limit": 1, "offset": 1}, db_path=db_path)
+            self.assertEqual(len(page["groups"]), 1)
+            self.assertEqual(page["groups"][0]["checklist_steps"][0]["step_category"], "db_schema")
+
+    def test_chat_state_includes_subagent_usd_and_prediction_overview_skips_subagents(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            settings_path = Path(tmp) / "settings.json"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                conn.execute(
+                    "INSERT INTO sessions(conversation_id, account_id, project_name, last_active_at, is_subagent) "
+                    "VALUES ('c-main', 'acc-1', 'proj', '2026-12-06T12:00:00Z', 0)"
+                )
+                conn.execute(
+                    "INSERT INTO sessions(conversation_id, account_id, project_name, last_active_at, is_subagent) "
+                    "VALUES ('c-child', 'acc-1', 'proj', '2026-12-06T12:05:00Z', 1)"
+                )
+                conn.execute(
+                    "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, "
+                    "model_id, tier, task_archetype, inference_calls, usd_equivalent, subagent_usd_equivalent) "
+                    "VALUES ('c-main', 1, 'acc-1', '2026-12-06T12:00:00Z', '2026-12-06T12:01:00Z', 60, 'gemini-4-neon-low', 'T2', 'code_edit', 2, 0.50, 0.35)"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            cs = queries.get_chat_state(conversation_id="c-main", db_path=db_path, settings_path=settings_path)
+            self.assertAlmostEqual(float(cs["totals"]["total_usd_equivalent"]), 0.85, places=4)
+
+            ov = queries.get_prediction_overview({}, db_path=db_path, settings_path=settings_path)
+            self.assertEqual(ov["chat_behavior"]["conversation_id"], "c-main")
+
+    def test_total_savings_quota_pct_5h_not_clamped_at_100(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            settings_path = Path(tmp) / "settings.json"
+            db.init_db(db_path)
+            conn = db.connect(db_path)
+            try:
+                conn.execute(
+                    "INSERT INTO sessions(conversation_id, account_id, project_name, last_active_at, is_subagent) "
+                    "VALUES ('c-sav', 'acc-1', 'proj', '2026-12-06T12:00:00Z', 0)"
+                )
+                conn.execute(
+                    "INSERT INTO tasks(conversation_id, task_seq, account_id, started_at, ended_at, duration_sec, "
+                    "model_id, tier, task_archetype, inference_calls, usd_equivalent, savings_usd_vs_baseline) "
+                    "VALUES ('c-sav', 1, 'acc-1', '2026-12-06T12:00:00Z', '2026-12-06T12:01:00Z', 60, 'gemini-4-neon-low', 'T2', 'code_edit', 2, 1.00, 250.00)"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            g = queries.get_global_state(db_path=db_path, settings_path=settings_path)
+            self.assertGreater(float(g["kpis"]["total_savings_quota_pct_5h"]), 100.0)
+
 
 if __name__ == "__main__":
     unittest.main()

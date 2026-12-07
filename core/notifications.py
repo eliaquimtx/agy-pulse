@@ -161,7 +161,7 @@ def _collect_active_advisories(
             if not isinstance(adv, dict) or not adv.get("should_notify"):
                 continue
             cid = str(adv.get("conversation_id") or cid_key or "").strip()
-            updated_raw = str(adv.get("updated_at") or "").strip()
+            updated_raw = str(adv.get("ts") or adv.get("updated_at") or "").strip()
             if updated_raw:
                 try:
                     upd_dt = datetime.fromisoformat(updated_raw.replace("Z", "+00:00"))
@@ -234,7 +234,8 @@ def build_notifications(
             acc_id = str(anomaly.get("account_id") or global_state.get("active_account_id") or "acc-1")
             pool = str(anomaly.get("pool") or "gemini")
             win = str(anomaly.get("window_type") or "5h")
-            aid = f"anomaly:{acc_id}:{pool}:{win}"
+            ts_key = str(anomaly.get("exhausted_ts") or anomaly.get("detected_at") or "")[:19]
+            aid = f"anomaly:{acc_id}:{pool}:{win}:{ts_key}" if ts_key else f"anomaly:{acc_id}:{pool}:{win}"
             if aid not in dismissed:
                 items.append(
                     {
@@ -410,7 +411,7 @@ def build_notifications(
                         "severity": sev,
                         "title": title,
                         "body": str(advisory.get("message") or ""),
-                        "timestamp": str(advisory.get("updated_at") or now_iso),
+                        "timestamp": str(advisory.get("ts") or advisory.get("updated_at") or now_iso),
                         "read": nid in read_ids,
                         "action": {
                             "type": "switch_tab",
@@ -422,45 +423,68 @@ def build_notifications(
                         item_dict["chat"] = chat_info
                     items.append(item_dict)
 
-        # 5. Context window /compact threshold
-        latest_chat = global_state.get("latest_chat")
-        if cats.get("contextCompact", True) and isinstance(latest_chat, dict):
-            last_task = latest_chat.get("last_task")
-            if not isinstance(last_task, dict):
-                lt_tasks = latest_chat.get("tasks")
-                if isinstance(lt_tasks, list) and lt_tasks and isinstance(lt_tasks[-1], dict):
-                    last_task = lt_tasks[-1]
-            ctx_tokens = int((last_task or {}).get("context_after_tokens") or 0) if isinstance(last_task, dict) else 0
+        # 5. Context window /compact threshold (covers 150k+ blind spot & all active chats)
+        if cats.get("contextCompact", True):
             budget = max(1, int(cfg_all.get("contextBudgetTokens") or 256_000))
-            ctx_pct = (ctx_tokens / budget) * 100.0
             warn_pct = float(thr.get("contextWarnPct", 75))
-            if ctx_pct >= warn_pct:
-                full_cid = str(latest_chat.get("conversation_id") or "").strip()
-                conv_id = (full_cid or "chat")[:12]
-                bucket = int(ctx_pct // 10) * 10
-                nid = f"context-compact:{conv_id}:{bucket}"
-                if nid not in dismissed:
-                    chat_info = _resolve_chat_info(full_cid, global_state)
-                    ctx_item: dict[str, Any] = {
-                        "id": nid,
-                        "kind": "reactive",
-                        "category": "contextCompact",
-                        "severity": "warning" if ctx_pct < 95 else "critical",
-                        "title": f"Contexto em {round(ctx_tokens / 1000)}k ({ctx_pct:.0f}% do teto)",
-                        "body": "Janela próxima do teto operacional. Use /compact ou abra um Novo Chat para evitar queima extra de cota.",
-                        "timestamp": str((last_task or {}).get("ended_at") or now_iso),
-                        "read": nid in read_ids,
-                        "action": {
-                            "type": "switch_tab",
-                            "label": "Ver Janela",
-                            "payload": {"tab": "now"},
-                        },
-                    }
-                    if chat_info is not None:
-                        ctx_item["chat"] = chat_info
-                    if full_cid:
-                        reactive_context_cids.add(full_cid)
-                    items.append(ctx_item)
+            threshold_tokens = min(150_000, int(budget * warn_pct / 100.0))
+            ctx_candidates: list[tuple[str, int, str]] = []
+            seen_ctx_cids: set[str] = set()
+            latest_chat = global_state.get("latest_chat")
+            if isinstance(latest_chat, dict):
+                last_task = latest_chat.get("last_task")
+                if not isinstance(last_task, dict):
+                    lt_tasks = latest_chat.get("tasks")
+                    if isinstance(lt_tasks, list) and lt_tasks and isinstance(lt_tasks[-1], dict):
+                        last_task = lt_tasks[-1]
+                lt_ctx = int((last_task or {}).get("context_after_tokens") or 0) if isinstance(last_task, dict) else 0
+                lt_cid = str(latest_chat.get("conversation_id") or "").strip()
+                lt_ts = str((last_task or {}).get("ended_at") or now_iso)
+                if lt_ctx > 0:
+                    ctx_candidates.append((lt_cid, lt_ctx, lt_ts))
+                    if lt_cid:
+                        seen_ctx_cids.add(lt_cid)
+            preds_obj = global_state.get("predictions")
+            if isinstance(preds_obj, dict):
+                for beh in preds_obj.get("active_chats_behavior") or []:
+                    if not isinstance(beh, dict):
+                        continue
+                    bcid = str(beh.get("conversation_id") or "").strip()
+                    if bcid and bcid in seen_ctx_cids:
+                        continue
+                    bctx = int(beh.get("current_context_tokens") or 0)
+                    if bctx > 0:
+                        ctx_candidates.append((bcid, bctx, now_iso))
+                        if bcid:
+                            seen_ctx_cids.add(bcid)
+            for full_cid, ctx_tokens, ctx_ts in ctx_candidates:
+                ctx_pct = (ctx_tokens / budget) * 100.0
+                if ctx_tokens >= threshold_tokens or ctx_pct >= warn_pct:
+                    conv_id = (full_cid or "chat")[:12]
+                    bucket = int(ctx_pct // 10) * 10
+                    nid = f"context-compact:{conv_id}:{bucket}"
+                    if nid not in dismissed:
+                        chat_info = _resolve_chat_info(full_cid, global_state)
+                        ctx_item: dict[str, Any] = {
+                            "id": nid,
+                            "kind": "reactive",
+                            "category": "contextCompact",
+                            "severity": "warning" if ctx_pct < 95 else "critical",
+                            "title": f"Contexto em {round(ctx_tokens / 1000)}k ({ctx_pct:.0f}% do teto)",
+                            "body": "Janela próxima do teto operacional. Use /compact ou abra um Novo Chat para evitar queima extra de cota.",
+                            "timestamp": ctx_ts,
+                            "read": nid in read_ids,
+                            "action": {
+                                "type": "switch_tab",
+                                "label": "Ver Janela",
+                                "payload": {"tab": "now"},
+                            },
+                        }
+                        if chat_info is not None:
+                            ctx_item["chat"] = chat_info
+                        if full_cid:
+                            reactive_context_cids.add(full_cid)
+                        items.append(ctx_item)
 
         # 6. Model matrix TTL expired
         mmh = global_state.get("model_matrix_health")
@@ -745,7 +769,13 @@ def handle_notification_action(
             if str(h.get("id")) == notif_id:
                 h["status"] = "dismissed"
                 h["dismissed_at"] = now_iso
-    elif action == "mark_read" and notif_id:
+    elif action == "restore" and notif_id:
+        state["dismissed"] = [d for d in state["dismissed"] if str(d) != notif_id]
+        for h in state["history"]:
+            if str(h.get("id")) == notif_id:
+                h["status"] = "active"
+                h.pop("dismissed_at", None)
+    elif action in ("mark_read", "read") and notif_id:
         if notif_id not in state["read"]:
             state["read"].append(notif_id)
         for h in state["history"]:
@@ -753,6 +783,12 @@ def handle_notification_action(
                 h["status"] = "read"
     elif action == "mark_all_read":
         ids = payload.get("ids") or []
+        if not ids:
+            ids = [
+                str(h.get("id") or "").strip()
+                for h in state.get("history", [])
+                if isinstance(h, dict) and h.get("status") != "dismissed" and h.get("id")
+            ]
         for i in ids:
             sid = str(i).strip()
             if sid and sid not in state["read"]:

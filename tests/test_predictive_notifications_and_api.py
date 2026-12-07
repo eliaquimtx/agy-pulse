@@ -462,3 +462,124 @@ def test_predictive_notifications_match_real_predictor_payload_shapes(tmp_path: 
     assert "quotaSurplus" in by_cat and "42%" in by_cat["quotaSurplus"]["title"]
     assert "contextForecast" in by_cat
     assert "reworkLoopRisk" in by_cat and "8 inferências recentes" in by_cat["reworkLoopRisk"]["body"]
+
+
+def test_live_advisory_expires_after_6h_using_ts_key(tmp_path: Path) -> None:
+    settings_path = tmp_path / "settings.json"
+    now = datetime.now(timezone.utc)
+    stale_ts = (now - timedelta(hours=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    global_state = {
+        "active_account_id": "acc-1",
+        "live_advisories_by_chat": {
+            "conv-stale": {
+                "conversation_id": "conv-stale",
+                "should_notify": True,
+                "ts": stale_ts,
+                "severity": "warn",
+                "title": "Trocar modelo",
+                "message": "Advisory antigo",
+            }
+        },
+    }
+    res = notifications.build_notifications(global_state, settings_path=settings_path, now=now)
+    cats = [it["category"] for it in res["items"]]
+    assert "modelMismatch" not in cats
+
+
+def test_context_alert_covers_150k_to_192k_and_secondary_active_chats(tmp_path: Path) -> None:
+    settings_path = tmp_path / "settings.json"
+    now = datetime.now(timezone.utc)
+    global_state = {
+        "active_account_id": "acc-1",
+        "latest_chat": {
+            "conversation_id": "conv-small",
+            "last_task": {"context_after_tokens": 40_000, "ended_at": _now_iso()},
+        },
+        "predictions": {
+            "active_chats_behavior": [
+                {
+                    "conversation_id": "conv-secondary-165k",
+                    "title": "Chat Secundário",
+                    "current_context_tokens": 165_000,
+                    "turns_to_150k": 0,
+                    "rework_loop": {"risk_score": 0, "status": "ok"},
+                }
+            ]
+        },
+    }
+    cfg = {
+        "contextBudgetTokens": 256_000,
+        "notifications": {
+            "enabled": True,
+            "categories": {"contextCompact": True, "contextForecast": True},
+            "thresholds": {"contextWarnPct": 75},
+        },
+    }
+    res = notifications.build_notifications(global_state, settings=cfg, settings_path=settings_path, now=now)
+    ctx_items = [it for it in res["items"] if it["category"] == "contextCompact"]
+    assert len(ctx_items) >= 1
+    assert any("conv-seconda" in it["id"] for it in ctx_items)
+
+
+def test_quota_anomaly_id_includes_timestamp_so_new_anomaly_is_not_suppressed(tmp_path: Path) -> None:
+    settings_path = tmp_path / "settings.json"
+    now = datetime.now(timezone.utc)
+    state_t1 = {
+        "active_account_id": "acc-1",
+        "pending_quota_anomaly": {
+            "account_id": "acc-1",
+            "pool": "gemini",
+            "window_type": "5h",
+            "exhausted_ts": "2026-12-06T10:00:00Z",
+            "message": "Anomalia 1",
+        },
+    }
+    r1 = notifications.build_notifications(state_t1, settings_path=settings_path, now=now)
+    anom1 = next(it for it in r1["items"] if it["category"] == "quotaAnomaly")
+    notifications.handle_notification_action({"action": "dismiss", "id": anom1["id"]}, settings_path=settings_path)
+
+    state_t2 = {
+        "active_account_id": "acc-1",
+        "pending_quota_anomaly": {
+            "account_id": "acc-1",
+            "pool": "gemini",
+            "window_type": "5h",
+            "exhausted_ts": "2026-12-06T16:00:00Z",
+            "message": "Anomalia 2",
+        },
+    }
+    r2 = notifications.build_notifications(state_t2, settings_path=settings_path, now=now)
+    anom2_list = [it for it in r2["items"] if it["category"] == "quotaAnomaly"]
+    assert len(anom2_list) == 1
+    assert anom2_list[0]["id"] != anom1["id"]
+
+
+def test_notification_actions_support_restore_and_mark_all_read_without_ids(tmp_path: Path) -> None:
+    settings_path = tmp_path / "settings.json"
+    now = datetime.now(timezone.utc)
+    state = {
+        "active_account_id": "acc-1",
+        "pending_quota_anomaly": {
+            "account_id": "acc-1",
+            "pool": "gemini",
+            "window_type": "5h",
+            "exhausted_ts": "2026-12-06T12:00:00Z",
+            "message": "Anomalia teste",
+        },
+    }
+    r1 = notifications.build_notifications(state, settings_path=settings_path, now=now)
+    aid = r1["items"][0]["id"]
+
+    # Dismiss then restore
+    notifications.handle_notification_action({"action": "dismiss", "id": aid}, settings_path=settings_path)
+    r_dis = notifications.build_notifications(state, settings_path=settings_path, now=now)
+    assert all(it["id"] != aid for it in r_dis["items"])
+
+    notifications.handle_notification_action({"action": "restore", "id": aid}, settings_path=settings_path)
+    r_rest = notifications.build_notifications(state, settings_path=settings_path, now=now)
+    assert any(it["id"] == aid for it in r_rest["items"])
+
+    # mark_all_read without ids marks all active/history items as read
+    notifications.handle_notification_action({"action": "mark_all_read"}, settings_path=settings_path)
+    r_read = notifications.build_notifications(state, settings_path=settings_path, now=now)
+    assert all(it["read"] is True for it in r_read["items"])

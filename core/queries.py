@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -162,7 +163,12 @@ def get_chat_state(
         total_cache = sum(int(t.get("cache_read_tokens") or 0) for t in tasks_rows)
         total_output = sum(int(t.get("output_tokens") or 0) for t in tasks_rows)
         total_usd = round(
-            sum(float(t.get("usd_equivalent") or 0.0) for t in tasks_rows), 6
+            sum(
+                float(t.get("usd_equivalent") or 0.0)
+                + float(t.get("subagent_usd_equivalent") or 0.0)
+                for t in tasks_rows
+            ),
+            6,
         )
         total_savings = round(
             sum(float(t.get("savings_usd_vs_baseline") or 0.0) for t in tasks_rows), 6
@@ -327,9 +333,13 @@ def get_global_state(
             float(rollup_totals["r_savings"]) if rollup_totals else 0.0
         )
 
-        global_sav_q = quota.estimate_task_quota_deltas(
-            conn, active_acc_id, "gemini", max(0.0, total_savings)
-        )
+        # Estimate total savings in 5h quota % without the single-task 100% clamp
+        sav_usd_pos = max(0.0, total_savings)
+        if sav_usd_pos > 0.0:
+            unit_q = quota.estimate_task_quota_deltas(conn, active_acc_id, "gemini", 1.0)
+            sav_quota_pct_5h = round(sav_usd_pos * float(unit_q.get("pct_5h") or 0.0), 2)
+        else:
+            sav_quota_pct_5h = 0.0
         kpis = {
             "total_tasks": total_tasks,
             "raw_tasks": raw_tasks,
@@ -339,7 +349,7 @@ def get_global_state(
             "total_active_hours": active_hours["total_hours"],
             "total_usd_equivalent": round(total_usd, 6),
             "total_savings_usd": round(total_savings, 6),
-            "total_savings_quota_pct_5h": global_sav_q["pct_5h"],
+            "total_savings_quota_pct_5h": sav_quota_pct_5h,
             "avg_cache_hit_ratio": round(total_cache / cache_denom, 4)
             if cache_denom > 0
             else 0.0,
@@ -429,7 +439,7 @@ def get_global_state(
                 s.peak_context_tokens,
                 s.last_active_at,
                 COUNT(t.id) AS task_count,
-                COALESCE(SUM(t.usd_equivalent), 0.0) AS total_usd,
+                COALESCE(SUM(COALESCE(t.usd_equivalent, 0.0) + COALESCE(t.subagent_usd_equivalent, 0.0)), 0.0) AS total_usd,
                 COALESCE(SUM(t.savings_usd_vs_baseline), 0.0) AS total_savings
             FROM sessions s
             LEFT JOIN tasks t ON t.conversation_id = s.conversation_id
@@ -500,7 +510,12 @@ def get_global_state(
                 "totals": {
                     "task_count": len(lt_rows),
                     "total_usd_equivalent": round(
-                        sum(float(t.get("usd_equivalent") or 0.0) for t in lt_rows), 6
+                        sum(
+                            float(t.get("usd_equivalent") or 0.0)
+                            + float(t.get("subagent_usd_equivalent") or 0.0)
+                            for t in lt_rows
+                        ),
+                        6,
                     ),
                     "total_savings_usd": round(
                         sum(
@@ -1374,7 +1389,7 @@ def query_tasks_explorer(
             ph_c = ",".join("?" for _ in vis_cids)
             for csr in conn.execute(
                 f"""
-                SELECT id, conversation_id, root_task_seq, step_order, title, status, first_seen_at, last_updated_at
+                SELECT id, conversation_id, root_task_seq, step_order, title, step_category, status, first_seen_at, last_updated_at
                 FROM checklist_steps
                 WHERE conversation_id IN ({ph_c})
                 ORDER BY root_task_seq ASC, step_order ASC, id ASC
@@ -1445,8 +1460,9 @@ def query_tasks_explorer(
             except sqlite3.OperationalError:
                 step_rollup_by_csid = {}
 
+        active_account_id = accounts.get_active_account_id(conn)
         groups: list[dict[str, object]] = []
-        for gk in group_order[: max(limit, 50)]:
+        for gk in group_order[offset : offset + max(1, limit)]:
             cid, rseq = gk
             g_tasks = grouped_tasks[gk]
             # Sort executions chronologically newest-first or oldest-first inside group (oldest-first reads like a timeline)
@@ -1517,7 +1533,7 @@ def query_tasks_explorer(
                         s_qw = round(g_qw * share, 3)
                     else:
                         dom_m = (sr_info["models"][0] if sr_info["models"] else (g_models[0] if g_models else ""))  # type: ignore[index]
-                        qd = quota.estimate_task_quota_deltas(conn, str(lead.get("account_id") or active_acc_id), _infer_pool(dom_m), s_usd, model_id=dom_m)
+                        qd = quota.estimate_task_quota_deltas(conn, str(lead.get("account_id") or active_account_id), _infer_pool(dom_m), s_usd, model_id=dom_m)
                         s_q5 = float(qd["pct_5h"])
                         s_qw = float(qd["pct_weekly"])
                     s_models = list(sr_info["models"])  # type: ignore[index]
@@ -1893,7 +1909,7 @@ def get_prediction_overview(
         conv_id = str(req.get("conversation_id") or "").strip()
         if not conv_id:
             row = conn.execute(
-                "SELECT conversation_id FROM sessions ORDER BY last_active_at DESC LIMIT 1"
+                "SELECT conversation_id FROM sessions WHERE COALESCE(is_subagent, 0) = 0 ORDER BY last_active_at DESC LIMIT 1"
             ).fetchone()
             conv_id = str(row["conversation_id"]) if row else ""
         days = int(req.get("days") or 30)

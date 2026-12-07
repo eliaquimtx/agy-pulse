@@ -1,4 +1,5 @@
 import re
+import subprocess
 from pathlib import Path
 from scripts import build_ui
 
@@ -49,3 +50,76 @@ def test_v2_surgical_enhancements_in_existing_tabs_and_overlays():
     overlays = Path("ui/src/overlays.js").read_text(encoding="utf-8")
     assert "modelHealthDrift" in overlays
     assert "accountRotation" in overlays
+
+
+def test_ui_bundle_mounts_all_six_tabs_without_runtime_crash():
+    """Regression test for white-screen crash when any tab view misses template()/bind()/render()."""
+    script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync('ui/pulse_app.js', 'utf8');
+function makeEl(tag) {
+  return {
+    tagName: (tag || 'DIV').toUpperCase(),
+    style: {}, dataset: {}, attributes: {}, children: [], options: [],
+    classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
+    setAttribute(k, v){ this.attributes[k] = v; },
+    getAttribute(k){ return this.attributes[k] || null; },
+    removeAttribute(k){ delete this.attributes[k]; },
+    addEventListener(){}, removeEventListener(){},
+    querySelector(){ return makeEl('div'); },
+    querySelectorAll(){ return []; },
+    appendChild(c){ this.children.push(c); return c; },
+    remove(){}, closest(){ return null; }, focus(){},
+    innerHTML: '', textContent: '', value: '', checked: false,
+    offsetWidth: 80, offsetLeft: 10,
+  };
+}
+const root = makeEl('div');
+const doc = {
+  body: makeEl('body'), documentElement: makeEl('html'), head: makeEl('head'),
+  visibilityState: 'visible',
+  getElementById(){ return root; }, createElement(t){ return makeEl(t); },
+  createTextNode(t){ return { textContent: t }; },
+  querySelector(){ return makeEl('div'); }, querySelectorAll(){ return []; },
+  addEventListener(){}, removeEventListener(){},
+};
+const win = {
+  document: doc,
+  location: { search: '', href: 'http://127.0.0.1:41234/aux_pane.html', origin: 'http://127.0.0.1:41234', pathname: '/aux_pane.html' },
+  localStorage: { getItem(){ return null; }, setItem(){}, removeItem(){} },
+  navigator: { clipboard: { writeText(){ return Promise.resolve(); } } },
+  matchMedia(){ return { matches: false, addEventListener(){} }; },
+  addEventListener(){}, removeEventListener(){},
+  setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+  requestAnimationFrame: () => 1,
+  fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}), text: () => Promise.resolve('{}') }),
+  URLSearchParams,
+  CustomEvent: function(n, o){ this.type = n; this.detail = o && o.detail; },
+  EventSource: function(){ this.addEventListener = () => {}; this.close = () => {}; },
+  console, Math, Date, JSON, Object, Array, String, Number, Boolean, RegExp, Error, Promise, Map, Set,
+  parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+};
+win.window = win; win.self = win; win.globalThis = win;
+vm.runInNewContext(code, win, { filename: 'pulse_app.js' });
+const ns = win.__AgyPulseInternal;
+for (const key of ['viewsHoje','viewsPlanejar','viewsHistorico','viewsContas','viewsDiagnostico','viewsAjustes']) {
+  if (!ns[key] || typeof ns[key].template !== 'function' || typeof ns[key].bind !== 'function' || typeof ns[key].render !== 'function') {
+    throw new Error('Invalid view contract on ' + key);
+  }
+}
+win.AgyPulseApp.mount({ surface: 'aux', transport: 'http', rootEl: root });
+if (!root.innerHTML.includes('pane-diagnostico')) throw new Error('Missing pane-diagnostico');
+const root2 = makeEl('div');
+win.AgyPulseApp.mount({ surface: 'dashboard', transport: 'mcp', rootEl: root2 });
+if (!root2.innerHTML.includes('pane-diagnostico')) throw new Error('Missing pane-diagnostico on dashboard');
+console.log('MOUNT_OK');
+"""
+    proc = subprocess.run(
+        ["node", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"UI mount failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "MOUNT_OK" in proc.stdout

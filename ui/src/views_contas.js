@@ -31,6 +31,7 @@
       '      </div>' +
       '      <svg id="timeline-svg" viewBox="0 0 760 54" style="width:100%;height:50px;display:block"></svg>' +
       '    </div>' +
+      '    <div id="contas-rotation-schedule" class="p-sub p-stack-sm"></div>' +
       '    <div class="p-sub p-row-between" style="gap:10px">' +
       '      <div class="p-row" style="gap:8px">' +
       '        <select id="contas-quick-pool" class="p-select" aria-label="Pool"><option value="gemini">Pool: Gemini</option><option value="claude_gpt">Pool: Claude / GPT</option></select>' +
@@ -395,13 +396,37 @@
     }
     const schedHost = root.querySelector('#contas-rotation-schedule');
     const sched = (ctx.state && ctx.state.account_schedule) || (globalState && globalState.account_schedule);
-    if (schedHost && sched && Array.isArray(sched.slots)) {
-      schedHost.innerHTML = sched.slots.map((s) => '<div class="p-pill p-pill-neutral">' + core.esc(s.account_id || '') + '</div>').join('');
-    } else if (ctx.transport && ctx.transport.getAccountSchedule && !ctx.state._schedLoaded) {
+    if (schedHost) {
+      const blocks = sched && Array.isArray(sched.timeline_blocks)
+        ? sched.timeline_blocks
+        : (sched && Array.isArray(sched.slots) ? sched.slots : []);
+      if (blocks.length) {
+        const reason = sched.switch_reason
+          ? '<div class="p-subtle" style="font-size:12px">' + core.esc(sched.switch_reason) + '</div>'
+          : '';
+        schedHost.style.display = '';
+        schedHost.innerHTML =
+          '<div class="p-row-between"><span style="font-size:12px;font-weight:600">Agenda de rotação (próximas 12h)</span>' +
+          (sched.recommended_account_label ? '<span class="p-pill p-pill-ok">Recomendada: ' + core.esc(sched.recommended_account_label) + '</span>' : '') +
+          '</div>' +
+          reason +
+          '<div class="p-row" style="gap:6px;flex-wrap:wrap">' +
+          blocks.map(function (s) {
+            var lbl = s.account_label || s.account_id || '';
+            var pct = s.rem_5h_pct != null ? ' · ' + Math.round(Number(s.rem_5h_pct)) + '%' : '';
+            return '<span class="p-pill p-pill-neutral">' + core.esc(lbl + pct) + '</span>';
+          }).join('') +
+          '</div>';
+      } else {
+        schedHost.style.display = 'none';
+      }
+    }
+    if (!sched && ctx.transport && ctx.transport.getAccountSchedule && ctx.state && !ctx.state._schedLoaded) {
       ctx.state._schedLoaded = true;
-      ctx.transport.getAccountSchedule().then((res) => {
+      ctx.transport.getAccountSchedule().then(function (res) {
         if (ctx.state) ctx.state.account_schedule = res;
-      }).catch(() => {});
+        render(ctx, ctx.state);
+      }).catch(function () {});
     }
   }
 

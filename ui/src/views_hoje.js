@@ -746,13 +746,18 @@
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText('/compact').catch(() => {});
         }
+        if (ctx.showToast) ctx.showToast('Comando /compact copiado', 'ok');
       });
     }
     const snoozeBtn = bar.querySelector('[data-snooze-chat]');
     if (snoozeBtn) {
       snoozeBtn.addEventListener('click', () => {
         if (ctx.transport && ctx.transport.snoozeChat) {
-          ctx.transport.snoozeChat({ conversation_id: convId, hours: 4 }).catch(() => {});
+          ctx.transport.snoozeChat({ conversation_id: convId, snooze: true, hours: 4 }).then(() => {
+            if (ctx.showToast) ctx.showToast('Modelo mantido neste chat por 4h', 'ok');
+          }).catch(() => {
+            if (ctx.showToast) ctx.showToast('Erro ao silenciar recomendação', 'danger');
+          });
         }
       });
     }

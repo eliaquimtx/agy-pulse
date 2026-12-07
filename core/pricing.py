@@ -93,7 +93,11 @@ def _infer_pool(model_id: str) -> str:
     return "gemini"
 
 
-def _candidate_model_keys(normalized: str) -> list[str]:
+from functools import lru_cache
+
+
+@lru_cache(maxsize=512)
+def _candidate_model_keys(normalized: str) -> tuple[str, ...]:
     """Generate canonical lookup candidates for raw Antigravity model IDs.
 
     Handles version hyphen/dot variants (claude-sonnet-5-5-medium -> claude-sonnet-5.5-medium)
@@ -112,7 +116,10 @@ def _candidate_model_keys(normalized: str) -> list[str]:
     stripped = _NOISE_SEGMENT_RE.sub("", normalized)
     _add(stripped)
     _add(_VERSION_HYPHEN_RE.sub(".", stripped))
-    return seen
+    return tuple(seen)
+
+
+_SPEC_CACHE: dict[tuple[object, ...], ModelSpec] = {}
 
 
 def _spec_from_entry(
@@ -121,7 +128,24 @@ def _spec_from_entry(
     effort_override: str | None = None,
 ) -> ModelSpec:
     effort = effort_override or str(entry.get("effort", "unknown"))
-    return ModelSpec(
+    ck = (
+        model_id,
+        effort,
+        entry.get("display_name"),
+        entry.get("model_family"),
+        entry.get("tier"),
+        entry.get("pool"),
+        entry.get("input_per_1m"),
+        entry.get("cached_per_1m"),
+        entry.get("output_per_1m"),
+        entry.get("context_window"),
+        entry.get("status"),
+        entry.get("pareto_dominated"),
+    )
+    cached = _SPEC_CACHE.get(ck)
+    if cached is not None:
+        return cached
+    spec = ModelSpec(
         model_id=model_id,
         display_name=str(entry.get("display_name", model_id)),
         model_family=str(entry.get("model_family", model_id)),
@@ -136,12 +160,19 @@ def _spec_from_entry(
         pareto_dominated=bool(entry.get("pareto_dominated", False)),
         priced=True,
     )
+    if len(_SPEC_CACHE) > 512:
+        _SPEC_CACHE.clear()
+    _SPEC_CACHE[ck] = spec
+    return spec
 
 
 def resolve_model(raw_model_id: str, matrix: dict[str, object]) -> ModelSpec:
     normalized = (raw_model_id or "").strip().lower()
     models = matrix.get("models")
     if isinstance(models, dict) and normalized:
+        direct = models.get(normalized)
+        if isinstance(direct, dict):
+            return _spec_from_entry(normalized, direct)
         candidates = _candidate_model_keys(normalized)
         for cand in candidates:
             entry = models.get(cand)

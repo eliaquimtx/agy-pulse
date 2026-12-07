@@ -1495,7 +1495,8 @@ def _active_bwk_state_by_pool(
     try:
         from core import accounts as _acc_mod
 
-        live_q = quota.compute_live_quota_status(conn, _acc_mod.list_accounts(conn))
+        active_accs = [a for a in _acc_mod.list_accounts(conn) if a.get("id") == active_acc_id]
+        live_q = quota.compute_live_quota_status(conn, active_accs) if active_accs else []
         for acc_q in live_q:
             if acc_q.get("account_id") == active_acc_id:
                 for w in acc_q.get("windows") or []:  # type: ignore[union-attr]

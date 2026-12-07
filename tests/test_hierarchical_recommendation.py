@@ -367,7 +367,13 @@ def test_warmstart_claude_orchestrator_has_explicit_high_effort(tmp_path: Path) 
             )
         conn.commit()
         rec = bandit.recommend_hierarchical(
-            conn, matrix, scope_level="task_category", scope_key="backend_logic", context_tokens=50_000, min_tasks=1
+            conn,
+            matrix,
+            scope_level="task_category",
+            scope_key="backend_logic",
+            context_tokens=50_000,
+            min_tasks=1,
+            pool_preference="balanced",
         )
         model_ids = [r["model_id"] for r in rec["rankings"]]
         assert "orch:claude-opus-5.5+gemini-4-hydrogen-low" not in model_ids

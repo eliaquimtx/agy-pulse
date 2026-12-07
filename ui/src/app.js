@@ -254,7 +254,11 @@
           notifTab: prev.notifTab || 'active',
           notifKind: prev.notifKind || 'all',
           advDismissed: Boolean(prev.advDismissed),
-          pendingPriceUpdates: prev.pendingPriceUpdates || []
+          pendingPriceUpdates: prev.pendingPriceUpdates || [],
+          diagSubTab: prev.diagSubTab || 'contexto',
+          diagnostics: prev.diagnostics || null,
+          account_schedule: prev.account_schedule || null,
+          _schedLoaded: Boolean(prev._schedLoaded)
         });
         if (!prefsMigrated && !opts.initialTab && !savedTab) {
           prefsMigrated = true;

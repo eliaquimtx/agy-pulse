@@ -352,9 +352,9 @@
         }),
       getRecommendation: (params) => req(`/api/recommendation${qs(params)}`),
       getDiagnostics: (params) => req(`/api/diagnostics${qs(params)}`),
-      getAccountSchedule: () => req('/api/accounts/schedule'),
+      getAccountSchedule: () => req('/api/scheduler'),
       snoozeChat: (payload) =>
-        req('/api/chats/snooze', { method: 'POST', body: JSON.stringify(payload || {}) }),
+        req('/api/chat/snooze', { method: 'POST', body: JSON.stringify(payload || {}) }),
       queryExplorer: (params) =>
         req('/api/explore', { method: 'POST', body: JSON.stringify(params || {}) }),
       queryLongTerm: (horizon) => req(`/api/long-term${qs({ horizon: horizon || '12m' })}`),

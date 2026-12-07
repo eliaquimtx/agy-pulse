@@ -346,8 +346,8 @@
             '<td>' + core.esc(mod) + subBadge + '</td>' +
             '<td><strong style="color:' + (qPct >= 2.5 ? 'var(--warn)' : 'var(--ink)') + '">' + (qPct > 0 ? '-' + qPct.toFixed(1) + '%' : core.fmtUsd(usd)) + '</strong>' + (qPct > 0 ? ' <span class="p-subtle">· ' + core.fmtUsd(usd) + '</span>' : '') + '</td>' +
             '<td>' + resPill +
-            ' <button type="button" class="p-link-btn" data-vote-task="' + core.esc(t.id || '') + '" data-vote-val="1" aria-label="Útil">' + ((ns.icons && ns.icons.svg('thumbs-up', { size: 13 })) || '+1') + '</button>' +
-            ' <button type="button" class="p-link-btn" data-vote-task="' + core.esc(t.id || '') + '" data-vote-val="-1" aria-label="Ruim">' + ((ns.icons && ns.icons.svg('thumbs-down', { size: 13 })) || '-1') + '</button>' +
+            ' <button type="button" class="p-link-btn" data-fb-id="' + core.esc(t.id || '') + '" data-fb-val="1" aria-label="Útil">' + ((ns.icons && ns.icons.svg('thumbs-up', { size: 13 })) || '+1') + '</button>' +
+            ' <button type="button" class="p-link-btn" data-fb-id="' + core.esc(t.id || '') + '" data-fb-val="-1" aria-label="Ruim">' + ((ns.icons && ns.icons.svg('thumbs-down', { size: 13 })) || '-1') + '</button>' +
             '</td>' +
             '</tr>'
           );

@@ -1602,9 +1602,9 @@ body {
         }),
       getRecommendation: (params) => req(`/api/recommendation${qs(params)}`),
       getDiagnostics: (params) => req(`/api/diagnostics${qs(params)}`),
-      getAccountSchedule: () => req('/api/accounts/schedule'),
+      getAccountSchedule: () => req('/api/scheduler'),
       snoozeChat: (payload) =>
-        req('/api/chats/snooze', { method: 'POST', body: JSON.stringify(payload || {}) }),
+        req('/api/chat/snooze', { method: 'POST', body: JSON.stringify(payload || {}) }),
       queryExplorer: (params) =>
         req('/api/explore', { method: 'POST', body: JSON.stringify(params || {}) }),
       queryLongTerm: (horizon) => req(`/api/long-term${qs({ horizon: horizon || '12m' })}`),
@@ -2650,13 +2650,18 @@ body {
         if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText('/compact').catch(() => {});
         }
+        if (ctx.showToast) ctx.showToast('Comando /compact copiado', 'ok');
       });
     }
     const snoozeBtn = bar.querySelector('[data-snooze-chat]');
     if (snoozeBtn) {
       snoozeBtn.addEventListener('click', () => {
         if (ctx.transport && ctx.transport.snoozeChat) {
-          ctx.transport.snoozeChat({ conversation_id: convId, hours: 4 }).catch(() => {});
+          ctx.transport.snoozeChat({ conversation_id: convId, snooze: true, hours: 4 }).then(() => {
+            if (ctx.showToast) ctx.showToast('Modelo mantido neste chat por 4h', 'ok');
+          }).catch(() => {
+            if (ctx.showToast) ctx.showToast('Erro ao silenciar recomendação', 'danger');
+          });
         }
       });
     }
@@ -3872,8 +3877,8 @@ body {
             '<td>' + core.esc(mod) + subBadge + '</td>' +
             '<td><strong style="color:' + (qPct >= 2.5 ? 'var(--warn)' : 'var(--ink)') + '">' + (qPct > 0 ? '-' + qPct.toFixed(1) + '%' : core.fmtUsd(usd)) + '</strong>' + (qPct > 0 ? ' <span class="p-subtle">· ' + core.fmtUsd(usd) + '</span>' : '') + '</td>' +
             '<td>' + resPill +
-            ' <button type="button" class="p-link-btn" data-vote-task="' + core.esc(t.id || '') + '" data-vote-val="1" aria-label="Útil">' + ((ns.icons && ns.icons.svg('thumbs-up', { size: 13 })) || '+1') + '</button>' +
-            ' <button type="button" class="p-link-btn" data-vote-task="' + core.esc(t.id || '') + '" data-vote-val="-1" aria-label="Ruim">' + ((ns.icons && ns.icons.svg('thumbs-down', { size: 13 })) || '-1') + '</button>' +
+            ' <button type="button" class="p-link-btn" data-fb-id="' + core.esc(t.id || '') + '" data-fb-val="1" aria-label="Útil">' + ((ns.icons && ns.icons.svg('thumbs-up', { size: 13 })) || '+1') + '</button>' +
+            ' <button type="button" class="p-link-btn" data-fb-id="' + core.esc(t.id || '') + '" data-fb-val="-1" aria-label="Ruim">' + ((ns.icons && ns.icons.svg('thumbs-down', { size: 13 })) || '-1') + '</button>' +
             '</td>' +
             '</tr>'
           );
@@ -3919,6 +3924,7 @@ body {
       '      </div>' +
       '      <svg id="timeline-svg" viewBox="0 0 760 54" style="width:100%;height:50px;display:block"></svg>' +
       '    </div>' +
+      '    <div id="contas-rotation-schedule" class="p-sub p-stack-sm"></div>' +
       '    <div class="p-sub p-row-between" style="gap:10px">' +
       '      <div class="p-row" style="gap:8px">' +
       '        <select id="contas-quick-pool" class="p-select" aria-label="Pool"><option value="gemini">Pool: Gemini</option><option value="claude_gpt">Pool: Claude / GPT</option></select>' +
@@ -4283,13 +4289,37 @@ body {
     }
     const schedHost = root.querySelector('#contas-rotation-schedule');
     const sched = (ctx.state && ctx.state.account_schedule) || (globalState && globalState.account_schedule);
-    if (schedHost && sched && Array.isArray(sched.slots)) {
-      schedHost.innerHTML = sched.slots.map((s) => '<div class="p-pill p-pill-neutral">' + core.esc(s.account_id || '') + '</div>').join('');
-    } else if (ctx.transport && ctx.transport.getAccountSchedule && !ctx.state._schedLoaded) {
+    if (schedHost) {
+      const blocks = sched && Array.isArray(sched.timeline_blocks)
+        ? sched.timeline_blocks
+        : (sched && Array.isArray(sched.slots) ? sched.slots : []);
+      if (blocks.length) {
+        const reason = sched.switch_reason
+          ? '<div class="p-subtle" style="font-size:12px">' + core.esc(sched.switch_reason) + '</div>'
+          : '';
+        schedHost.style.display = '';
+        schedHost.innerHTML =
+          '<div class="p-row-between"><span style="font-size:12px;font-weight:600">Agenda de rotação (próximas 12h)</span>' +
+          (sched.recommended_account_label ? '<span class="p-pill p-pill-ok">Recomendada: ' + core.esc(sched.recommended_account_label) + '</span>' : '') +
+          '</div>' +
+          reason +
+          '<div class="p-row" style="gap:6px;flex-wrap:wrap">' +
+          blocks.map(function (s) {
+            var lbl = s.account_label || s.account_id || '';
+            var pct = s.rem_5h_pct != null ? ' · ' + Math.round(Number(s.rem_5h_pct)) + '%' : '';
+            return '<span class="p-pill p-pill-neutral">' + core.esc(lbl + pct) + '</span>';
+          }).join('') +
+          '</div>';
+      } else {
+        schedHost.style.display = 'none';
+      }
+    }
+    if (!sched && ctx.transport && ctx.transport.getAccountSchedule && ctx.state && !ctx.state._schedLoaded) {
       ctx.state._schedLoaded = true;
-      ctx.transport.getAccountSchedule().then((res) => {
+      ctx.transport.getAccountSchedule().then(function (res) {
         if (ctx.state) ctx.state.account_schedule = res;
-      }).catch(() => {});
+        render(ctx, ctx.state);
+      }).catch(function () {});
     }
   }
 
@@ -4305,6 +4335,16 @@ body {
 
   function ico(name, size) {
     return (ns.icons && ns.icons.svg(name, { size: size || 16 })) || '';
+  }
+
+  function template() {
+    return (
+      '<div class="p-view" id="diagnostico-root">' +
+      '  <div class="p-stack" id="diag-content">' +
+      '    <p class="p-muted">Carregando diagnóstico inteligente…</p>' +
+      '  </div>' +
+      '</div>'
+    );
   }
 
   function _subTabBar(activeSub) {
@@ -4336,18 +4376,36 @@ body {
   function _renderContexto(diag) {
     const anatomy = diag.waste_anatomy || {};
     const slices = Array.isArray(anatomy.slices) ? anatomy.slices : [];
-    const turn0 = diag.turn0_xray || {};
-    const rot = diag.context_rot || [];
+    const tips = Array.isArray(anatomy.recovery_tips) ? anatomy.recovery_tips : [];
+    const turn0 = diag.context_tax || {};
+    const action = diag.context_action || {};
+    const rotObj = diag.context_rot || {};
+    const rotModels = rotObj && typeof rotObj.models === 'object' && rotObj.models ? rotObj.models : {};
+    const rotRows = Array.isArray(rotObj)
+      ? rotObj
+      : Object.keys(rotModels).map((mid) => ({
+          model_id: mid,
+          safe_limit_tokens: rotModels[mid].empirical_safe_ceiling_tokens || rotObj.default_safe_ceiling_tokens || 150000,
+          samples: rotModels[mid].total_samples || 0,
+        }));
 
     const slicesHtml = slices.length
-      ? slices
+      ? '<div class="p-kpi-grid" style="margin-bottom:10px">' +
+        '<div class="p-kpi"><span class="p-kpi-lbl">Total (30d)</span><strong class="p-kpi-val">' +
+        core.fmtUsd(anatomy.total_usd || 0) +
+        '</strong></div>' +
+        '<div class="p-kpi"><span class="p-kpi-lbl">Desperdício</span><strong class="p-kpi-val">' +
+        core.fmtUsd(anatomy.waste_usd || 0) +
+        '</strong></div>' +
+        '</div>' +
+        slices
           .map(
             (s) =>
               '<div class="p-diag-row">' +
               '<div class="p-row-between"><span>' +
               core.esc(s.label || s.key) +
               '</span><span class="p-mono">' +
-              core.fmtK(s.tokens || 0) +
+              (s.usd != null ? core.fmtUsd(s.usd) : core.fmtK(s.tokens || 0)) +
               ' (' +
               Number(s.pct || 0).toFixed(0) +
               '%)</span></div>' +
@@ -4355,29 +4413,46 @@ body {
               Math.min(100, Math.max(0, Number(s.pct || 0))) +
               '%"></div></div></div>'
           )
-          .join('')
+          .join('') +
+        (tips.length
+          ? '<ul class="p-list" style="margin-top:10px">' +
+            tips.slice(0, 3).map((t) => '<li class="p-muted">' + core.esc(t) + '</li>').join('') +
+            '</ul>'
+          : '')
       : '<p class="p-muted">Sem dados suficientes de desperdício nesta janela.</p>';
 
     const turn0Html =
       '<div class="p-kpi-grid">' +
-      '<div class="p-kpi"><span class="p-kpi-lbl">Peso inicial do chat</span><strong class="p-kpi-val">' +
-      core.fmtK(turn0.total_tokens || 0) +
+      '<div class="p-kpi"><span class="p-kpi-lbl">Peso inicial (Turn-0)</span><strong class="p-kpi-val">' +
+      core.fmtK(turn0.turn0_fixed_tokens || turn0.total_tokens || 0) +
       '</strong></div>' +
       '<div class="p-kpi"><span class="p-kpi-lbl">MCP &amp; Ferramentas</span><strong class="p-kpi-val">' +
-      core.fmtK(turn0.mcp_tokens || 0) +
+      core.fmtK(turn0.mcp_tools_tokens || 0) +
       '</strong></div>' +
-      '<div class="p-kpi"><span class="p-kpi-lbl">Regras &amp; Skills</span><strong class="p-kpi-val">' +
-      core.fmtK((turn0.rules_tokens || 0) + (turn0.skills_tokens || 0)) +
+      '<div class="p-kpi"><span class="p-kpi-lbl">Regras &amp; Sistema</span><strong class="p-kpi-val">' +
+      core.fmtK((turn0.rules_tokens || 0) + (turn0.system_tokens || 0)) +
       '</strong></div>' +
-      '</div>';
+      '</div>' +
+      (action.reason
+        ? '<p class="p-muted" style="margin-top:8px">' +
+          core.esc(action.reason) +
+          (action.handoff_snippet
+            ? ' <button type="button" class="p-btn p-btn-xs" data-copy-diag-handoff="1">' +
+              ico('copy', 12) +
+              ' Copiar Handoff</button>'
+            : '') +
+          '</p>'
+        : '');
 
-    const rotHtml = rot.length
+    const rotHtml = rotRows.length
       ? '<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Modelo</th><th>Limite seguro</th><th>Amostras</th></tr></thead><tbody>' +
-        rot
+        rotRows
+          .sort((a, b) => (b.samples || 0) - (a.samples || 0))
+          .slice(0, 8)
           .map(
             (r) =>
               '<tr><td>' +
-              core.esc(r.model_id) +
+              core.esc(core.modelLabel ? core.modelLabel(r.model_id) : r.model_id) +
               '</td><td class="p-mono">' +
               core.fmtK(r.safe_limit_tokens || 0) +
               '</td><td class="p-mono">' +
@@ -4407,30 +4482,81 @@ body {
   }
 
   function _renderSaude(diag) {
-    const health = Array.isArray(diag.model_health) ? diag.model_health : [];
-    const autopsy = diag.post_session_autopsy || {};
-    const files = Array.isArray(diag.problematic_files) ? diag.problematic_files : [];
+    const drift = diag.drift || {};
+    const latDrifts = Array.isArray(drift.latency_drifts) ? drift.latency_drifts : [];
+    const qualDrifts = Array.isArray(drift.quality_drifts) ? drift.quality_drifts : [];
+    const quotaDrifts = Array.isArray(drift.quota_drifts) ? drift.quota_drifts : [];
+    const autopsies = Array.isArray(diag.session_autopsies) ? diag.session_autopsies : [];
+    const files = Array.isArray(diag.repo_friction) ? diag.repo_friction : [];
+    const hygiene = diag.tool_hygiene || {};
 
-    const healthHtml = health.length
-      ? '<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Modelo</th><th>Qualidade (CUSUM)</th><th>Latência P90</th><th>Status</th></tr></thead><tbody>' +
-        health
+    const driftRows = []
+      .concat(
+        qualDrifts.map((q) => ({
+          name: core.modelLabel ? core.modelLabel(q.model_id) : q.model_id,
+          metric: 'Qualidade (CUSUM ' + Number(q.cusum_stat || 0).toFixed(2) + ')',
+          detail: Number(q.recent_error_rate_pct || 0).toFixed(0) + '% erros',
+          warn: q.status === 'drift_detected',
+        }))
+      )
+      .concat(
+        latDrifts.map((l) => ({
+          name: core.modelLabel ? core.modelLabel(l.model_id) : l.model_id,
+          metric: 'Latência P90 (' + Number(l.ratio || 1).toFixed(1) + 'x)',
+          detail: Number(l.p90_recent_ms || 0).toFixed(0) + ' ms',
+          warn: l.status === 'drift_detected',
+        }))
+      )
+      .concat(
+        quotaDrifts.map((q) => ({
+          name: 'Cota ' + (q.pool || '') + ' (' + (q.window_type || '') + ')',
+          metric: 'Page-Hinkley ' + Number(q.page_hinkley_stat || 0).toFixed(1),
+          detail: 'Viés ' + Number(q.recent_bias_pct || 0).toFixed(1) + '%',
+          warn: q.status === 'drift_detected',
+        }))
+      );
+
+    const healthHtml = driftRows.length
+      ? '<div class="p-table-wrap"><table class="p-table"><thead><tr><th>Alvo</th><th>Sinal</th><th>Valor</th><th>Status</th></tr></thead><tbody>' +
+        driftRows
           .map(
-            (m) =>
+            (r) =>
               '<tr><td>' +
-              core.esc(m.model_id) +
+              core.esc(r.name) +
+              '</td><td>' +
+              core.esc(r.metric) +
               '</td><td class="p-mono">' +
-              Number(m.cusum_score || 0).toFixed(2) +
-              '</td><td class="p-mono">' +
-              Number(m.latency_p90_ms || 0).toFixed(0) +
-              ' ms</td><td><span class="p-pill ' +
-              (m.drift_detected ? 'p-pill-warn' : 'p-pill-ok') +
+              core.esc(r.detail) +
+              '</td><td><span class="p-pill ' +
+              (r.warn ? 'p-pill-warn' : 'p-pill-ok') +
               '">' +
-              (m.drift_detected ? 'Atenção' : 'Estável') +
+              (r.warn ? 'Atenção' : 'Estável') +
               '</span></td></tr>'
           )
           .join('') +
-        '</tbody></table></div>'
-      : '<p class="p-muted">Sem histórico suficiente para radar de saúde.</p>';
+        '</tbody></table></div>' +
+        (drift.calibration_reason ? '<p class="p-muted" style="margin-top:8px">' + core.esc(drift.calibration_reason) + '</p>' : '')
+      : '<p class="p-muted">Todos os modelos e janelas de cota operando estáveis.</p>';
+
+    const autopsyHtml = autopsies.length
+      ? '<ul class="p-list">' +
+        autopsies
+          .slice(0, 5)
+          .map(
+            (a) =>
+              '<li class="p-row-between"><span class="p-mono">' +
+              core.esc(String(a.conversation_id || '').slice(0, 8)) +
+              ' · ' +
+              Number(a.task_count || 0) +
+              ' tarefas · pico ' +
+              core.fmtK(a.peak_context_tokens || 0) +
+              '</span><span class="p-mono">' +
+              core.fmtUsd(a.total_usd || 0) +
+              '</span></li>'
+          )
+          .join('') +
+        '</ul>'
+      : '<p class="p-muted">Nenhuma autópsia registrada nesta janela.</p>';
 
     const filesHtml = files.length
       ? '<ul class="p-list">' +
@@ -4441,16 +4567,16 @@ body {
               '<li class="p-row-between"><span class="p-mono">' +
               core.esc(f.path || f.file_path || '') +
               '</span><span class="p-pill p-pill-warn">' +
-              Number(f.failures || f.edit_loops || 0) +
+              Number(f.failures || f.edit_loops || f.friction_count || 0) +
               'x</span></li>'
           )
           .join('') +
         '</ul>'
-      : '<p class="p-muted">Nenhum arquivo problemático detectado.</p>';
-
-    const autopsyHtml = autopsy.summary
-      ? '<p>' + core.esc(autopsy.summary) + '</p>'
-      : '<p class="p-muted">Nenhuma autópsia pendente para a sessão atual.</p>';
+      : '<p class="p-muted">Nenhum arquivo problemático detectado (' +
+        Number(hygiene.total_tool_calls || 0) +
+        ' chamadas de ferramenta, ' +
+        Number(hygiene.overall_error_rate_pct || 0).toFixed(1) +
+        '% erros).</p>';
 
     return (
       '<div class="p-grid-2">' +
@@ -4458,7 +4584,7 @@ body {
       ico('stethoscope', 16) +
       ' Radar de saúde dos modelos</h3>' +
       healthHtml +
-      '<h4 class="p-sub-heading">Autópsia pós-sessão</h4>' +
+      '<h4 class="p-sub-heading">Autópsias pós-sessão</h4>' +
       autopsyHtml +
       '</section>' +
       '<section class="p-card"><h3 class="p-card-title">' +
@@ -4471,36 +4597,43 @@ body {
   }
 
   function _renderProdutividade(diag) {
-    const space = diag.space_metrics || {};
-    const hours = Array.isArray(diag.best_hours) ? diag.best_hours : [];
-    const loops = Array.isArray(diag.repetitive_tasks) ? diag.repetitive_tasks : [];
-    const ope = diag.pulse_scorecard || {};
+    const dc = diag.delivery_and_circadian || {};
+    const space = dc.space || {};
+    const fatigue = dc.current_session_fatigue || {};
+    const hours = Array.isArray(dc.circadian_24h) ? dc.circadian_24h.filter((h) => Number(h.tasks || 0) > 0) : [];
+    const loops = Array.isArray(diag.repetitive_workflows) ? diag.repetitive_workflows : [];
+    const ope = diag.counterfactual_scoreboard || {};
+
+    const fatigueLabels = { low: 'Baixa', medium: 'Moderada', high: 'Alta' };
+    const fatigueLabel = fatigueLabels[String(fatigue.level || 'low').toLowerCase()] || String(fatigue.level || 'Baixa');
 
     const kpis =
       '<div class="p-kpi-grid">' +
-      '<div class="p-kpi"><span class="p-kpi-lbl">1ª tentativa</span><strong class="p-kpi-val">' +
-      Number(space.first_pass_pct || 0).toFixed(0) +
+      '<div class="p-kpi"><span class="p-kpi-lbl">Taxa de commit</span><strong class="p-kpi-val">' +
+      Number(space.commit_rate_pct || 0).toFixed(0) +
       '%</strong></div>' +
       '<div class="p-kpi"><span class="p-kpi-lbl">Fadiga atual</span><strong class="p-kpi-val">' +
-      core.esc(space.fatigue_level || 'Baixa') +
+      core.esc(fatigueLabel) +
       '</strong></div>' +
       '<div class="p-kpi"><span class="p-kpi-lbl">Economia Pulse (OPE)</span><strong class="p-kpi-val">' +
-      Number(ope.estimated_savings_pct || 0).toFixed(0) +
-      '%</strong></div>' +
+      (ope.samples > 0 ? core.fmtUsd(ope.est_savings_usd || 0) : 'Coletando') +
+      '</strong></div>' +
       '</div>';
 
     const hoursHtml = hours.length
       ? '<div class="p-hours-strip">' +
         hours
           .slice(0, 12)
-          .map(
-            (h) =>
+          .map((h) => {
+            const okPct = Math.max(0, 100 - Number(h.error_rate_pct || 0));
+            return (
               '<div class="p-hour-chip"><span>' +
-              String(h.hour).padStart(2, '0') +
+              String(h.hour_local != null ? h.hour_local : h.hour || 0).padStart(2, '0') +
               'h</span><strong>' +
-              Number(h.success_pct || 0).toFixed(0) +
+              okPct.toFixed(0) +
               '%</strong></div>'
-          )
+            );
+          })
           .join('') +
         '</div>'
       : '<p class="p-muted">Coletando mapa de horários.</p>';
@@ -4509,7 +4642,7 @@ body {
       ? '<ul class="p-list">' +
         loops
           .slice(0, 5)
-          .map((l) => '<li>' + core.esc(l.pattern || l.archetype || '') + ' (' + Number(l.count || 0) + 'x)</li>')
+          .map((l) => '<li>' + core.esc(l.pattern || l.signature || l.archetype || '') + ' (' + Number(l.count || 0) + 'x)</li>')
           .join('') +
         '</ul>'
       : '<p class="p-muted">Nenhuma tarefa repetitiva recorrente.</p>';
@@ -4528,38 +4661,93 @@ body {
     );
   }
 
-  function render(ctx) {
-    const state = ctx.state || {};
+  function render(ctx, globalState) {
+    const root = ctx && ctx.root;
+    if (!root) return;
+    const host = root.querySelector('#diag-content');
+    if (!host) return;
+    const state = ctx.state || globalState || {};
     const sub = state.diagSubTab || 'contexto';
     const diag = state.diagnostics || {};
-    let body = '';
-    if (sub === 'saude') body = _renderSaude(diag);
-    else if (sub === 'produtividade') body = _renderProdutividade(diag);
-    else body = _renderContexto(diag);
+    const hasData = diag && Object.keys(diag).length > 0;
 
-    return (
-      '<div class="p-stack">' +
+    let body = '';
+    if (!hasData && state._diagLoading) {
+      body = '<p class="p-muted">Carregando diagnóstico…</p>';
+    } else if (sub === 'saude') {
+      body = _renderSaude(diag);
+    } else if (sub === 'produtividade') {
+      body = _renderProdutividade(diag);
+    } else {
+      body = _renderContexto(diag);
+    }
+
+    host.innerHTML =
       '<div class="p-row-between">' +
       '<div><h2 class="p-section-title">' +
       ico('stethoscope', 18) +
       ' Diagnóstico Inteligente</h2><p class="p-section-sub">Análise de desperdício, saúde dos modelos e produtividade real.</p></div>' +
+      '<button type="button" class="p-btn p-btn-xs" data-diag-refresh="1">' +
+      ico('refresh-cw', 13) +
+      ' Atualizar</button>' +
       '</div>' +
       _subTabBar(sub) +
-      body +
-      '</div>'
-    );
+      body;
   }
 
-  function bind(ctx, root) {
-    root.querySelectorAll('[data-diag-sub]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        ctx.state.diagSubTab = btn.getAttribute('data-diag-sub') || 'contexto';
-        if (ctx.render) ctx.render();
+  function loadData(ctx) {
+    if (!ctx || !ctx.transport || !ctx.transport.getDiagnostics) {
+      render(ctx, ctx && ctx.state);
+      return Promise.resolve();
+    }
+    if (ctx.state) ctx.state._diagLoading = true;
+    const cid = (ctx.state && ctx.state.selectedChatId) || '';
+    return ctx.transport
+      .getDiagnostics({ days: 30, conversation_id: cid })
+      .then((res) => {
+        if (ctx.state) {
+          ctx.state.diagnostics = res || {};
+          ctx.state._diagLoading = false;
+        }
+        render(ctx, ctx.state);
+      })
+      .catch(() => {
+        if (ctx.state) ctx.state._diagLoading = false;
+        render(ctx, ctx.state);
       });
+  }
+
+  function bind(ctx) {
+    const root = ctx && ctx.root;
+    if (!root) return;
+    const container = root.querySelector('#diagnostico-root');
+    if (!container) return;
+    container.addEventListener('click', (e) => {
+      const subBtn = e.target.closest('[data-diag-sub]');
+      if (subBtn) {
+        if (ctx.state) ctx.state.diagSubTab = subBtn.getAttribute('data-diag-sub') || 'contexto';
+        render(ctx, ctx.state);
+        return;
+      }
+      const refBtn = e.target.closest('[data-diag-refresh]');
+      if (refBtn) {
+        loadData(ctx);
+        return;
+      }
+      const copyBtn = e.target.closest('[data-copy-diag-handoff]');
+      if (copyBtn) {
+        const snippet =
+          (ctx.state && ctx.state.diagnostics && ctx.state.diagnostics.context_action && ctx.state.diagnostics.context_action.handoff_snippet) ||
+          '/compact';
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(snippet).catch(() => {});
+        }
+        if (ctx.showToast) ctx.showToast('Handoff copiado para a área de transferência', 'ok');
+      }
     });
   }
 
-  ns.viewsDiagnostico = { render, bind };
+  ns.viewsDiagnostico = { template, bind, render, loadData };
 })();
 
   /* ===== views_ajustes.js ===== */
@@ -4636,6 +4824,8 @@ body {
       '        <label class="p-setting-row" style="font-size:12px"><span>Cota sobrando perto de expirar</span><input type="checkbox" id="set-pred-surplus" checked></label>' +
       '        <label class="p-setting-row" style="font-size:12px"><span>Aviso antecipado de /compact (turnos restantes)</span><input type="checkbox" id="set-pred-compact" checked></label>' +
       '        <label class="p-setting-row" style="font-size:12px"><span>Possível loop de retrabalho detectado</span><input type="checkbox" id="set-pred-rework" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Deriva de saúde do modelo (CUSUM / latência)</span><input type="checkbox" id="set-pred-drift" data-v2-alert="modelHealthDrift" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Rotação recomendada entre contas</span><input type="checkbox" id="set-pred-rotation" data-v2-alert="accountRotation" checked></label>' +
       '        <div class="p-setting-row" style="font-size:12px;padding-top:4px">' +
       '          <span class="p-muted">Som e Não Perturbe (22:00–08:00)</span>' +
       '          <select class="p-select" id="set-soundPreset"><option value="soft">Chime suave · 50%</option><option value="double">Duplo · 55%</option><option value="chime">Sino · 50%</option><option value="none">Silencioso</option></select>' +
@@ -4695,7 +4885,9 @@ body {
           quotaRunwayRisk: Boolean((root.querySelector('#set-pred-runway') || {}).checked),
           quotaSurplus: Boolean((root.querySelector('#set-pred-surplus') || {}).checked),
           contextForecast: Boolean((root.querySelector('#set-pred-compact') || {}).checked),
-          reworkLoopRisk: Boolean((root.querySelector('#set-pred-rework') || {}).checked)
+          reworkLoopRisk: Boolean((root.querySelector('#set-pred-rework') || {}).checked),
+          modelHealthDrift: Boolean((root.querySelector('#set-pred-drift') || {}).checked),
+          accountRotation: Boolean((root.querySelector('#set-pred-rotation') || {}).checked)
         })
       }),
       predictor: Object.assign({}, curPred, {
@@ -4804,6 +4996,8 @@ body {
     setChk('set-pred-surplus', cats.quotaSurplus !== false);
     setChk('set-pred-compact', cats.contextForecast !== false);
     setChk('set-pred-rework', cats.reworkLoopRisk !== false);
+    setChk('set-pred-drift', cats.modelHealthDrift !== false);
+    setChk('set-pred-rotation', cats.accountRotation !== false);
 
     var refiner = pCfg.llmRefiner || {};
     setChk('set-refiner-enabled', refiner.enabled);
@@ -4832,21 +5026,6 @@ body {
           return '<div class="p-sub p-row-between" style="padding:10px 13px;font-size:12px"><div><strong>' + core.esc(copy.humanizeTier(t.key)) + '</strong> <span class="p-subtle">· ' + core.esc(t.key) + '</span></div><span class="p-muted">' + core.esc(t.models) + '</span></div>';
         }).join('')
         : '<div class="p-muted" style="font-size:12px">Catálogo padrão ativo.</div>';
-    }
-    var alertsHost = root.querySelector('#ajustes-v2-alerts');
-    if (!alertsHost) {
-      var view = root.querySelector('[data-view="ajustes"]');
-      if (view) {
-        alertsHost = document.createElement('section');
-        alertsHost.id = 'ajustes-v2-alerts';
-        alertsHost.className = 'p-card';
-        alertsHost.style.marginTop = '12px';
-        alertsHost.innerHTML =
-          '<h3 class="p-card-title">Alertas Inteligentes (v2)</h3>' +
-          '<label class="p-row" style="gap:8px;font-size:12.5px"><input type="checkbox" data-v2-alert="modelHealthDrift" checked /> Deriva de saúde do modelo (modelHealthDrift)</label>' +
-          '<label class="p-row" style="gap:8px;font-size:12.5px;margin-top:6px"><input type="checkbox" data-v2-alert="accountRotation" checked /> Rotação de contas (accountRotation)</label>';
-        view.appendChild(alertsHost);
-      }
     }
   }
 
@@ -5610,7 +5789,11 @@ body {
           notifTab: prev.notifTab || 'active',
           notifKind: prev.notifKind || 'all',
           advDismissed: Boolean(prev.advDismissed),
-          pendingPriceUpdates: prev.pendingPriceUpdates || []
+          pendingPriceUpdates: prev.pendingPriceUpdates || [],
+          diagSubTab: prev.diagSubTab || 'contexto',
+          diagnostics: prev.diagnostics || null,
+          account_schedule: prev.account_schedule || null,
+          _schedLoaded: Boolean(prev._schedLoaded)
         });
         if (!prefsMigrated && !opts.initialTab && !savedTab) {
           prefsMigrated = true;

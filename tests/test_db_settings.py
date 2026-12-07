@@ -22,7 +22,7 @@ class TestDbAndSettings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "telemetry.db"
             version = db.init_db(db_path)
-            self.assertEqual(version, 1)
+            self.assertEqual(version, 2)
             conn = db.connect(db_path)
             tables = {
                 r["name"]

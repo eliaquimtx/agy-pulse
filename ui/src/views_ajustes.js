@@ -71,6 +71,8 @@
       '        <label class="p-setting-row" style="font-size:12px"><span>Cota sobrando perto de expirar</span><input type="checkbox" id="set-pred-surplus" checked></label>' +
       '        <label class="p-setting-row" style="font-size:12px"><span>Aviso antecipado de /compact (turnos restantes)</span><input type="checkbox" id="set-pred-compact" checked></label>' +
       '        <label class="p-setting-row" style="font-size:12px"><span>Possível loop de retrabalho detectado</span><input type="checkbox" id="set-pred-rework" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Deriva de saúde do modelo (CUSUM / latência)</span><input type="checkbox" id="set-pred-drift" data-v2-alert="modelHealthDrift" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Rotação recomendada entre contas</span><input type="checkbox" id="set-pred-rotation" data-v2-alert="accountRotation" checked></label>' +
       '        <div class="p-setting-row" style="font-size:12px;padding-top:4px">' +
       '          <span class="p-muted">Som e Não Perturbe (22:00–08:00)</span>' +
       '          <select class="p-select" id="set-soundPreset"><option value="soft">Chime suave · 50%</option><option value="double">Duplo · 55%</option><option value="chime">Sino · 50%</option><option value="none">Silencioso</option></select>' +
@@ -130,7 +132,9 @@
           quotaRunwayRisk: Boolean((root.querySelector('#set-pred-runway') || {}).checked),
           quotaSurplus: Boolean((root.querySelector('#set-pred-surplus') || {}).checked),
           contextForecast: Boolean((root.querySelector('#set-pred-compact') || {}).checked),
-          reworkLoopRisk: Boolean((root.querySelector('#set-pred-rework') || {}).checked)
+          reworkLoopRisk: Boolean((root.querySelector('#set-pred-rework') || {}).checked),
+          modelHealthDrift: Boolean((root.querySelector('#set-pred-drift') || {}).checked),
+          accountRotation: Boolean((root.querySelector('#set-pred-rotation') || {}).checked)
         })
       }),
       predictor: Object.assign({}, curPred, {
@@ -239,6 +243,8 @@
     setChk('set-pred-surplus', cats.quotaSurplus !== false);
     setChk('set-pred-compact', cats.contextForecast !== false);
     setChk('set-pred-rework', cats.reworkLoopRisk !== false);
+    setChk('set-pred-drift', cats.modelHealthDrift !== false);
+    setChk('set-pred-rotation', cats.accountRotation !== false);
 
     var refiner = pCfg.llmRefiner || {};
     setChk('set-refiner-enabled', refiner.enabled);
@@ -267,21 +273,6 @@
           return '<div class="p-sub p-row-between" style="padding:10px 13px;font-size:12px"><div><strong>' + core.esc(copy.humanizeTier(t.key)) + '</strong> <span class="p-subtle">· ' + core.esc(t.key) + '</span></div><span class="p-muted">' + core.esc(t.models) + '</span></div>';
         }).join('')
         : '<div class="p-muted" style="font-size:12px">Catálogo padrão ativo.</div>';
-    }
-    var alertsHost = root.querySelector('#ajustes-v2-alerts');
-    if (!alertsHost) {
-      var view = root.querySelector('[data-view="ajustes"]');
-      if (view) {
-        alertsHost = document.createElement('section');
-        alertsHost.id = 'ajustes-v2-alerts';
-        alertsHost.className = 'p-card';
-        alertsHost.style.marginTop = '12px';
-        alertsHost.innerHTML =
-          '<h3 class="p-card-title">Alertas Inteligentes (v2)</h3>' +
-          '<label class="p-row" style="gap:8px;font-size:12.5px"><input type="checkbox" data-v2-alert="modelHealthDrift" checked /> Deriva de saúde do modelo (modelHealthDrift)</label>' +
-          '<label class="p-row" style="gap:8px;font-size:12.5px;margin-top:6px"><input type="checkbox" data-v2-alert="accountRotation" checked /> Rotação de contas (accountRotation)</label>';
-        view.appendChild(alertsHost);
-      }
     }
   }
 

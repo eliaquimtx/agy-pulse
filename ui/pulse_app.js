@@ -585,9 +585,59 @@
     },
   };
 
+  const TOOLTIP_GROUPS = [
+    {
+      id: 'hoje',
+      label: 'Hoje e Chat atual',
+      keys: [
+        'kpi_active_hours', 'kpi_savings', 'kpi_cache', 'kpi_first_pass',
+        'chat_context', 'chat_compactions', 'chat_cache', 'chat_savings',
+        'chat_recent_impact', 'chat_turn0', 'chat_copy_compact', 'chat_snooze_model',
+      ],
+    },
+    {
+      id: 'planejar',
+      label: 'Planejar e Simulador',
+      keys: [
+        'plan_cost_5h', 'plan_after_quota', 'plan_first_pass', 'plan_sim_refiner_model',
+        'planejar_pareto', 'plan_ai_total', 'plan_ai_calibrating', 'plan_ai_votes',
+        'th_model', 'th_profile', 'th_cost_typical', 'th_cost_p85', 'th_first_pass',
+        'th_verdict', 'th_quota_per_task', 'th_yield_5h', 'th_pool', 'th_runway_now',
+        'th_runway_proj', 'th_breach_risk', 'th_cost_est', 'th_impact_5h',
+      ],
+    },
+    {
+      id: 'historico',
+      label: 'Histórico',
+      keys: [
+        'hist_chart_hours', 'hist_chart_savings', 'hist_chart_mix',
+        'hist_adj_patterns', 'th_hist_cost', 'th_hist_result',
+      ],
+    },
+    {
+      id: 'contas',
+      label: 'Contas e Calibração',
+      keys: [
+        'th_cal_pool', 'th_cal_source', 'th_cal_before_after', 'th_cal_accuracy',
+      ],
+    },
+    {
+      id: 'diagnostico',
+      label: 'Diagnóstico',
+      keys: [
+        'diag_waste', 'diag_model_health', 'diag_current_chat',
+        'diag_turn0_fixed', 'diag_turn0_mcp', 'diag_turn0_rules',
+        'th_rot_limit', 'th_rot_err_low', 'th_rot_err_high', 'th_rot_samples',
+        'diag_commit_rate', 'diag_quota_commit', 'diag_fatigue',
+        'diag_adherence', 'diag_observed_quota', 'diag_potential_savings',
+      ],
+    },
+  ];
+
   ns.copy = {
     TAB_MIGRATION,
     TOOLTIPS,
+    TOOLTIP_GROUPS,
     humanizeArchetype,
     humanizeTier,
     humanizeLambda,
@@ -1330,10 +1380,108 @@
   }
 
   let _tooltipsInitDone = false;
+  let _tooltipHideFn = null;
+  let _tooltipActiveElGetter = null;
+  const _tooltipPrefs = {
+    enabled: true,
+    trigger: 'card_hover', // 'card_hover' | 'icon_hover' | 'icon_click'
+    disabledKeys: [],
+    disabledSet: new Set(),
+  };
+
+  function normalizeTooltipPrefs(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const trigRaw = String(src.trigger || '').trim().toLowerCase();
+    const trigger = (trigRaw === 'icon_hover' || trigRaw === 'icon_click' || trigRaw === 'card_hover')
+      ? trigRaw
+      : 'card_hover';
+    const disabledKeys = [];
+    const seen = new Set();
+    if (Array.isArray(src.disabledKeys)) {
+      src.disabledKeys.forEach((k) => {
+        const ks = String(k || '').trim();
+        if (!ks || seen.has(ks)) return;
+        seen.add(ks);
+        disabledKeys.push(ks);
+      });
+    }
+    return {
+      enabled: src.enabled !== false,
+      trigger,
+      disabledKeys,
+    };
+  }
+
+  function getTooltipPrefs() {
+    return {
+      enabled: _tooltipPrefs.enabled,
+      trigger: _tooltipPrefs.trigger,
+      disabledKeys: _tooltipPrefs.disabledKeys.slice(),
+    };
+  }
+
+  function isTooltipKeyEnabled(key) {
+    if (!_tooltipPrefs.enabled) return false;
+    const k = String(key || '').trim();
+    if (!k) return true;
+    return !_tooltipPrefs.disabledSet.has(k);
+  }
+
+  function syncTooltipMarks(rootEl) {
+    if (typeof document === 'undefined') return;
+    const scope = rootEl && typeof rootEl.querySelectorAll === 'function' ? rootEl : document;
+    const nodes = scope.querySelectorAll('[data-tip]');
+    for (let i = 0; i < nodes.length; i += 1) {
+      const el = nodes[i];
+      const key = String(el.getAttribute('data-tip') || '').trim();
+      const disabled = !_tooltipPrefs.enabled || (Boolean(key) && _tooltipPrefs.disabledSet.has(key));
+      if (disabled) {
+        if (el.getAttribute('data-tip-disabled') !== '1') {
+          el.setAttribute('data-tip-disabled', '1');
+        }
+      } else if (el.getAttribute('data-tip-disabled') !== null) {
+        el.removeAttribute('data-tip-disabled');
+      }
+    }
+  }
+
+  function applyTooltipPrefs(raw, rootEl) {
+    const norm = normalizeTooltipPrefs(raw);
+    _tooltipPrefs.enabled = norm.enabled;
+    _tooltipPrefs.trigger = norm.trigger;
+    _tooltipPrefs.disabledKeys = norm.disabledKeys;
+    _tooltipPrefs.disabledSet = new Set(norm.disabledKeys);
+
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.setAttribute('data-tip-enabled', norm.enabled ? '1' : '0');
+      document.documentElement.setAttribute('data-tip-trigger', norm.trigger);
+    }
+    syncTooltipMarks(rootEl);
+
+    if (_tooltipHideFn && _tooltipActiveElGetter) {
+      const curEl = _tooltipActiveElGetter();
+      if (curEl) {
+        const curKey = String(curEl.getAttribute('data-tip') || '').trim();
+        if (!isTooltipKeyEnabled(curKey)) {
+          _tooltipHideFn();
+        }
+      }
+    }
+    return getTooltipPrefs();
+  }
 
   function initTooltips() {
     if (_tooltipsInitDone || typeof document === 'undefined' || !document.body) return;
     _tooltipsInitDone = true;
+
+    if (document.documentElement && typeof document.documentElement.getAttribute === 'function') {
+      if (document.documentElement.getAttribute('data-tip-enabled') === null) {
+        document.documentElement.setAttribute('data-tip-enabled', _tooltipPrefs.enabled ? '1' : '0');
+      }
+      if (document.documentElement.getAttribute('data-tip-trigger') === null) {
+        document.documentElement.setAttribute('data-tip-trigger', _tooltipPrefs.trigger);
+      }
+    }
 
     let pop = document.getElementById('p-tooltip-pop');
     if (!pop) {
@@ -1346,6 +1494,7 @@
     }
 
     let activeEl = null;
+    let activeAnchor = null;
     let pinned = false;
     let openTimer = null;
     let closeTimer = null;
@@ -1358,11 +1507,21 @@
     function lookupSpec(el) {
       if (!el) return null;
       const key = String(el.getAttribute('data-tip') || '').trim();
+      if (!isTooltipKeyEnabled(key)) return null;
       const dict = ns.copy && ns.copy.TOOLTIPS ? ns.copy.TOOLTIPS : null;
       if (key && dict && dict[key]) return dict[key];
       const inline = String(el.getAttribute('data-tip-text') || '').trim();
       if (inline) return { title: String(el.getAttribute('data-tip-title') || 'Explicação'), what: inline };
       return null;
+    }
+
+    function resolveAnchor(triggerEl, iconEl) {
+      if (_tooltipPrefs.trigger === 'icon_hover' || _tooltipPrefs.trigger === 'icon_click') {
+        if (iconEl && triggerEl && triggerEl.contains(iconEl)) return iconEl;
+        const found = triggerEl && triggerEl.querySelector ? triggerEl.querySelector('.p-tip-i') : null;
+        if (found) return found;
+      }
+      return triggerEl;
     }
 
     function positionPop(targetEl) {
@@ -1401,7 +1560,7 @@
       pop.style.top = `${Math.round(top)}px`;
     }
 
-    function showFor(targetEl, isPinned) {
+    function showFor(targetEl, isPinned, iconEl) {
       clearTimers();
       const spec = lookupSpec(targetEl);
       if (!spec) return;
@@ -1411,6 +1570,7 @@
         activeEl.removeAttribute('aria-describedby');
       }
       activeEl = targetEl;
+      activeAnchor = resolveAnchor(targetEl, iconEl);
       pinned = Boolean(isPinned);
       activeEl.classList.add('is-tip-open');
       activeEl.setAttribute('aria-describedby', 'p-tooltip-pop');
@@ -1435,7 +1595,7 @@
 
       pop.setAttribute('aria-hidden', 'false');
       pop.classList.add('is-open');
-      positionPop(targetEl);
+      positionPop(activeAnchor || targetEl);
     }
 
     function hideNow() {
@@ -1445,10 +1605,14 @@
         activeEl.removeAttribute('aria-describedby');
       }
       activeEl = null;
+      activeAnchor = null;
       pinned = false;
       pop.classList.remove('is-open');
       pop.setAttribute('aria-hidden', 'true');
     }
+
+    _tooltipHideFn = hideNow;
+    _tooltipActiveElGetter = () => activeEl;
 
     function scheduleClose() {
       if (pinned) return;
@@ -1460,34 +1624,45 @@
 
     function isInteractiveChild(node, triggerEl) {
       if (!node || node === triggerEl) return false;
+      if (node.closest && node.closest('.p-tip-i')) return false;
       const inter = node.closest('button, a, input, select, textarea, summary, [role="button"]');
       return Boolean(inter && inter !== triggerEl && triggerEl.contains(inter));
     }
 
     document.addEventListener('pointerover', (e) => {
       if (e.pointerType === 'touch') return;
+      if (!_tooltipPrefs.enabled || _tooltipPrefs.trigger === 'icon_click') return;
       if (pop.contains(e.target)) {
         if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
         return;
       }
+      const iconEl = e.target && e.target.closest ? e.target.closest('.p-tip-i') : null;
       const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
       if (!trigger) return;
-      if (isInteractiveChild(e.target, trigger)) return;
+      const key = String(trigger.getAttribute('data-tip') || '').trim();
+      if (!isTooltipKeyEnabled(key)) return;
+      if (_tooltipPrefs.trigger === 'icon_hover') {
+        if (!iconEl || !trigger.contains(iconEl)) return;
+      } else if (isInteractiveChild(e.target, trigger)) {
+        return;
+      }
       if (activeEl === trigger && pop.classList.contains('is-open')) {
         if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
         return;
       }
       clearTimers();
       openTimer = setTimeout(() => {
-        showFor(trigger, false);
+        showFor(trigger, false, iconEl);
       }, 115);
     }, true);
 
     document.addEventListener('pointerout', (e) => {
       if (e.pointerType === 'touch') return;
+      if (!_tooltipPrefs.enabled || _tooltipPrefs.trigger === 'icon_click') return;
       const rel = e.relatedTarget;
-      if (rel && (pop.contains(rel) || (activeEl && activeEl.contains(rel)))) return;
-      if (activeEl && (e.target === activeEl || activeEl.contains(e.target) || pop.contains(e.target))) {
+      const hoverRoot = (_tooltipPrefs.trigger === 'icon_hover' && activeAnchor) ? activeAnchor : activeEl;
+      if (rel && (pop.contains(rel) || (hoverRoot && hoverRoot.contains(rel)))) return;
+      if (hoverRoot && (e.target === hoverRoot || hoverRoot.contains(e.target) || pop.contains(e.target))) {
         scheduleClose();
       } else if (openTimer) {
         clearTimeout(openTimer);
@@ -1502,23 +1677,45 @@
         return;
       }
       if (pop.contains(e.target)) return;
+      const iconEl = e.target && e.target.closest ? e.target.closest('.p-tip-i') : null;
       const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
-      if (trigger) {
-        if (isInteractiveChild(e.target, trigger)) return;
+      if (trigger && _tooltipPrefs.enabled) {
+        const key = String(trigger.getAttribute('data-tip') || '').trim();
+        if (!isTooltipKeyEnabled(key)) {
+          if (activeEl) hideNow();
+          return;
+        }
+        const iconOnly = _tooltipPrefs.trigger === 'icon_hover' || _tooltipPrefs.trigger === 'icon_click';
+        if (iconOnly) {
+          if (!iconEl || !trigger.contains(iconEl)) {
+            if (activeEl) hideNow();
+            return;
+          }
+          // Clicking the "i" inside a button/link should toggle the tooltip without firing the button action
+          if (trigger.matches && trigger.matches('button, a, [role="button"]')) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        } else if (isInteractiveChild(e.target, trigger)) {
+          return;
+        }
         if (activeEl === trigger && pinned && pop.classList.contains('is-open')) {
           hideNow();
         } else {
-          showFor(trigger, true);
+          showFor(trigger, true, iconEl);
         }
         return;
       }
       if (activeEl) hideNow();
-    });
+    }, true);
 
     document.addEventListener('focusin', (e) => {
+      if (!_tooltipPrefs.enabled || _tooltipPrefs.trigger !== 'card_hover') return;
       const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
       if (trigger && trigger === e.target) {
-        showFor(trigger, false);
+        const key = String(trigger.getAttribute('data-tip') || '').trim();
+        if (!isTooltipKeyEnabled(key)) return;
+        showFor(trigger, false, null);
       }
     });
 
@@ -1536,19 +1733,20 @@
 
     window.addEventListener('scroll', () => {
       if (activeEl && pop.classList.contains('is-open')) {
-        const r = activeEl.getBoundingClientRect();
+        const anchor = activeAnchor || activeEl;
+        const r = anchor.getBoundingClientRect();
         const vh = window.innerHeight || 768;
         if (r.bottom < 0 || r.top > vh) {
           hideNow();
         } else {
-          positionPop(activeEl);
+          positionPop(anchor);
         }
       }
     }, true);
 
     window.addEventListener('resize', () => {
       if (activeEl && pop.classList.contains('is-open')) {
-        positionPop(activeEl);
+        positionPop(activeAnchor || activeEl);
       }
     });
   }
@@ -1574,6 +1772,11 @@
     tipMark,
     thTip,
     initTooltips,
+    normalizeTooltipPrefs,
+    getTooltipPrefs,
+    isTooltipKeyEnabled,
+    syncTooltipMarks,
+    applyTooltipPrefs,
   };
 })();
 
@@ -3168,9 +3371,9 @@
       <div class="p-row" style="gap:8px;flex-wrap:wrap;align-items:center">
         <span class="p-subtle" style="font-size:12px;font-weight:600">Este chat</span>
         <span class="p-pill ${turn0Tone} p-tip-lbl tabular" data-tip="chat_turn0" tabindex="0">Contexto fixo inicial: ${core.esc(turn0Label)}${tipI}</span>
-        <button type="button" class="p-btn p-btn-xs" data-copy-handoff="1" data-tip="chat_copy_compact">${copyIcon} Copiar /compact</button>
+        <button type="button" class="p-btn p-btn-xs" data-copy-handoff="1" data-tip="chat_copy_compact">${copyIcon} Copiar /compact${tipI}</button>
       </div>
-      <button type="button" class="p-btn p-btn-xs ${isSnoozed ? 'p-btn-soft' : ''}" data-snooze-chat="${core.esc(convId)}" data-snoozed="${isSnoozed ? '1' : '0'}" data-tip="chat_snooze_model" aria-pressed="${isSnoozed ? 'true' : 'false'}" ${convId ? '' : 'disabled'}>${core.esc(snoozeLabel)}</button>
+      <button type="button" class="p-btn p-btn-xs ${isSnoozed ? 'p-btn-soft' : ''}" data-snooze-chat="${core.esc(convId)}" data-snoozed="${isSnoozed ? '1' : '0'}" data-tip="chat_snooze_model" aria-pressed="${isSnoozed ? 'true' : 'false'}" ${convId ? '' : 'disabled'}>${core.esc(snoozeLabel)}${tipI}</button>
     `;
   }
 
@@ -7995,6 +8198,34 @@
       '      </div>' +
       '    </div>' +
       '  </section>' +
+      '  <section class="p-panel p-stack-lg" id="ajustes-tooltips-panel" data-module-id="ajustes_tooltips">' +
+      '    <div class="p-panel-head">' +
+      '      <div><h2 class="p-panel-title">Tooltips e explicações</h2><p class="p-section-sub">Escolha se as explicações aparecem, como são ativadas e quais itens ficam ligados.</p></div>' +
+      '      <div class="p-row-actions">' +
+      '        <label class="p-switch" title="Ligar ou desligar todos os tooltips"><input type="checkbox" id="set-tooltips-enabled" checked><span class="p-switch-track"></span></label>' +
+      '        <button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-save-tooltips-btn">Salvar tooltips</button>' +
+      '      </div>' +
+      '    </div>' +
+      '    <div id="set-tooltips-body" class="p-stack">' +
+      '      <div class="p-setting-row">' +
+      '        <div><div style="font-size:12.5px;font-weight:600">Como ativar o tooltip</div><div class="p-subtle" style="font-size:12px">Abre ao passar o mouse no card inteiro, só ao passar no ícone "i" ou só ao clicar no "i"</div></div>' +
+      '        <select class="p-select" id="set-tooltips-trigger">' +
+      '          <option value="card_hover">Card inteiro (hover ou clique)</option>' +
+      '          <option value="icon_hover">Só ao passar o mouse no "i"</option>' +
+      '          <option value="icon_click">Só ao clicar no "i"</option>' +
+      '        </select>' +
+      '      </div>' +
+      '      <div class="p-tt-toolbar">' +
+      '        <span class="p-pill p-pill-neutral tabular" id="set-tooltips-count">0 de 0 ativos</span>' +
+      '        <input type="search" class="p-input p-tt-search" id="set-tooltips-search" placeholder="Filtrar explicação por nome..." aria-label="Filtrar tooltips">' +
+      '        <div class="p-row-actions">' +
+      '          <button type="button" class="p-btn p-btn-xs" id="set-tooltips-all-on">Ligar todos</button>' +
+      '          <button type="button" class="p-btn p-btn-xs" id="set-tooltips-all-off">Desligar todos</button>' +
+      '        </div>' +
+      '      </div>' +
+      '      <div id="set-tooltips-groups" class="p-tt-groups"></div>' +
+      '    </div>' +
+      '  </section>' +
       '  <section class="p-panel p-stack" data-module-id="ajustes_ai_refiner">' +
       '    <div class="p-panel-head">' +
       '      <div><h3 class="p-panel-title-sm">Análise profunda com IA (opcional)</h3><p class="p-section-sub">Refina o simulador usando um modelo local (Ollama) ou API própria. Nenhum texto bruto é salvo no banco.</p></div>' +
@@ -8427,9 +8658,143 @@
     _syncRefinerEffortUI(root, userChanged ? 'auto' : null);
   }
 
+  function _getTooltipGroups() {
+    var dict = (copy && copy.TOOLTIPS) || {};
+    var baseGroups = (copy && Array.isArray(copy.TOOLTIP_GROUPS)) ? copy.TOOLTIP_GROUPS : [];
+    var covered = {};
+    var groups = [];
+    baseGroups.forEach(function (g) {
+      var keys = (g.keys || []).filter(function (k) {
+        if (!dict[k] || covered[k]) return false;
+        covered[k] = true;
+        return true;
+      });
+      if (keys.length) groups.push({ id: g.id, label: g.label, keys: keys });
+    });
+    var extra = Object.keys(dict).filter(function (k) { return !covered[k]; });
+    if (extra.length) {
+      groups.push({ id: 'outros', label: 'Outros', keys: extra });
+    }
+    return groups;
+  }
+
+  function _syncTooltipUiCounters(root) {
+    var enabledEl = root.querySelector('#set-tooltips-enabled');
+    var bodyEl = root.querySelector('#set-tooltips-body');
+    var triggerEl = root.querySelector('#set-tooltips-trigger');
+    var masterOn = !enabledEl || Boolean(enabledEl.checked);
+    if (bodyEl) bodyEl.classList.toggle('is-disabled', !masterOn);
+    if (triggerEl) triggerEl.disabled = !masterOn;
+
+    var allChecks = root.querySelectorAll('#set-tooltips-groups input[data-tt-key]');
+    var total = allChecks.length;
+    var active = 0;
+    for (var i = 0; i < total; i++) {
+      if (allChecks[i].checked) active += 1;
+    }
+    var countEl = root.querySelector('#set-tooltips-count');
+    if (countEl) {
+      countEl.textContent = masterOn
+        ? (active + ' de ' + total + ' ativos')
+        : ('Todos desligados (' + total + ')');
+    }
+
+    var groupEls = root.querySelectorAll('#set-tooltips-groups .p-tt-group');
+    for (var g = 0; g < groupEls.length; g++) {
+      var grp = groupEls[g];
+      var items = grp.querySelectorAll('input[data-tt-key]');
+      var gTotal = items.length;
+      var gOn = 0;
+      for (var j = 0; j < gTotal; j++) {
+        if (items[j].checked) gOn += 1;
+      }
+      var gChk = grp.querySelector('input[data-tt-group]');
+      if (gChk) {
+        gChk.checked = gOn === gTotal && gTotal > 0;
+        gChk.indeterminate = gOn > 0 && gOn < gTotal;
+      }
+      var gBadge = grp.querySelector('[data-tt-group-count]');
+      if (gBadge) gBadge.textContent = gOn + '/' + gTotal;
+    }
+  }
+
+  function _renderTooltipsChecklist(root, tooltipPrefs) {
+    var host = root.querySelector('#set-tooltips-groups');
+    if (!host) return;
+    var dict = (copy && copy.TOOLTIPS) || {};
+    var groups = _getTooltipGroups();
+    var norm = (core && core.normalizeTooltipPrefs)
+      ? core.normalizeTooltipPrefs(tooltipPrefs)
+      : { enabled: true, trigger: 'card_hover', disabledKeys: [] };
+    var disabledMap = {};
+    norm.disabledKeys.forEach(function (k) { disabledMap[k] = true; });
+
+    if (!host.dataset.built) {
+      host.dataset.built = '1';
+      host.innerHTML = groups.map(function (g) {
+        var itemsHtml = g.keys.map(function (k) {
+          var spec = dict[k] || {};
+          var title = spec.title || k;
+          var desc = spec.what || '';
+          var searchBlob = (title + ' ' + desc + ' ' + k).toLowerCase();
+          return (
+            '<label class="p-tt-item" data-tt-search="' + core.esc(searchBlob) + '">' +
+              '<input type="checkbox" data-tt-key="' + core.esc(k) + '"' + (disabledMap[k] ? '' : ' checked') + '>' +
+              '<span class="p-tt-item-txt">' +
+                '<span class="p-tt-item-title">' + core.esc(title) + '</span>' +
+                (desc ? '<span class="p-tt-item-desc">' + core.esc(desc) + '</span>' : '') +
+              '</span>' +
+            '</label>'
+          );
+        }).join('');
+        return (
+          '<details class="p-tt-group" data-tt-group-wrap="' + core.esc(g.id) + '">' +
+            '<summary class="p-tt-group-head">' +
+              '<label class="p-tt-group-toggle" data-tt-stop="1">' +
+                '<input type="checkbox" data-tt-group="' + core.esc(g.id) + '">' +
+                '<span>' + core.esc(g.label) + '</span>' +
+              '</label>' +
+              '<span class="p-pill p-pill-neutral tabular" data-tt-group-count="1">0/0</span>' +
+            '</summary>' +
+            '<div class="p-tt-list">' + itemsHtml + '</div>' +
+          '</details>'
+        );
+      }).join('');
+      host.querySelectorAll('[data-tt-stop="1"]').forEach(function (lbl) {
+        lbl.addEventListener('click', function (e) { e.stopPropagation(); });
+      });
+    } else {
+      var boxes = host.querySelectorAll('input[data-tt-key]');
+      for (var i = 0; i < boxes.length; i++) {
+        var key = boxes[i].getAttribute('data-tt-key');
+        boxes[i].checked = !disabledMap[key];
+      }
+    }
+    _syncTooltipUiCounters(root);
+  }
+
+  function _collectTooltipsPrefs(root) {
+    var enabledEl = root.querySelector('#set-tooltips-enabled');
+    var triggerEl = root.querySelector('#set-tooltips-trigger');
+    var disabledKeys = [];
+    var boxes = root.querySelectorAll('#set-tooltips-groups input[data-tt-key]');
+    for (var i = 0; i < boxes.length; i++) {
+      if (!boxes[i].checked) {
+        var k = boxes[i].getAttribute('data-tt-key');
+        if (k) disabledKeys.push(k);
+      }
+    }
+    return {
+      enabled: !enabledEl || Boolean(enabledEl.checked),
+      trigger: (triggerEl && triggerEl.value) || 'card_hover',
+      disabledKeys: disabledKeys
+    };
+  }
+
   function _collectSettingsPayload(root, ctx) {
     var curNotif = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
     var curPred = (ctx.state && ctx.state.settings && ctx.state.settings.predictor) || {};
+    var curUiPrefs = (ctx.state && ctx.state.settings && ctx.state.settings.uiPrefs) || {};
     var hotkeyVal = String((root.querySelector('#set-globalHotkey') || {}).value || '').trim();
     var soundPreset = (root.querySelector('#set-soundPreset') || {}).value || 'soft';
     var typedApiKey = String((root.querySelector('#set-refiner-apikey') || {}).value || '').trim();
@@ -8450,6 +8815,7 @@
     } else {
       delete refinerPatch.apiKey;
     }
+    var tooltipsPrefs = _collectTooltipsPrefs(root);
     return {
       themeMode: (root.querySelector('#set-themeMode') || {}).value || 'auto',
       lambdaProfile: (root.querySelector('#set-lambdaProfile') || {}).value || 'auto',
@@ -8477,6 +8843,9 @@
       }),
       predictor: Object.assign({}, curPred, {
         llmRefiner: refinerPatch
+      }),
+      uiPrefs: Object.assign({}, curUiPrefs, {
+        tooltips: tooltipsPrefs
       })
     };
   }
@@ -8486,6 +8855,9 @@
     var saveHandler = function (title, btnEl) {
       var payload = _collectSettingsPayload(root, ctx);
       if (ctx.applyTheme) ctx.applyTheme(payload.themeMode);
+      if (core && typeof core.applyTooltipPrefs === 'function' && payload.uiPrefs && payload.uiPrefs.tooltips) {
+        core.applyTooltipPrefs(payload.uiPrefs.tooltips, root);
+      }
       if (!ctx.transport || !ctx.transport.updateSettings) return;
       var origLabel = btnEl ? btnEl.textContent : '';
       if (btnEl) {
@@ -8496,6 +8868,7 @@
       ctx.transport.updateSettings(payload).then(function (res) {
         root._generalDirty = false;
         root._alertsDirty = false;
+        root._tooltipsDirty = false;
         root._refinerDirty = false;
         if (res && res.settings && typeof res.settings === 'object') {
           ctx.state.settings = res.settings;
@@ -8608,10 +8981,79 @@
     if (saveBtn) saveBtn.addEventListener('click', function () { saveHandler('Preferências salvas', saveBtn); });
     var saveAlertsBtn = root.querySelector('#set-save-alerts-btn');
     if (saveAlertsBtn) saveAlertsBtn.addEventListener('click', function () { saveHandler('Alertas salvos', saveAlertsBtn); });
+    var saveTooltipsBtn = root.querySelector('#set-save-tooltips-btn');
+    if (saveTooltipsBtn) saveTooltipsBtn.addEventListener('click', function () { saveHandler('Tooltips salvos', saveTooltipsBtn); });
     var saveRefinerBtn = root.querySelector('#set-save-refiner-btn');
     if (saveRefinerBtn) saveRefinerBtn.addEventListener('click', function () { saveHandler('Configuração de IA salva', saveRefinerBtn); });
     var refinerToggle = root.querySelector('#set-refiner-enabled');
     if (refinerToggle) refinerToggle.addEventListener('change', function () { saveHandler(refinerToggle.checked ? 'Análise com IA ativada' : 'Análise com IA desativada'); });
+
+    var ttEnabledEl = root.querySelector('#set-tooltips-enabled');
+    if (ttEnabledEl) {
+      ttEnabledEl.addEventListener('change', function () {
+        root._tooltipsDirty = true;
+        _syncTooltipUiCounters(root);
+      });
+    }
+    var ttTriggerEl = root.querySelector('#set-tooltips-trigger');
+    if (ttTriggerEl) {
+      ttTriggerEl.addEventListener('change', function () {
+        root._tooltipsDirty = true;
+      });
+    }
+    var ttAllOnBtn = root.querySelector('#set-tooltips-all-on');
+    if (ttAllOnBtn) {
+      ttAllOnBtn.addEventListener('click', function () {
+        root._tooltipsDirty = true;
+        if (ttEnabledEl) ttEnabledEl.checked = true;
+        root.querySelectorAll('#set-tooltips-groups input[data-tt-key]').forEach(function (chk) { chk.checked = true; });
+        _syncTooltipUiCounters(root);
+      });
+    }
+    var ttAllOffBtn = root.querySelector('#set-tooltips-all-off');
+    if (ttAllOffBtn) {
+      ttAllOffBtn.addEventListener('click', function () {
+        root._tooltipsDirty = true;
+        root.querySelectorAll('#set-tooltips-groups input[data-tt-key]').forEach(function (chk) { chk.checked = false; });
+        _syncTooltipUiCounters(root);
+      });
+    }
+    var ttSearchEl = root.querySelector('#set-tooltips-search');
+    if (ttSearchEl) {
+      ttSearchEl.addEventListener('input', function () {
+        var q = String(ttSearchEl.value || '').trim().toLowerCase();
+        root.querySelectorAll('#set-tooltips-groups .p-tt-group').forEach(function (grp) {
+          var matches = 0;
+          grp.querySelectorAll('.p-tt-item').forEach(function (item) {
+            var blob = String(item.getAttribute('data-tt-search') || '');
+            var hit = !q || blob.indexOf(q) >= 0;
+            item.hidden = !hit;
+            if (hit) matches += 1;
+          });
+          grp.hidden = Boolean(q && matches === 0);
+          if (q && matches > 0) grp.open = true;
+        });
+      });
+    }
+    var ttGroupsHost = root.querySelector('#set-tooltips-groups');
+    if (ttGroupsHost) {
+      ttGroupsHost.addEventListener('change', function (e) {
+        var target = e.target;
+        if (!target) return;
+        if (target.hasAttribute('data-tt-group')) {
+          root._tooltipsDirty = true;
+          var wrap = target.closest('.p-tt-group');
+          if (wrap) {
+            var checked = Boolean(target.checked);
+            wrap.querySelectorAll('input[data-tt-key]').forEach(function (chk) { chk.checked = checked; });
+          }
+          _syncTooltipUiCounters(root);
+        } else if (target.hasAttribute('data-tt-key')) {
+          root._tooltipsDirty = true;
+          _syncTooltipUiCounters(root);
+        }
+      });
+    }
 
     var syncBtn = root.querySelector('#set-sync-prices');
     if (syncBtn) syncBtn.addEventListener('click', function () { if (ctx.openPriceSyncModal) ctx.openPriceSyncModal(); });
@@ -8692,6 +9134,16 @@
       setChk('set-pred-rework', cats.reworkLoopRisk !== false);
       setChk('set-pred-drift', cats.modelHealthDrift !== false);
       setChk('set-pred-rotation', cats.accountRotation !== false);
+    }
+
+    if (!root._tooltipsDirty) {
+      var ttRaw = s.uiPrefs && s.uiPrefs.tooltips;
+      var ttNorm = (core && core.normalizeTooltipPrefs)
+        ? core.normalizeTooltipPrefs(ttRaw)
+        : { enabled: true, trigger: 'card_hover', disabledKeys: [] };
+      setChk('set-tooltips-enabled', ttNorm.enabled);
+      setVal('set-tooltips-trigger', ttNorm.trigger);
+      _renderTooltipsChecklist(root, ttNorm);
     }
 
     var refiner = pCfg.llmRefiner || {};
@@ -10953,6 +11405,9 @@
         });
       }
       if (overlays && overlays.renderNotifications) overlays.renderNotifications(ctx, state);
+      if (core && typeof core.applyTooltipPrefs === 'function') {
+        core.applyTooltipPrefs(settings.uiPrefs && settings.uiPrefs.tooltips, rootEl);
+      }
       if (opts.onStateUpdate) opts.onStateUpdate(state);
       updateNavIndicator();
     }
@@ -11433,6 +11888,10 @@
     applyTheme('auto');
     if (core && typeof core.initTooltips === 'function') {
       core.initTooltips();
+    }
+    if (core && typeof core.applyTooltipPrefs === 'function') {
+      var initTipPrefs = ctx.state && ctx.state.settings && ctx.state.settings.uiPrefs && ctx.state.settings.uiPrefs.tooltips;
+      core.applyTooltipPrefs(initTipPrefs, rootEl);
     }
     if (typeof window.requestAnimationFrame === 'function') {
       window.requestAnimationFrame(updateNavIndicator);

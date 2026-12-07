@@ -1140,6 +1140,167 @@ body {
   border-bottom-color: var(--brand);
 }
 
+/* Configurable Tooltip Modes (global off, per-key off, icon_hover, icon_click) */
+html[data-tip-enabled="0"] [data-tip],
+html[data-tip-enabled="0"] .p-table th.p-th-tip,
+[data-tip][data-tip-disabled="1"],
+.p-table th.p-th-tip[data-tip-disabled="1"] {
+  cursor: inherit;
+}
+html[data-tip-enabled="0"] .p-tip-i,
+[data-tip][data-tip-disabled="1"] .p-tip-i {
+  display: none;
+}
+html[data-tip-enabled="0"] .p-th-tip-in,
+[data-tip][data-tip-disabled="1"] .p-th-tip-in {
+  border-bottom-color: transparent;
+}
+html[data-tip-enabled="0"] .p-panel[data-tip]:hover,
+html[data-tip-enabled="0"] .p-kpi[data-tip]:hover,
+html[data-tip-enabled="0"] .p-sub[data-tip]:hover,
+[data-tip][data-tip-disabled="1"]:hover {
+  border-color: var(--border);
+}
+
+html[data-tip-trigger="icon_hover"] [data-tip],
+html[data-tip-trigger="icon_click"] [data-tip],
+html[data-tip-trigger="icon_hover"] .p-table th.p-th-tip,
+html[data-tip-trigger="icon_click"] .p-table th.p-th-tip {
+  cursor: inherit;
+}
+html[data-tip-trigger="icon_hover"] .p-panel[data-tip]:hover,
+html[data-tip-trigger="icon_hover"] .p-kpi[data-tip]:hover,
+html[data-tip-trigger="icon_hover"] .p-sub[data-tip]:hover,
+html[data-tip-trigger="icon_click"] .p-panel[data-tip]:hover,
+html[data-tip-trigger="icon_click"] .p-kpi[data-tip]:hover,
+html[data-tip-trigger="icon_click"] .p-sub[data-tip]:hover {
+  border-color: var(--border);
+}
+html[data-tip-trigger="icon_hover"] [data-tip]:hover .p-tip-i,
+html[data-tip-trigger="icon_click"] [data-tip]:hover .p-tip-i {
+  opacity: 0.85;
+  color: var(--ink-3);
+  border-color: var(--border-strong);
+  background: transparent;
+}
+html[data-tip-trigger="icon_hover"] .p-tip-i {
+  cursor: help;
+  min-width: 16px;
+  min-height: 16px;
+}
+html[data-tip-trigger="icon_click"] .p-tip-i {
+  cursor: pointer;
+  min-width: 16px;
+  min-height: 16px;
+}
+html[data-tip-trigger="icon_hover"] .p-tip-i:hover,
+html[data-tip-trigger="icon_click"] .p-tip-i:hover,
+[data-tip].is-tip-open .p-tip-i {
+  opacity: 1;
+  color: var(--brand-ink);
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+/* Ajustes: Tooltips checklist */
+#set-tooltips-body.is-disabled {
+  opacity: 0.52;
+}
+.p-tt-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.p-tt-search {
+  flex: 1 1 180px;
+  min-width: 150px;
+  height: 30px;
+  font-size: 12px;
+}
+.p-tt-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.p-tt-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.p-tt-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.p-tt-group-head::-webkit-details-marker {
+  display: none;
+}
+.p-tt-group-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.p-tt-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+.p-tt-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  min-width: 0;
+}
+.p-tt-item:hover {
+  background: var(--surface-2);
+}
+.p-tt-item input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.p-tt-item-txt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.p-tt-item-title {
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.25;
+}
+.p-tt-item-desc {
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+@media (max-width: 680px) {
+  .p-tt-list {
+    grid-template-columns: 1fr;
+  }
+}
+
 .p-tooltip-pop {
   position: fixed;
   z-index: 9999;

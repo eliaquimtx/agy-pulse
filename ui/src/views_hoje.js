@@ -1000,9 +1000,9 @@
       <div class="p-row" style="gap:8px;flex-wrap:wrap;align-items:center">
         <span class="p-subtle" style="font-size:12px;font-weight:600">Este chat</span>
         <span class="p-pill ${turn0Tone} p-tip-lbl tabular" data-tip="chat_turn0" tabindex="0">Contexto fixo inicial: ${core.esc(turn0Label)}${tipI}</span>
-        <button type="button" class="p-btn p-btn-xs" data-copy-handoff="1" data-tip="chat_copy_compact">${copyIcon} Copiar /compact</button>
+        <button type="button" class="p-btn p-btn-xs" data-copy-handoff="1" data-tip="chat_copy_compact">${copyIcon} Copiar /compact${tipI}</button>
       </div>
-      <button type="button" class="p-btn p-btn-xs ${isSnoozed ? 'p-btn-soft' : ''}" data-snooze-chat="${core.esc(convId)}" data-snoozed="${isSnoozed ? '1' : '0'}" data-tip="chat_snooze_model" aria-pressed="${isSnoozed ? 'true' : 'false'}" ${convId ? '' : 'disabled'}>${core.esc(snoozeLabel)}</button>
+      <button type="button" class="p-btn p-btn-xs ${isSnoozed ? 'p-btn-soft' : ''}" data-snooze-chat="${core.esc(convId)}" data-snoozed="${isSnoozed ? '1' : '0'}" data-tip="chat_snooze_model" aria-pressed="${isSnoozed ? 'true' : 'false'}" ${convId ? '' : 'disabled'}>${core.esc(snoozeLabel)}${tipI}</button>
     `;
   }
 

@@ -313,6 +313,9 @@
         });
       }
       if (overlays && overlays.renderNotifications) overlays.renderNotifications(ctx, state);
+      if (core && typeof core.applyTooltipPrefs === 'function') {
+        core.applyTooltipPrefs(settings.uiPrefs && settings.uiPrefs.tooltips, rootEl);
+      }
       if (opts.onStateUpdate) opts.onStateUpdate(state);
       updateNavIndicator();
     }
@@ -793,6 +796,10 @@
     applyTheme('auto');
     if (core && typeof core.initTooltips === 'function') {
       core.initTooltips();
+    }
+    if (core && typeof core.applyTooltipPrefs === 'function') {
+      var initTipPrefs = ctx.state && ctx.state.settings && ctx.state.settings.uiPrefs && ctx.state.settings.uiPrefs.tooltips;
+      core.applyTooltipPrefs(initTipPrefs, rootEl);
     }
     if (typeof window.requestAnimationFrame === 'function') {
       window.requestAnimationFrame(updateNavIndicator);

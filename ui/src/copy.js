@@ -579,9 +579,59 @@
     },
   };
 
+  const TOOLTIP_GROUPS = [
+    {
+      id: 'hoje',
+      label: 'Hoje e Chat atual',
+      keys: [
+        'kpi_active_hours', 'kpi_savings', 'kpi_cache', 'kpi_first_pass',
+        'chat_context', 'chat_compactions', 'chat_cache', 'chat_savings',
+        'chat_recent_impact', 'chat_turn0', 'chat_copy_compact', 'chat_snooze_model',
+      ],
+    },
+    {
+      id: 'planejar',
+      label: 'Planejar e Simulador',
+      keys: [
+        'plan_cost_5h', 'plan_after_quota', 'plan_first_pass', 'plan_sim_refiner_model',
+        'planejar_pareto', 'plan_ai_total', 'plan_ai_calibrating', 'plan_ai_votes',
+        'th_model', 'th_profile', 'th_cost_typical', 'th_cost_p85', 'th_first_pass',
+        'th_verdict', 'th_quota_per_task', 'th_yield_5h', 'th_pool', 'th_runway_now',
+        'th_runway_proj', 'th_breach_risk', 'th_cost_est', 'th_impact_5h',
+      ],
+    },
+    {
+      id: 'historico',
+      label: 'Histórico',
+      keys: [
+        'hist_chart_hours', 'hist_chart_savings', 'hist_chart_mix',
+        'hist_adj_patterns', 'th_hist_cost', 'th_hist_result',
+      ],
+    },
+    {
+      id: 'contas',
+      label: 'Contas e Calibração',
+      keys: [
+        'th_cal_pool', 'th_cal_source', 'th_cal_before_after', 'th_cal_accuracy',
+      ],
+    },
+    {
+      id: 'diagnostico',
+      label: 'Diagnóstico',
+      keys: [
+        'diag_waste', 'diag_model_health', 'diag_current_chat',
+        'diag_turn0_fixed', 'diag_turn0_mcp', 'diag_turn0_rules',
+        'th_rot_limit', 'th_rot_err_low', 'th_rot_err_high', 'th_rot_samples',
+        'diag_commit_rate', 'diag_quota_commit', 'diag_fatigue',
+        'diag_adherence', 'diag_observed_quota', 'diag_potential_savings',
+      ],
+    },
+  ];
+
   ns.copy = {
     TAB_MIGRATION,
     TOOLTIPS,
+    TOOLTIP_GROUPS,
     humanizeArchetype,
     humanizeTier,
     humanizeLambda,

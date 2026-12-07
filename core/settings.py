@@ -232,10 +232,11 @@ DEFAULT_NOTIFICATION_SETTINGS: dict[str, object] = {
 
 VALID_APP_MODES: tuple[str, ...] = ("simples", "completo", "avancado")
 VALID_BLOCK_VARIANTS: tuple[str, ...] = ("compact", "full")
+VALID_TOOLTIP_TRIGGERS: tuple[str, ...] = ("card_hover", "icon_hover", "icon_click")
 
 
 def normalize_ui_prefs(raw: object) -> dict[str, object]:
-    """Normalize uiPrefs (appMode + simples.blocks) while preserving unrelated keys."""
+    """Normalize uiPrefs (appMode + simples.blocks + tooltips) while preserving unrelated keys."""
     src: dict[str, object] = dict(raw) if isinstance(raw, dict) else {}
     mode_raw = str(src.get("appMode") or "").strip().lower()
     src["appMode"] = mode_raw if mode_raw in VALID_APP_MODES else "simples"
@@ -264,6 +265,26 @@ def normalize_ui_prefs(raw: object) -> dict[str, object]:
             )
     simples["blocks"] = clean_blocks
     src["simples"] = simples
+
+    tt_raw = src.get("tooltips")
+    tt_src: dict[str, object] = dict(tt_raw) if isinstance(tt_raw, dict) else {}
+    trig_raw = str(tt_src.get("trigger") or "").strip().lower()
+    trigger = trig_raw if trig_raw in VALID_TOOLTIP_TRIGGERS else "card_hover"
+    disabled_raw = tt_src.get("disabledKeys")
+    clean_disabled: list[str] = []
+    seen_tt: set[str] = set()
+    if isinstance(disabled_raw, list):
+        for k in disabled_raw:
+            ks = str(k or "").strip()
+            if not ks or ks in seen_tt:
+                continue
+            seen_tt.add(ks)
+            clean_disabled.append(ks)
+    src["tooltips"] = {
+        "enabled": bool(tt_src.get("enabled", True)),
+        "trigger": trigger,
+        "disabledKeys": clean_disabled,
+    }
     return src
 
 
@@ -302,6 +323,11 @@ DEFAULT_SETTINGS: dict[str, object] = {
         "appMode": "simples",
         "simples": {
             "blocks": [],
+        },
+        "tooltips": {
+            "enabled": True,
+            "trigger": "card_hover",
+            "disabledKeys": [],
         },
     },
 }

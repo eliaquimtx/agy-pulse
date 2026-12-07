@@ -270,10 +270,108 @@
   }
 
   let _tooltipsInitDone = false;
+  let _tooltipHideFn = null;
+  let _tooltipActiveElGetter = null;
+  const _tooltipPrefs = {
+    enabled: true,
+    trigger: 'card_hover', // 'card_hover' | 'icon_hover' | 'icon_click'
+    disabledKeys: [],
+    disabledSet: new Set(),
+  };
+
+  function normalizeTooltipPrefs(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const trigRaw = String(src.trigger || '').trim().toLowerCase();
+    const trigger = (trigRaw === 'icon_hover' || trigRaw === 'icon_click' || trigRaw === 'card_hover')
+      ? trigRaw
+      : 'card_hover';
+    const disabledKeys = [];
+    const seen = new Set();
+    if (Array.isArray(src.disabledKeys)) {
+      src.disabledKeys.forEach((k) => {
+        const ks = String(k || '').trim();
+        if (!ks || seen.has(ks)) return;
+        seen.add(ks);
+        disabledKeys.push(ks);
+      });
+    }
+    return {
+      enabled: src.enabled !== false,
+      trigger,
+      disabledKeys,
+    };
+  }
+
+  function getTooltipPrefs() {
+    return {
+      enabled: _tooltipPrefs.enabled,
+      trigger: _tooltipPrefs.trigger,
+      disabledKeys: _tooltipPrefs.disabledKeys.slice(),
+    };
+  }
+
+  function isTooltipKeyEnabled(key) {
+    if (!_tooltipPrefs.enabled) return false;
+    const k = String(key || '').trim();
+    if (!k) return true;
+    return !_tooltipPrefs.disabledSet.has(k);
+  }
+
+  function syncTooltipMarks(rootEl) {
+    if (typeof document === 'undefined') return;
+    const scope = rootEl && typeof rootEl.querySelectorAll === 'function' ? rootEl : document;
+    const nodes = scope.querySelectorAll('[data-tip]');
+    for (let i = 0; i < nodes.length; i += 1) {
+      const el = nodes[i];
+      const key = String(el.getAttribute('data-tip') || '').trim();
+      const disabled = !_tooltipPrefs.enabled || (Boolean(key) && _tooltipPrefs.disabledSet.has(key));
+      if (disabled) {
+        if (el.getAttribute('data-tip-disabled') !== '1') {
+          el.setAttribute('data-tip-disabled', '1');
+        }
+      } else if (el.getAttribute('data-tip-disabled') !== null) {
+        el.removeAttribute('data-tip-disabled');
+      }
+    }
+  }
+
+  function applyTooltipPrefs(raw, rootEl) {
+    const norm = normalizeTooltipPrefs(raw);
+    _tooltipPrefs.enabled = norm.enabled;
+    _tooltipPrefs.trigger = norm.trigger;
+    _tooltipPrefs.disabledKeys = norm.disabledKeys;
+    _tooltipPrefs.disabledSet = new Set(norm.disabledKeys);
+
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.setAttribute('data-tip-enabled', norm.enabled ? '1' : '0');
+      document.documentElement.setAttribute('data-tip-trigger', norm.trigger);
+    }
+    syncTooltipMarks(rootEl);
+
+    if (_tooltipHideFn && _tooltipActiveElGetter) {
+      const curEl = _tooltipActiveElGetter();
+      if (curEl) {
+        const curKey = String(curEl.getAttribute('data-tip') || '').trim();
+        if (!isTooltipKeyEnabled(curKey)) {
+          _tooltipHideFn();
+        }
+      }
+    }
+    return getTooltipPrefs();
+  }
 
   function initTooltips() {
     if (_tooltipsInitDone || typeof document === 'undefined' || !document.body) return;
     _tooltipsInitDone = true;
+
+    if (document.documentElement && typeof document.documentElement.getAttribute === 'function') {
+      if (document.documentElement.getAttribute('data-tip-enabled') === null) {
+        document.documentElement.setAttribute('data-tip-enabled', _tooltipPrefs.enabled ? '1' : '0');
+      }
+      if (document.documentElement.getAttribute('data-tip-trigger') === null) {
+        document.documentElement.setAttribute('data-tip-trigger', _tooltipPrefs.trigger);
+      }
+    }
 
     let pop = document.getElementById('p-tooltip-pop');
     if (!pop) {
@@ -286,6 +384,7 @@
     }
 
     let activeEl = null;
+    let activeAnchor = null;
     let pinned = false;
     let openTimer = null;
     let closeTimer = null;
@@ -298,11 +397,21 @@
     function lookupSpec(el) {
       if (!el) return null;
       const key = String(el.getAttribute('data-tip') || '').trim();
+      if (!isTooltipKeyEnabled(key)) return null;
       const dict = ns.copy && ns.copy.TOOLTIPS ? ns.copy.TOOLTIPS : null;
       if (key && dict && dict[key]) return dict[key];
       const inline = String(el.getAttribute('data-tip-text') || '').trim();
       if (inline) return { title: String(el.getAttribute('data-tip-title') || 'Explicação'), what: inline };
       return null;
+    }
+
+    function resolveAnchor(triggerEl, iconEl) {
+      if (_tooltipPrefs.trigger === 'icon_hover' || _tooltipPrefs.trigger === 'icon_click') {
+        if (iconEl && triggerEl && triggerEl.contains(iconEl)) return iconEl;
+        const found = triggerEl && triggerEl.querySelector ? triggerEl.querySelector('.p-tip-i') : null;
+        if (found) return found;
+      }
+      return triggerEl;
     }
 
     function positionPop(targetEl) {
@@ -341,7 +450,7 @@
       pop.style.top = `${Math.round(top)}px`;
     }
 
-    function showFor(targetEl, isPinned) {
+    function showFor(targetEl, isPinned, iconEl) {
       clearTimers();
       const spec = lookupSpec(targetEl);
       if (!spec) return;
@@ -351,6 +460,7 @@
         activeEl.removeAttribute('aria-describedby');
       }
       activeEl = targetEl;
+      activeAnchor = resolveAnchor(targetEl, iconEl);
       pinned = Boolean(isPinned);
       activeEl.classList.add('is-tip-open');
       activeEl.setAttribute('aria-describedby', 'p-tooltip-pop');
@@ -375,7 +485,7 @@
 
       pop.setAttribute('aria-hidden', 'false');
       pop.classList.add('is-open');
-      positionPop(targetEl);
+      positionPop(activeAnchor || targetEl);
     }
 
     function hideNow() {
@@ -385,10 +495,14 @@
         activeEl.removeAttribute('aria-describedby');
       }
       activeEl = null;
+      activeAnchor = null;
       pinned = false;
       pop.classList.remove('is-open');
       pop.setAttribute('aria-hidden', 'true');
     }
+
+    _tooltipHideFn = hideNow;
+    _tooltipActiveElGetter = () => activeEl;
 
     function scheduleClose() {
       if (pinned) return;
@@ -400,34 +514,45 @@
 
     function isInteractiveChild(node, triggerEl) {
       if (!node || node === triggerEl) return false;
+      if (node.closest && node.closest('.p-tip-i')) return false;
       const inter = node.closest('button, a, input, select, textarea, summary, [role="button"]');
       return Boolean(inter && inter !== triggerEl && triggerEl.contains(inter));
     }
 
     document.addEventListener('pointerover', (e) => {
       if (e.pointerType === 'touch') return;
+      if (!_tooltipPrefs.enabled || _tooltipPrefs.trigger === 'icon_click') return;
       if (pop.contains(e.target)) {
         if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
         return;
       }
+      const iconEl = e.target && e.target.closest ? e.target.closest('.p-tip-i') : null;
       const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
       if (!trigger) return;
-      if (isInteractiveChild(e.target, trigger)) return;
+      const key = String(trigger.getAttribute('data-tip') || '').trim();
+      if (!isTooltipKeyEnabled(key)) return;
+      if (_tooltipPrefs.trigger === 'icon_hover') {
+        if (!iconEl || !trigger.contains(iconEl)) return;
+      } else if (isInteractiveChild(e.target, trigger)) {
+        return;
+      }
       if (activeEl === trigger && pop.classList.contains('is-open')) {
         if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
         return;
       }
       clearTimers();
       openTimer = setTimeout(() => {
-        showFor(trigger, false);
+        showFor(trigger, false, iconEl);
       }, 115);
     }, true);
 
     document.addEventListener('pointerout', (e) => {
       if (e.pointerType === 'touch') return;
+      if (!_tooltipPrefs.enabled || _tooltipPrefs.trigger === 'icon_click') return;
       const rel = e.relatedTarget;
-      if (rel && (pop.contains(rel) || (activeEl && activeEl.contains(rel)))) return;
-      if (activeEl && (e.target === activeEl || activeEl.contains(e.target) || pop.contains(e.target))) {
+      const hoverRoot = (_tooltipPrefs.trigger === 'icon_hover' && activeAnchor) ? activeAnchor : activeEl;
+      if (rel && (pop.contains(rel) || (hoverRoot && hoverRoot.contains(rel)))) return;
+      if (hoverRoot && (e.target === hoverRoot || hoverRoot.contains(e.target) || pop.contains(e.target))) {
         scheduleClose();
       } else if (openTimer) {
         clearTimeout(openTimer);
@@ -442,23 +567,45 @@
         return;
       }
       if (pop.contains(e.target)) return;
+      const iconEl = e.target && e.target.closest ? e.target.closest('.p-tip-i') : null;
       const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
-      if (trigger) {
-        if (isInteractiveChild(e.target, trigger)) return;
+      if (trigger && _tooltipPrefs.enabled) {
+        const key = String(trigger.getAttribute('data-tip') || '').trim();
+        if (!isTooltipKeyEnabled(key)) {
+          if (activeEl) hideNow();
+          return;
+        }
+        const iconOnly = _tooltipPrefs.trigger === 'icon_hover' || _tooltipPrefs.trigger === 'icon_click';
+        if (iconOnly) {
+          if (!iconEl || !trigger.contains(iconEl)) {
+            if (activeEl) hideNow();
+            return;
+          }
+          // Clicking the "i" inside a button/link should toggle the tooltip without firing the button action
+          if (trigger.matches && trigger.matches('button, a, [role="button"]')) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        } else if (isInteractiveChild(e.target, trigger)) {
+          return;
+        }
         if (activeEl === trigger && pinned && pop.classList.contains('is-open')) {
           hideNow();
         } else {
-          showFor(trigger, true);
+          showFor(trigger, true, iconEl);
         }
         return;
       }
       if (activeEl) hideNow();
-    });
+    }, true);
 
     document.addEventListener('focusin', (e) => {
+      if (!_tooltipPrefs.enabled || _tooltipPrefs.trigger !== 'card_hover') return;
       const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
       if (trigger && trigger === e.target) {
-        showFor(trigger, false);
+        const key = String(trigger.getAttribute('data-tip') || '').trim();
+        if (!isTooltipKeyEnabled(key)) return;
+        showFor(trigger, false, null);
       }
     });
 
@@ -476,19 +623,20 @@
 
     window.addEventListener('scroll', () => {
       if (activeEl && pop.classList.contains('is-open')) {
-        const r = activeEl.getBoundingClientRect();
+        const anchor = activeAnchor || activeEl;
+        const r = anchor.getBoundingClientRect();
         const vh = window.innerHeight || 768;
         if (r.bottom < 0 || r.top > vh) {
           hideNow();
         } else {
-          positionPop(activeEl);
+          positionPop(anchor);
         }
       }
     }, true);
 
     window.addEventListener('resize', () => {
       if (activeEl && pop.classList.contains('is-open')) {
-        positionPop(activeEl);
+        positionPop(activeAnchor || activeEl);
       }
     });
   }
@@ -514,5 +662,10 @@
     tipMark,
     thTip,
     initTooltips,
+    normalizeTooltipPrefs,
+    getTooltipPrefs,
+    isTooltipKeyEnabled,
+    syncTooltipMarks,
+    applyTooltipPrefs,
   };
 })();

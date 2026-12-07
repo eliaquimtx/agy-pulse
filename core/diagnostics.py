@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from core import drift, scheduler
+from core import drift, quota, scheduler
 
 _UTC_MINUS_3 = timezone(timedelta(hours=-3))
 _DEFAULT_SAFE_CEILING = 150_000
@@ -366,8 +366,22 @@ def compute_session_autopsies(
         (max(1, int(limit)),),
     ).fetchall()
 
+    cids = [str(r["conversation_id"]) for r in rows if r["conversation_id"]]
+    meta_by_cid: dict[str, dict[str, Any]] = {}
+    if cids:
+        try:
+            meta_by_cid = quota.get_chats_agent_metadata(conn, cids)
+        except Exception:
+            meta_by_cid = {}
+
     out: list[dict[str, Any]] = []
     for r in rows:
+        cid = str(r["conversation_id"])
+        meta = meta_by_cid.get(cid) or {}
+        chat_title = str(meta.get("chat_title") or "").strip()
+        project_name = str(meta.get("project_name") or "").strip()
+        repo_name = str(meta.get("repo_name") or "").strip()
+        chat_label = str(meta.get("chat_label") or chat_title or project_name or f"Chat {cid[:8]}").strip()
         tags: list[str] = []
         if _safe_int(r["peak_ctx"]) > 200_000:
             tags.append("context_over_200k")
@@ -375,7 +389,11 @@ def compute_session_autopsies(
             tags.append("high_tool_errors")
         out.append(
             {
-                "conversation_id": str(r["conversation_id"]),
+                "conversation_id": cid,
+                "chat_title": chat_title,
+                "chat_label": chat_label,
+                "repo_name": repo_name,
+                "project_name": project_name,
                 "last_active_at": str(r["last_active_at"] or ""),
                 "total_usd": round(_safe_float(r["total_usd"]), 4),
                 "task_count": _safe_int(r["task_count"]),

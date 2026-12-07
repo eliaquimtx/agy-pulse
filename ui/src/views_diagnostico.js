@@ -321,6 +321,8 @@
         ' <strong>Tudo estável:</strong> nenhum modelo apresentou queda de qualidade, lentidão anormal ou erro sistemático de calibração.</div>';
 
     const tagLabels = {
+      context_over_200k: 'Contexto > 200k',
+      high_tool_errors: 'Muitos erros de ferramenta',
       context_bloated: 'Contexto muito grande',
       high_errors: 'Muitos erros',
       heavy_spend: 'Alto consumo',
@@ -331,18 +333,24 @@
         autopsies
           .slice(0, 5)
           .map((a) => {
+            const cid = String(a.conversation_id || '');
+            const title = a.chat_label || a.chat_title || a.project_name || ('Chat ' + cid.slice(0, 8));
+            const repo = a.repo_name ? String(a.repo_name) : '';
             const tags = Array.isArray(a.tags)
-              ? a.tags.map((t) => '<span class="p-pill p-pill-neutral" style="font-size:10.5px">' + core.esc(tagLabels[t] || t) + '</span>').join(' ')
+              ? a.tags.map((t) => '<span class="p-pill p-pill-warn" style="font-size:10.5px">' + core.esc(tagLabels[t] || t) + '</span>').join(' ')
               : '';
             return (
-              '<div class="p-diag-item">' +
-              '  <div class="p-row-between">' +
-              '    <strong class="p-mono" style="font-size:12px">Chat ' + core.esc(String(a.conversation_id || '').slice(0, 8)) + '</strong>' +
-              '    <strong class="p-mono">' + core.fmtUsd(a.total_usd || 0) + '</strong>' +
+              '<div class="p-diag-item" title="ID: ' + core.esc(cid) + '">' +
+              '  <div class="p-row-between" style="gap:8px">' +
+              '    <div class="p-row" style="gap:6px;min-width:0;flex-wrap:wrap">' +
+              '      <strong class="p-truncate" style="font-size:12.5px">' + core.esc(title) + '</strong>' +
+              (repo ? '<span class="p-pill p-pill-neutral" style="font-size:10.5px">' + core.esc(repo) + '</span>' : '') +
+              '    </div>' +
+              '    <strong class="p-mono" style="flex-shrink:0">' + core.fmtUsd(a.total_usd || 0) + '</strong>' +
               '  </div>' +
-              '  <div class="p-subtle" style="font-size:11.5px;margin-top:2px">' +
+              '  <div class="p-subtle" style="font-size:11.5px;margin-top:3px">' +
               Number(a.task_count || 0) + ' tarefas · pico de ' + core.fmtK(a.peak_context_tokens || 0) + ' tokens · ' + Number(a.total_errors || 0) + ' erros</div>' +
-              (tags ? '<div class="p-row" style="gap:4px;margin-top:5px;flex-wrap:wrap">' + tags + '</div>' : '') +
+              (tags ? '<div class="p-row" style="gap:4px;margin-top:6px;flex-wrap:wrap">' + tags + '</div>' : '') +
               '</div>'
             );
           })

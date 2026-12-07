@@ -2041,13 +2041,13 @@ def record_prediction_run(conn: sqlite3.Connection, run_data: dict[str, Any]) ->
         """
         INSERT INTO prediction_runs(
             created_at, source, classifier_mode, prompt_hash,
-            conversation_id, task_seq, account_id, project_name, repo_name,
+            conversation_id, task_seq, turn_fingerprint, account_id, project_name, repo_name,
             pool, model_id, execution_mode,
             inferred_archetype, inferred_category, complexity_scale, context_tokens,
             pred_usd_p50, pred_usd_p85, pred_quota_5h_p50, pred_quota_5h_p85,
             pred_quota_weekly_p50, pred_steps_p50, pred_duration_sec_p50, confidence
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             now_iso,
@@ -2056,6 +2056,7 @@ def record_prediction_run(conn: sqlite3.Connection, run_data: dict[str, Any]) ->
             prompt_hash,
             str(run_data.get("conversation_id") or ""),
             int(run_data.get("task_seq") or 0),
+            str(run_data.get("turn_fingerprint") or ""),
             str(run_data.get("account_id") or "acc-1"),
             str(run_data.get("project_name") or ""),
             str(run_data.get("repo_name") or ""),
@@ -2092,6 +2093,7 @@ def record_pre_invocation_prediction(
     context_tokens: int = 0,
     project_name: str = "",
     repo_name: str = "",
+    turn_fingerprint: str = "",
 ) -> int:
     """Fast (<5ms) Layer-A-only prediction logger for PreInvocation hook (zero network imports)."""
     feats = extract_simulation_features(prompt_text)
@@ -2112,6 +2114,7 @@ def record_pre_invocation_prediction(
             "prompt_hash": str(feats["prompt_hash"]),
             "conversation_id": conversation_id,
             "task_seq": task_seq,
+            "turn_fingerprint": turn_fingerprint,
             "account_id": account_id,
             "project_name": project_name,
             "repo_name": repo_name,
@@ -2143,6 +2146,7 @@ def reconcile_prediction_run(
     actual_quota_5h_pct: float,
     actual_steps: int,
     actual_duration_sec: float,
+    turn_fingerprint: str = "",
 ) -> bool:
     """Reconcile an open prediction_run with actual Stop telemetry (<2ms) without crossing chats."""
     db._ensure_predictive_tables(conn)
@@ -2150,16 +2154,31 @@ def reconcile_prediction_run(
     if not cid:
         return False
 
-    row = conn.execute(
-        """
-        SELECT id, pred_quota_5h_p50, pred_quota_5h_p85
-        FROM prediction_runs
-        WHERE conversation_id = ? AND task_seq = ? AND resolved_at IS NULL
-        ORDER BY id DESC
-        LIMIT 1
-        """,
-        (cid, int(task_seq)),
-    ).fetchone()
+    row = None
+    fp = str(turn_fingerprint or "").strip()
+    if fp:
+        row = conn.execute(
+            """
+            SELECT id, pred_quota_5h_p50, pred_quota_5h_p85
+            FROM prediction_runs
+            WHERE conversation_id = ? AND turn_fingerprint = ? AND resolved_at IS NULL
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (cid, fp),
+        ).fetchone()
+
+    if row is None:
+        row = conn.execute(
+            """
+            SELECT id, pred_quota_5h_p50, pred_quota_5h_p85
+            FROM prediction_runs
+            WHERE conversation_id = ? AND task_seq = ? AND resolved_at IS NULL
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (cid, int(task_seq)),
+        ).fetchone()
 
     if row is None:
         # Fallback: latest open row for this exact conversation_id in the last 60 minutes

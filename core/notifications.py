@@ -149,6 +149,40 @@ def _resolve_chat_info(
     }
 
 
+_NEVER_THROTTLE_CATEGORIES = frozenset({"quotaAnomaly", "quotaLow", "reworkLoopRisk"})
+
+
+def compute_dismissal_throttles(
+    history: list[dict[str, Any]],
+    dismissed: set[str],
+) -> set[str]:
+    """Return non-critical categories dismissed > 75% over their last 10 history events."""
+    by_cat: dict[str, list[dict[str, Any]]] = {}
+    for h in history:
+        if not isinstance(h, dict):
+            continue
+        cat = str(h.get("category") or "").strip()
+        if not cat or cat in _NEVER_THROTTLE_CATEGORIES:
+            continue
+        if str(h.get("severity") or "").lower() == "critical":
+            continue
+        by_cat.setdefault(cat, []).append(h)
+
+    throttled: set[str] = set()
+    for cat, events in by_cat.items():
+        recent = events[-10:]
+        if len(recent) < 10:
+            continue
+        dism_cnt = sum(
+            1
+            for e in recent
+            if str(e.get("id") or "") in dismissed or str(e.get("status") or "") == "dismissed"
+        )
+        if (dism_cnt / len(recent)) > 0.75:
+            throttled.add(cat)
+    return throttled
+
+
 def _collect_active_advisories(
     global_state: dict[str, Any],
     now_dt: datetime,
@@ -389,11 +423,15 @@ def build_notifications(
                             pass
 
         # 4. Live advisory (model mismatch / overkill / underpowered) across active chats
+        snoozed_chats = cfg_all.get("snoozedConversations")
+        snoozed_set = set(snoozed_chats.keys()) if isinstance(snoozed_chats, dict) else set()
         if cats.get("modelMismatch", True):
             for advisory in _collect_active_advisories(global_state, now_dt):
                 sev_raw = str(advisory.get("severity") or "info")
                 sev = "warning" if sev_raw in ("overkill", "underpowered", "warning") else "info"
                 full_cid = str(advisory.get("conversation_id") or "").strip()
+                if full_cid and full_cid in snoozed_set:
+                    continue
                 conv = (full_cid or "live")[:12]
                 rec_m = str(advisory.get("recommended_model_id") or "")
                 nid = f"advisory:{conv}:{sev_raw}:{rec_m}"
@@ -693,6 +731,16 @@ def build_notifications(
 
     # Persist newly seen notifications into chronological history (without churn when unchanged)
     history: list[dict[str, Any]] = list(persisted.get("history", []))
+    throttled_categories = compute_dismissal_throttles(history, dismissed)
+    toast_cats_raw = notif_cfg.get("toastCategories")
+    toast_cats = set(toast_cats_raw) if isinstance(toast_cats_raw, list) else None
+    for it in items:
+        cat = str(it.get("category") or "")
+        if cat in throttled_categories:
+            it["throttled"] = True
+            it["suppress_toast"] = True
+        elif toast_cats is not None and cat not in toast_cats:
+            it["suppress_toast"] = True
     by_hist_id = {str(h.get("id")): h for h in history if isinstance(h, dict) and h.get("id")}
     history_changed = False
     for it in items:
@@ -811,6 +859,35 @@ def handle_notification_action(
             if str(h.get("id")) in all_ids:
                 h["status"] = "dismissed"
                 h["dismissed_at"] = now_iso
+    elif action == "snooze_chat":
+        conv_id = str(payload.get("conversation_id") or payload.get("id") or "").strip()
+        if not conv_id:
+            return {"ok": False, "error": "missing_conversation_id"}
+        from core.settings import save_settings
+
+        cfg_cur = load_settings(settings_path)
+        snoozed = cfg_cur.get("snoozedConversations")
+        if not isinstance(snoozed, dict):
+            snoozed = {}
+        snoozed[conv_id] = now_iso
+        cfg_cur["snoozedConversations"] = snoozed
+        save_settings(cfg_cur, settings_path)
+        return {"ok": True, "action": action, "conversation_id": conv_id, "snoozedConversations": snoozed}
+    elif action == "unsnooze_chat":
+        conv_id = str(payload.get("conversation_id") or payload.get("id") or "").strip()
+        if not conv_id:
+            return {"ok": False, "error": "missing_conversation_id"}
+        from core.paths import get_settings_path
+
+        cfg_cur = load_settings(settings_path)
+        snoozed = cfg_cur.get("snoozedConversations")
+        if isinstance(snoozed, dict) and conv_id in snoozed:
+            snoozed.pop(conv_id, None)
+            cfg_cur["snoozedConversations"] = snoozed
+            target = settings_path if settings_path is not None else get_settings_path()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(cfg_cur, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {"ok": True, "action": action, "conversation_id": conv_id}
     elif action == "clear_dismissed":
         state["dismissed"] = []
     elif action == "clear_history":

@@ -1,17 +1,58 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core import accounts, chat_meta, db, intent, paths, predictor, pricing, quota, settings, transcript
+from core import accounts, chat_meta, db, doom_loop, intent, paths, predictor, pricing, quota, settings, transcript
 
 
-def _build_footer_markdown(summary: dict[str, object]) -> str:
+def compute_turn_fingerprint(conversation_id: str, prompt_text: str) -> str:
+    """Stable short fingerprint for (conversation_id, prompt_text) without storing raw prompt."""
+    raw = f"{conversation_id.strip()}:{prompt_text.strip()}".encode("utf-8", errors="ignore")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _get_runtime_state_path() -> Path:
+    getter = getattr(paths, "get_state_path", None)
+    if callable(getter):
+        return Path(getter())
+    return paths.get_db_path().parent / "runtime_state.json"
+
+
+def _load_runtime_state() -> dict[str, object]:
+    p = _get_runtime_state_path()
+    if not p.is_file():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_runtime_state(state: dict[str, object]) -> None:
+    p = _get_runtime_state_path()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(state), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _build_footer_markdown(
+    summary: dict[str, object],
+    *,
+    suppress_compact: bool = False,
+    suppress_tdd_errors: bool = False,
+    suppress_cache_miss: bool = False,
+) -> str:
     ctx = int(summary.get("context_after_tokens") or 0)
     usd = float(summary.get("usd_equivalent") or 0.0)
     saved = float(summary.get("savings_usd_vs_baseline") or 0.0)
@@ -21,11 +62,11 @@ def _build_footer_markdown(summary: dict[str, object]) -> str:
     errs = int(summary.get("tool_error_count") or 0)
 
     alerts: list[str] = []
-    if ctx >= 150_000:
+    if ctx >= 150_000 and not suppress_compact:
         alerts.append(f"ctx {ctx // 1000}k")
-    if misses > 0:
+    if misses > 0 and not suppress_cache_miss:
         alerts.append(f"cache-miss x{misses}")
-    if errs >= 2:
+    if errs >= 2 and not suppress_tdd_errors:
         alerts.append(f"tool-err x{errs}")
 
     alert_str = f" | Alerts: {', '.join(alerts)}" if alerts else ""
@@ -75,63 +116,107 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
             raw_prompt = str(payload.get("lastUserInput") or "")
             curr_model = str(payload.get("modelName") or "")
             if raw_prompt and curr_model:
-                latest_ctx_row = conn.execute(
-                    "SELECT context_after_tokens FROM tasks WHERE conversation_id = ? "
-                    "AND context_after_tokens > 0 ORDER BY task_seq DESC LIMIT 1",
-                    (conv_id,),
+                fp = compute_turn_fingerprint(conv_id, raw_prompt)
+                existing_fp = conn.execute(
+                    "SELECT 1 FROM prediction_runs WHERE conversation_id = ? AND turn_fingerprint = ? LIMIT 1",
+                    (conv_id, fp),
                 ).fetchone()
-                if latest_ctx_row and int(latest_ctx_row["context_after_tokens"] or 0) > 0:
-                    ctx_now = int(latest_ctx_row["context_after_tokens"])
-                else:
-                    sess_ctx_row = conn.execute(
-                        "SELECT peak_context_tokens FROM sessions WHERE conversation_id = ?",
+                if existing_fp is None:
+                    latest_ctx_row = conn.execute(
+                        "SELECT context_after_tokens FROM tasks WHERE conversation_id = ? "
+                        "AND context_after_tokens > 0 ORDER BY task_seq DESC LIMIT 1",
                         (conv_id,),
                     ).fetchone()
-                    ctx_now = int(sess_ctx_row["peak_context_tokens"]) if sess_ctx_row else 0
-                matrix = pricing.load_matrix()
-                advisory = intent.evaluate_live_advisory(
-                    conn=conn,
-                    matrix=matrix,
-                    current_model_id=curr_model,
-                    prompt_text=raw_prompt,
-                    context_tokens=ctx_now,
-                    settings_cfg=cfg,
-                    conversation_id=conv_id,
-                )
-                intent.save_live_advisory(advisory)
-                # O QUE FAZ: Grava previsao rapida (Camada A, <5ms, sem rede/llm_refiner) para auto-validacao no Stop
-                try:
-                    seq_row = conn.execute(
-                        "SELECT COALESCE(MAX(task_seq), 0) + 1 AS next_seq FROM tasks WHERE conversation_id = ?",
-                        (conv_id,),
-                    ).fetchone()
-                    next_seq = int(seq_row["next_seq"] or 1) if seq_row else 1
-                    predictor.record_pre_invocation_prediction(
+                    if latest_ctx_row and int(latest_ctx_row["context_after_tokens"] or 0) > 0:
+                        ctx_now = int(latest_ctx_row["context_after_tokens"])
+                    else:
+                        sess_ctx_row = conn.execute(
+                            "SELECT peak_context_tokens FROM sessions WHERE conversation_id = ?",
+                            (conv_id,),
+                        ).fetchone()
+                        ctx_now = int(sess_ctx_row["peak_context_tokens"]) if sess_ctx_row else 0
+                    matrix = pricing.load_matrix()
+                    advisory = intent.evaluate_live_advisory(
                         conn=conn,
                         matrix=matrix,
-                        conversation_id=conv_id,
-                        task_seq=next_seq,
-                        account_id=account_id,
+                        current_model_id=curr_model,
                         prompt_text=raw_prompt,
-                        model_id=curr_model,
                         context_tokens=ctx_now,
-                        project_name=project_name,
+                        settings_cfg=cfg,
+                        conversation_id=conv_id,
                     )
-                except Exception:
-                    pass
-                if advisory.get("should_notify"):
-                    return {
-                        "injectSteps": [
-                            {
-                                "systemMessage": {
-                                    "systemMessage": "",
-                                    "metadata": {
-                                        "user_markdown": f"💡 **Agy Pulse:** {advisory['message']}"
-                                    },
-                                }
-                            }
-                        ]
-                    }
+                    intent.save_live_advisory(advisory)
+                    # O QUE FAZ: Grava no maximo 1 prediction_run por (conv, turn_fingerprint)
+                    try:
+                        seq_row = conn.execute(
+                            "SELECT COALESCE(MAX(task_seq), 0) + 1 AS next_seq FROM tasks WHERE conversation_id = ?",
+                            (conv_id,),
+                        ).fetchone()
+                        next_seq = int(seq_row["next_seq"] or 1) if seq_row else 1
+                        predictor.record_pre_invocation_prediction(
+                            conn=conn,
+                            matrix=matrix,
+                            conversation_id=conv_id,
+                            task_seq=next_seq,
+                            account_id=account_id,
+                            prompt_text=raw_prompt,
+                            model_id=curr_model,
+                            context_tokens=ctx_now,
+                            project_name=project_name,
+                            turn_fingerprint=fp,
+                        )
+                        # In-memory semantic correction check on follow-up prompt (never persists prompt)
+                        if next_seq > 1 and transcript.detect_semantic_correction(raw_prompt):
+                            conn.execute(
+                                "UPDATE tasks SET semantic_correction_flag = 1 "
+                                "WHERE conversation_id = ? AND task_seq = ?",
+                                (conv_id, next_seq - 1),
+                            )
+                            conn.commit()
+                    except Exception:
+                        pass
+
+                    rt_state = _load_runtime_state()
+                    last_fps = rt_state.get("last_turn_fp")
+                    if not isinstance(last_fps, dict):
+                        last_fps = {}
+                    last_fps[conv_id] = fp
+                    rt_state["last_turn_fp"] = last_fps
+                    _save_runtime_state(rt_state)
+
+            # PreInvocation NEVER emits model-switch spam; ONLY Circuit Breaker on critical doom loop
+            try:
+                loop_res = doom_loop.detect_doom_loop(conn, conv_id)
+                if loop_res.get("trigger_circuit_breaker"):
+                    now_ts = time.time()
+                    step_cnt_row = conn.execute(
+                        "SELECT COUNT(*) AS c FROM steps_rollup WHERE conversation_id = ?",
+                        (conv_id,),
+                    ).fetchone()
+                    cur_steps = int(step_cnt_row["c"] or 0) if step_cnt_row else 0
+                    rt_state = _load_runtime_state()
+                    cb_cd = rt_state.get("cb_cooldown")
+                    if not isinstance(cb_cd, dict):
+                        cb_cd = {}
+                    prev_cd = cb_cd.get(conv_id)
+                    in_cooldown = False
+                    if isinstance(prev_cd, dict):
+                        elapsed = now_ts - float(prev_cd.get("ts") or 0.0)
+                        step_diff = cur_steps - int(prev_cd.get("steps") or 0)
+                        if elapsed < 180.0 and step_diff < 5:
+                            in_cooldown = True
+                    if not in_cooldown:
+                        cb_cd[conv_id] = {"ts": now_ts, "steps": cur_steps}
+                        rt_state["cb_cooldown"] = cb_cd
+                        _save_runtime_state(rt_state)
+                        inj = doom_loop.build_circuit_breaker_injection(
+                            loop_res,
+                            agent_nudge_enabled=bool(cfg.get("circuitBreakerAgentNudge", True)),
+                        )
+                        if inj is not None:
+                            return inj
+            except Exception:
+                pass
             return {}
 
         if event_name in ("PostInvocation", "Stop") and transcript_raw:
@@ -191,6 +276,9 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
                             conn, account_id, spec.pool, actual_usd, model_id=spec.model_id
                         )
                         actual_q5h = float(q_est.get("pct_5h") or 0.0)
+                    rt_state = _load_runtime_state()
+                    last_fps = rt_state.get("last_turn_fp")
+                    turn_fp = str(last_fps.get(conv_id) or "") if isinstance(last_fps, dict) else ""
                     predictor.reconcile_prediction_run(
                         conn=conn,
                         conversation_id=conv_id,
@@ -199,6 +287,7 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
                         actual_quota_5h_pct=actual_q5h,
                         actual_steps=int(summary.get("inference_calls") or 0),
                         actual_duration_sec=float(summary.get("duration_sec") or 0.0),
+                        turn_fingerprint=turn_fp,
                     )
                 except Exception:
                     pass
@@ -246,11 +335,38 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
                 ctx = int(summary.get("context_after_tokens") or 0)
                 misses = int(summary.get("cache_miss_events") or 0)
                 errs = int(summary.get("tool_error_count") or 0)
+
+                # Breakpoint-aware suppressions: tdd_pass, intentional cache_miss, rem_steps == 1
+                suppress_tdd_errors = False
+                suppress_cache_miss = str(summary.get("execution_mode") or "single") != "single"
+                suppress_compact = False
+                try:
+                    t_seq_f = int(summary.get("task_seq") or 0)
+                    t_extra_row = conn.execute(
+                        "SELECT extra_json, root_task_seq FROM tasks WHERE conversation_id = ? AND task_seq = ?",
+                        (conv_id, t_seq_f),
+                    ).fetchone()
+                    if t_extra_row is not None:
+                        ex = json.loads(str(t_extra_row["extra_json"] or "{}"))
+                        if isinstance(ex, dict):
+                            if str(ex.get("exec_outcome") or "") == "tdd_pass" and int(ex.get("non_tdd_tool_errors") or 0) == 0:
+                                suppress_tdd_errors = True
+                        root_seq = int(t_extra_row["root_task_seq"] or t_seq_f)
+                        rem_row = conn.execute(
+                            "SELECT COUNT(*) AS rem FROM checklist_steps "
+                            "WHERE conversation_id = ? AND root_task_seq = ? AND status != 'done'",
+                            (conv_id, root_seq),
+                        ).fetchone()
+                        if rem_row is not None and int(rem_row["rem"] or 0) == 1:
+                            suppress_compact = True
+                except Exception:
+                    pass
+
                 should_emit = (
                     mode == "always"
-                    or ctx >= 150_000
-                    or misses > 0
-                    or errs >= 2
+                    or (ctx >= 150_000 and not suppress_compact)
+                    or (misses > 0 and not suppress_cache_miss)
+                    or (errs >= 2 and not suppress_tdd_errors)
                 )
                 if should_emit:
                     return {
@@ -259,7 +375,12 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
                                 "systemMessage": {
                                     "systemMessage": "",
                                     "metadata": {
-                                        "user_markdown": _build_footer_markdown(summary)
+                                        "user_markdown": _build_footer_markdown(
+                                            summary,
+                                            suppress_compact=suppress_compact,
+                                            suppress_tdd_errors=suppress_tdd_errors,
+                                            suppress_cache_miss=suppress_cache_miss,
+                                        )
                                     },
                                 }
                             }

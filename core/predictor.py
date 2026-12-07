@@ -10,6 +10,7 @@ outside hooks.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 import sqlite3
@@ -507,6 +508,12 @@ def classify_prompt_hybrid(
         if total_w > 0 and (top_w / total_w) >= 0.65 and top_cat in taxonomy.CANONICAL_CATEGORIES:
             category = top_cat
 
+    local_category = category
+    local_archetype = archetype
+    local_scale = scale
+    local_steps = est_steps
+    local_calibrated_from_ai = 0
+
     classifier_mode = "local_hybrid"
     refiner_status = "disabled"
     refiner_error = ""
@@ -519,6 +526,29 @@ def classify_prompt_hybrid(
         pred_cfg = settings_cfg.get("predictor")
         if isinstance(pred_cfg, dict) and isinstance(pred_cfg.get("llmRefiner"), dict):
             llm_cfg = dict(pred_cfg["llmRefiner"])
+
+    if not use_llm_refiner:
+        ai_cal = _apply_ai_calibration_to_local(
+            conn,
+            prompt_hash=str(feats["prompt_hash"]),
+            local_category=category,
+            local_archetype=archetype,
+            local_scale=scale,
+            local_steps=est_steps,
+            local_mode=rec_mode,
+        )
+        if ai_cal.get("applied"):
+            category = str(ai_cal["category"])
+            archetype = str(ai_cal["archetype"])
+            scale = str(ai_cal["scale"])
+            rec_mode = str(ai_cal["mode"])
+            est_steps = float(ai_cal["steps"])
+            if ai_cal.get("subtasks"):
+                subtasks = list(ai_cal["subtasks"])
+            if ai_cal.get("rationale"):
+                rationale = str(ai_cal["rationale"])
+            classifier_mode = str(ai_cal.get("classifier_mode") or "local_hybrid")
+            local_calibrated_from_ai = int(ai_cal.get("samples_used") or 0)
 
     if use_llm_refiner:
         if not llm_cfg.get("enabled", False):
@@ -594,7 +624,246 @@ def classify_prompt_hybrid(
         "refiner_provider": refiner_provider,
         "refiner_model": refiner_model,
         "refiner_latency_ms": round(refiner_latency_ms, 2),
+        "local_baseline": {
+            "category": local_category,
+            "archetype": local_archetype,
+            "scale": local_scale,
+            "steps": round(local_steps, 1),
+        },
+        "local_calibrated_from_ai_count": local_calibrated_from_ai,
     }
+
+
+def _apply_ai_calibration_to_local(
+    conn: sqlite3.Connection,
+    *,
+    prompt_hash: str,
+    local_category: str,
+    local_archetype: str,
+    local_scale: str,
+    local_steps: float,
+    local_mode: str,
+) -> dict[str, Any]:
+    """Closed-loop AI -> Local calibration: reuse exact AI memory or Empirical Bayes step/scale priors."""
+    try:
+        # 1. Exact prompt_hash memory (0ms, 0 tokens)
+        if prompt_hash:
+            exact = conn.execute(
+                """
+                SELECT ai_category, ai_archetype, ai_scale, ai_mode, ai_steps, subtasks_json, rationale
+                FROM ai_prompt_analyses
+                WHERE prompt_hash = ? AND status = 'ok' AND COALESCE(user_rating, 0) >= 0
+                ORDER BY user_rating DESC, id DESC
+                LIMIT 1
+                """,
+                (prompt_hash,),
+            ).fetchone()
+            if exact is not None and str(exact["ai_category"] or "") in taxonomy.CANONICAL_CATEGORIES:
+                try:
+                    subs = json.loads(str(exact["subtasks_json"] or "[]"))
+                except (ValueError, TypeError):
+                    subs = []
+                return {
+                    "applied": True,
+                    "classifier_mode": "ai_memory",
+                    "category": str(exact["ai_category"]),
+                    "archetype": str(exact["ai_archetype"] or local_archetype),
+                    "scale": str(exact["ai_scale"] or local_scale),
+                    "mode": str(exact["ai_mode"] or local_mode),
+                    "steps": float(exact["ai_steps"] or local_steps),
+                    "subtasks": subs if isinstance(subs, list) else [],
+                    "rationale": str(exact["rationale"] or ""),
+                    "samples_used": 1,
+                }
+
+        # 2. Online Empirical Bayes calibration from past validated AI analyses in same local_category
+        rows = conn.execute(
+            """
+            SELECT local_scale, local_steps, ai_scale, ai_steps, user_rating
+            FROM ai_prompt_analyses
+            WHERE local_category = ? AND status = 'ok' AND COALESCE(user_rating, 0) >= 0
+            ORDER BY id DESC
+            LIMIT 40
+            """,
+            (local_category,),
+        ).fetchall()
+        if len(rows) < 2:
+            return {"applied": False}
+
+        w_sum = 0.0
+        ratio_sum = 0.0
+        scale_votes: dict[str, float] = {}
+        same_scale_w = 0.0
+        for r in rows:
+            w = 1.6 if int(r["user_rating"] or 0) > 0 else 1.0
+            ls = max(1.0, float(r["local_steps"] or 4.0))
+            as_ = max(1.0, float(r["ai_steps"] or ls))
+            ratio = _clamp(as_ / ls, 0.5, 2.5)
+            w_sum += w
+            ratio_sum += w * ratio
+            if str(r["local_scale"] or "") == local_scale:
+                same_scale_w += w
+                sc_ai = str(r["ai_scale"] or local_scale)
+                scale_votes[sc_ai] = scale_votes.get(sc_ai, 0.0) + w
+
+        k_shrink = 4.0
+        shrunk_ratio = (ratio_sum + k_shrink * 1.0) / (w_sum + k_shrink)
+        cal_steps = _clamp(local_steps * shrunk_ratio, 1.0, 35.0)
+        cal_scale = local_scale
+        if same_scale_w >= 3.0 and scale_votes:
+            best_sc, best_w = max(scale_votes.items(), key=lambda kv: kv[1])
+            if best_sc in _SCALE_MULTIPLIERS and (best_w / same_scale_w) >= 0.60:
+                cal_scale = best_sc
+        return {
+            "applied": True,
+            "classifier_mode": "local_ai_calibrated",
+            "category": local_category,
+            "archetype": local_archetype,
+            "scale": cal_scale,
+            "mode": local_mode,
+            "steps": cal_steps,
+            "samples_used": len(rows),
+        }
+    except sqlite3.OperationalError:
+        return {"applied": False}
+
+
+def record_ai_prompt_analysis(
+    conn: sqlite3.Connection,
+    *,
+    cls: dict[str, Any],
+    project_name: str,
+    recommended_model_id: str,
+    priority_profile: str,
+) -> int | None:
+    """Persist an AI prompt analysis (no raw prompt text) for history & local self-calibration."""
+    try:
+        db._ensure_predictive_tables(conn)
+        lb = cls.get("local_baseline") if isinstance(cls.get("local_baseline"), dict) else {}
+        status = str(cls.get("refiner_status") or "fallback")
+        if status == "disabled":
+            return None
+        cur = conn.execute(
+            """
+            INSERT INTO ai_prompt_analyses(
+                created_at, prompt_hash, project_name, provider, model, latency_ms,
+                status, error_text, local_category, local_archetype, local_scale, local_steps,
+                ai_category, ai_archetype, ai_scale, ai_mode, ai_steps, ai_confidence,
+                subtasks_json, rationale, recommended_model_id, priority_profile, user_rating
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+            """,
+            (
+                _utc_now_iso(),
+                str(cls.get("prompt_hash") or ""),
+                str(project_name or ""),
+                str(cls.get("refiner_provider") or ""),
+                str(cls.get("refiner_model") or ""),
+                float(cls.get("refiner_latency_ms") or 0.0),
+                status,
+                str(cls.get("refiner_error") or "")[:240],
+                str(lb.get("category") or cls.get("inferred_category") or ""),
+                str(lb.get("archetype") or cls.get("inferred_archetype") or ""),
+                str(lb.get("scale") or "M"),
+                float(lb.get("steps") or 4.0),
+                str(cls.get("inferred_category") or ""),
+                str(cls.get("inferred_archetype") or ""),
+                str(cls.get("complexity_scale") or "M"),
+                str(cls.get("recommended_mode") or "single"),
+                float(cls.get("estimated_steps") or 4.0),
+                0.85 if status == "ok" else 0.0,
+                json.dumps(list(cls.get("subtasks") or [])[:6], ensure_ascii=False),
+                str(cls.get("rationale") or "")[:400],
+                str(recommended_model_id or ""),
+                str(priority_profile or "balanced"),
+            ),
+        )
+        conn.commit()
+        return int(cur.lastrowid) if cur.lastrowid is not None else None
+    except sqlite3.OperationalError:
+        return None
+
+
+def list_ai_prompt_analyses(conn: sqlite3.Connection, *, limit: int = 40) -> dict[str, Any]:
+    """Return recent AI prompt analyses and calibration summary stats."""
+    try:
+        db._ensure_predictive_tables(conn)
+        rows = conn.execute(
+            """
+            SELECT * FROM ai_prompt_analyses
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (max(1, min(100, int(limit))),),
+        ).fetchall()
+        stats_row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total,
+                SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS ok_count,
+                SUM(CASE WHEN status = 'ok' AND COALESCE(user_rating, 0) >= 0 THEN 1 ELSE 0 END) AS calibrating_count,
+                SUM(CASE WHEN user_rating = 1 THEN 1 ELSE 0 END) AS positive_count,
+                SUM(CASE WHEN user_rating = -1 THEN 1 ELSE 0 END) AS negative_count,
+                COUNT(DISTINCT CASE WHEN status = 'ok' AND COALESCE(user_rating, 0) >= 0 THEN local_category END) AS calibrated_categories
+            FROM ai_prompt_analyses
+            """
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return {"items": [], "stats": {"total": 0, "ok_count": 0, "calibrating_count": 0, "positive_count": 0, "negative_count": 0, "calibrated_categories": 0}}
+
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        try:
+            subs = json.loads(str(r["subtasks_json"] or "[]"))
+        except (ValueError, TypeError):
+            subs = []
+        items.append(
+            {
+                "id": int(r["id"]),
+                "created_at": str(r["created_at"]),
+                "prompt_hash": str(r["prompt_hash"]),
+                "project_name": str(r["project_name"] or ""),
+                "provider": str(r["provider"] or ""),
+                "model": str(r["model"] or ""),
+                "latency_ms": float(r["latency_ms"] or 0.0),
+                "status": str(r["status"] or "ok"),
+                "error_text": str(r["error_text"] or ""),
+                "local_category": str(r["local_category"] or ""),
+                "local_scale": str(r["local_scale"] or "M"),
+                "local_steps": float(r["local_steps"] or 4.0),
+                "ai_category": str(r["ai_category"] or ""),
+                "ai_category_label": str(taxonomy.category_meta(str(r["ai_category"] or "")).get("label") or r["ai_category"] or ""),
+                "ai_archetype": str(r["ai_archetype"] or ""),
+                "ai_scale": str(r["ai_scale"] or "M"),
+                "ai_mode": str(r["ai_mode"] or "single"),
+                "ai_steps": float(r["ai_steps"] or 4.0),
+                "subtasks": subs if isinstance(subs, list) else [],
+                "rationale": str(r["rationale"] or ""),
+                "recommended_model_id": str(r["recommended_model_id"] or ""),
+                "priority_profile": str(r["priority_profile"] or "balanced"),
+                "user_rating": int(r["user_rating"] or 0),
+            }
+        )
+    st = {
+        "total": int((stats_row["total"] if stats_row else 0) or 0),
+        "ok_count": int((stats_row["ok_count"] if stats_row else 0) or 0),
+        "calibrating_count": int((stats_row["calibrating_count"] if stats_row else 0) or 0),
+        "positive_count": int((stats_row["positive_count"] if stats_row else 0) or 0),
+        "negative_count": int((stats_row["negative_count"] if stats_row else 0) or 0),
+        "calibrated_categories": int((stats_row["calibrated_categories"] if stats_row else 0) or 0),
+    }
+    return {"items": items, "stats": st}
+
+
+def rate_ai_prompt_analysis(conn: sqlite3.Connection, analysis_id: int, rating: int) -> dict[str, Any]:
+    """Set user_rating (-1, 0, 1) on a recorded AI prompt analysis."""
+    val = 1 if int(rating) > 0 else (-1 if int(rating) < 0 else 0)
+    db._ensure_predictive_tables(conn)
+    conn.execute(
+        "UPDATE ai_prompt_analyses SET user_rating = ? WHERE id = ?",
+        (val, int(analysis_id)),
+    )
+    conn.commit()
+    return {"ok": True, "id": int(analysis_id), "user_rating": val}
 
 
 # ---------------------------------------------------------------------------
@@ -698,12 +967,61 @@ def _category_historical_stats(
     }
 
 
+_HIGH_REASONING_CATEGORIES: frozenset[str] = frozenset(
+    {"planning", "architecture", "refactor", "debugging", "security", "performance"}
+)
+
+
+def _complexity_success_delta(
+    tier: str,
+    effort: str,
+    scale: str | None,
+    category: str,
+    estimated_steps: float | None = None,
+) -> float:
+    """Small Model Retry Tax: penalize lightweight tiers on large/high-reasoning tasks."""
+    if not scale:
+        return 0.0
+    sc = str(scale).strip().upper()
+    t = str(tier or "T2").strip().upper()
+    eff = str(effort or "").strip().lower()
+    is_complex_cat = str(category or "").strip().lower() in _HIGH_REASONING_CATEGORIES
+    steps = float(estimated_steps or 4.0)
+    many_steps = steps >= 10.0
+
+    if t == "T4":
+        base = {"S": 0.0, "M": -10.0, "L": -22.0, "XL": -30.0}.get(sc, -10.0)
+        return base - (4.0 if is_complex_cat and sc != "S" else 0.0)
+    if t == "T3":
+        base = {"S": 2.0, "M": -4.0, "L": -14.0, "XL": -22.0}.get(sc, -4.0)
+        if sc in ("M", "L", "XL") and is_complex_cat:
+            base -= 4.0
+        if sc in ("L", "XL") and many_steps:
+            base -= 2.0
+        return base
+    if t == "T2":
+        base = {"S": 0.0, "M": 1.0, "L": -1.5, "XL": -4.0}.get(sc, 0.0)
+        if eff == "low" and sc in ("L", "XL") and (is_complex_cat or many_steps):
+            base -= 3.0
+        return base
+    if t == "T1":
+        base = {"S": 0.0, "M": 1.0, "L": 2.5, "XL": 3.5}.get(sc, 0.0)
+        if is_complex_cat and sc in ("L", "XL"):
+            base += 1.5
+        return base
+    return 0.0
+
+
 def _model_success_posterior(
     conn: sqlite3.Connection,
     category: str,
     context_bucket: str,
     model_id: str,
     tier: str,
+    *,
+    scale: str | None = None,
+    effort: str = "",
+    estimated_steps: float | None = None,
 ) -> float:
     """Empirical Bayes posterior success probability anchored on _TIER_PRIOR_SUCCESS.
 
@@ -713,7 +1031,8 @@ def _model_success_posterior(
     keeps small-sample T1 models accurate while still flagging genuine rework risks.
     """
     prior_pct = _TIER_PRIOR_SUCCESS.get(tier, 78.0)
-    p0 = _clamp(prior_pct / 100.0, 0.25, 0.98)
+    delta = _complexity_success_delta(tier, effort, scale, category, estimated_steps)
+    p0 = _clamp((prior_pct + delta) / 100.0, 0.25, 0.98)
     k_prior = 6.0
     try:
         row = conn.execute(
@@ -731,14 +1050,15 @@ def _model_success_posterior(
             a = max(0.5, _safe_float(row["alpha"], 1.0))
             b = max(0.5, _safe_float(row["beta"], 1.0))
             if n_samp >= 10:
-                return round(_clamp((a / (a + b)) * 100.0, 10.0, 99.0), 1)
+                raw_pct = (a / (a + b)) * 100.0
+                return round(_clamp(raw_pct + delta, 10.0, 99.0), 1)
             s_obs = max(0.0, a - 1.0)
             f_obs = max(0.0, b - 1.0)
             post = (s_obs + k_prior * p0) / (s_obs + f_obs + k_prior)
             return round(_clamp(post * 100.0, 15.0, 99.0), 1)
     except sqlite3.OperationalError:
         pass
-    return prior_pct
+    return round(_clamp(prior_pct + delta, 15.0, 99.0), 1)
 
 
 _EFFORT_OUTPUT_MULTIPLIERS: dict[str, float] = {
@@ -1077,7 +1397,16 @@ def simulate_prompt(
         else:
             viability = "breach" if quota_5h_p85 >= 85.0 else ("tight" if quota_5h_p85 >= 45.0 else "safe")
 
-        success_pct = _model_success_posterior(conn, category, ctx_bucket, spec.model_id, spec.tier)
+        success_pct = _model_success_posterior(
+            conn,
+            category,
+            ctx_bucket,
+            spec.model_id,
+            spec.tier,
+            scale=scale,
+            effort=spec.effort,
+            estimated_steps=base_steps,
+        )
         dur_p50 = max(8.0, prior_dur * mode_speed_mult * (1.15 if spec.tier == "T1" else (0.75 if spec.tier == "T3" else 1.0)))
 
         model_rows.append(
@@ -1130,10 +1459,13 @@ def simulate_prompt(
     reliable_candidates = [m for m in pool_candidates if float(m["predicted_success_pct"]) >= min_safe_acc]
     scoring_pool = reliable_candidates or pool_candidates
 
-    # Expected quota cost to succeed (Cost per Resolved Task = cost / P(success))
+    # Expected quota cost to succeed (Cost per Resolved Task with scale-aware retry tax)
+    retry_tax_mult = {"S": 1.0, "M": 1.25, "L": 1.6, "XL": 2.0}.get(scale, 1.25)
+
     def _expected_cost(m: dict[str, Any]) -> float:
         p_ok = max(0.35, float(m["predicted_success_pct"]) / 100.0)
-        return max(0.05, float(m["quota_5h_p50"])) / p_ok
+        base_q = max(0.05, float(m["quota_5h_p50"]))
+        return base_q * (1.0 + ((1.0 - p_ok) / p_ok) * retry_tax_mult)
 
     max_exp_cost = max((_expected_cost(m) for m in scoring_pool), default=1.0)
     min_exp_cost = min((_expected_cost(m) for m in scoring_pool), default=0.1)
@@ -1203,10 +1535,21 @@ def simulate_prompt(
         for p in ("gemini", "claude_gpt")
     }
 
+    analysis_id = None
+    if use_llm_refiner:
+        analysis_id = record_ai_prompt_analysis(
+            conn,
+            cls=cls,
+            project_name=project_name or repo_name,
+            recommended_model_id=str(recommended["model_id"]),
+            priority_profile=priority_profile,
+        )
+
     return {
         "classification": {k: v for k, v in cls.items() if k != "similar_tasks"},
         "similar_tasks": similar,
         "priority_profile": priority_profile,
+        "analysis_id": analysis_id,
         "recommended_model_id": str(recommended["model_id"]),
         "recommended_model_name": str(recommended["display_name"]),
         "recommended_mode": eff_mode,

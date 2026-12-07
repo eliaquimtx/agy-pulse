@@ -637,11 +637,11 @@ def mine_repetitive_workflows(
     days: int = 60,
     min_occurrences: int = 3,
 ) -> list[dict[str, Any]]:
-    """8. Repetitive Workflow Miner: recurring prompt_hash / archetype patterns."""
+    """8. Repetitive Workflow Miner: recurring prompt_hash or normalized prompt_preview patterns."""
     since = _cutoff_iso(days)
     rows = conn.execute(
         """
-        SELECT task_archetype, usd_equivalent, extra_json
+        SELECT task_archetype, task_category, project_name, prompt_preview, usd_equivalent, extra_json
         FROM tasks
         WHERE started_at >= ?
         """,
@@ -651,21 +651,44 @@ def mine_repetitive_workflows(
     grouped: dict[str, dict[str, Any]] = {}
     for r in rows:
         ph = ""
+        label = ""
         try:
             ex = json.loads(str(r["extra_json"] or "{}"))
             if isinstance(ex, dict):
                 ph = str(ex.get("prompt_hash") or "").strip()
         except (ValueError, TypeError):
             pass
+        preview = " ".join(str(r["prompt_preview"] or "").strip().split())
+        if not ph and len(preview) >= 15:
+            low = preview.lower()
+            if low.startswith("<voice_instructions>") or low.startswith("<talker_agent_context>"):
+                continue
+            norm_key = low[:60]
+            ph = f"prev:{norm_key}"
+            label = preview[:72]
+        elif ph:
+            label = preview[:72] if preview else f"Padrão {ph[:10]}"
         if not ph:
             continue
-        g = grouped.setdefault(ph, {"prompt_hash": ph, "archetype": str(r["task_archetype"] or "general"), "occurrences": 0, "total_usd": 0.0})
+        g = grouped.setdefault(
+            ph,
+            {
+                "prompt_hash": ph,
+                "label": label or f"Padrão {ph[:10]}",
+                "archetype": str(r["task_archetype"] or r["task_category"] or "general"),
+                "occurrences": 0,
+                "total_usd": 0.0,
+            },
+        )
         g["occurrences"] += 1
         g["total_usd"] += _safe_float(r["usd_equivalent"])
+        if label and (not g["label"] or g["label"].startswith("Padrão ")):
+            g["label"] = label
 
     out = [
         {
             "prompt_hash": g["prompt_hash"],
+            "label": g["label"],
             "archetype": g["archetype"],
             "occurrences": g["occurrences"],
             "total_usd": round(g["total_usd"], 4),
@@ -742,13 +765,44 @@ def compute_counterfactual_scoreboard(
     ).fetchall()
 
     if not rows:
+        # Fallback to historical tasks baseline savings when policy_logs has not accumulated yet
+        t_rows = conn.execute(
+            """
+            SELECT model_id, baseline_model_id, COALESCE(usd_equivalent, 0.0) AS usd,
+                   COALESCE(savings_usd_vs_baseline, 0.0) AS sav
+            FROM tasks
+            WHERE started_at >= ? AND COALESCE(usd_equivalent, 0.0) > 0.0
+            """,
+            (since,),
+        ).fetchall()
+        if not t_rows:
+            return {
+                "days": days,
+                "samples": 0,
+                "source": "empty",
+                "adherence_pct": 0.0,
+                "observed_usd": 0.0,
+                "pulse_policy_est_usd": 0.0,
+                "est_savings_usd": 0.0,
+            }
+        n_t = len(t_rows)
+        obs_usd = sum(_safe_float(r["usd"]) for r in t_rows)
+        saved_usd = sum(max(0.0, _safe_float(r["sav"])) for r in t_rows)
+        baseline_usd = obs_usd + saved_usd
+        efficient_n = sum(
+            1
+            for r in t_rows
+            if _safe_float(r["sav"]) > 0.0
+            or (str(r["model_id"] or "") != str(r["baseline_model_id"] or ""))
+        )
         return {
             "days": days,
-            "samples": 0,
-            "adherence_pct": 0.0,
-            "observed_usd": 0.0,
-            "pulse_policy_est_usd": 0.0,
-            "est_savings_usd": 0.0,
+            "samples": n_t,
+            "source": "historical_baseline",
+            "adherence_pct": round((efficient_n / max(1, n_t)) * 100.0, 1),
+            "observed_usd": round(baseline_usd, 4),
+            "pulse_policy_est_usd": round(obs_usd, 4),
+            "est_savings_usd": round(saved_usd, 4),
         }
 
     n = len(rows)

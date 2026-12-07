@@ -210,6 +210,8 @@
       simulatePrompt: (payload) => callTool('app_simulate_prompt', payload || {}),
       testLlmRefiner: (payload) => callTool('app_test_llm_refiner', payload || {}),
       refineHistory: () => callTool('app_refine_history', {}),
+      listAiAnalyses: (limit) => callTool('app_list_ai_analyses', { limit: Number(limit || 40) }),
+      rateAiAnalysis: (id, rating) => callTool('app_rate_ai_analysis', { id: Number(id), rating: Number(rating) }),
       restartPlugin: () => callTool('app_reload_plugin', {}),
     };
     mcpApi.getState = mcpApi.getGlobal;
@@ -370,6 +372,12 @@
       testLlmRefiner: (payload) =>
         req('/api/predict/test-refiner', { method: 'POST', body: JSON.stringify(payload || {}) }),
       refineHistory: () => req('/api/predict/refine-history', { method: 'POST', body: '{}' }),
+      listAiAnalyses: (limit) => req(`/api/predict/ai-analyses${qs({ limit: Number(limit || 40) })}`),
+      rateAiAnalysis: (id, rating) =>
+        req('/api/predict/ai-analyses/rate', {
+          method: 'POST',
+          body: JSON.stringify({ id: Number(id), rating: Number(rating) }),
+        }),
       restartPlugin: (opts) =>
         req('/api/plugin/restart', { method: 'POST', body: JSON.stringify(opts || { hard: true }) }),
     };

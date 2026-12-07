@@ -320,6 +320,36 @@ def _ensure_predictive_tables(conn: sqlite3.Connection) -> None:
             updated_at TEXT NOT NULL,
             PRIMARY KEY (conversation_id, task_seq)
         );
+        CREATE TABLE IF NOT EXISTS ai_prompt_analyses (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            prompt_hash TEXT NOT NULL,
+            project_name TEXT NOT NULL DEFAULT '',
+            provider TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
+            latency_ms REAL NOT NULL DEFAULT 0.0,
+            status TEXT NOT NULL DEFAULT 'ok',
+            error_text TEXT NOT NULL DEFAULT '',
+            local_category TEXT NOT NULL DEFAULT '',
+            local_archetype TEXT NOT NULL DEFAULT '',
+            local_scale TEXT NOT NULL DEFAULT 'M',
+            local_steps REAL NOT NULL DEFAULT 4.0,
+            ai_category TEXT NOT NULL DEFAULT '',
+            ai_archetype TEXT NOT NULL DEFAULT '',
+            ai_scale TEXT NOT NULL DEFAULT 'M',
+            ai_mode TEXT NOT NULL DEFAULT 'single',
+            ai_steps REAL NOT NULL DEFAULT 4.0,
+            ai_confidence REAL NOT NULL DEFAULT 0.0,
+            subtasks_json TEXT NOT NULL DEFAULT '[]',
+            rationale TEXT NOT NULL DEFAULT '',
+            recommended_model_id TEXT NOT NULL DEFAULT '',
+            priority_profile TEXT NOT NULL DEFAULT 'balanced',
+            user_rating INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_prompt_analyses_hash
+            ON ai_prompt_analyses(prompt_hash, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_ai_prompt_analyses_cat
+            ON ai_prompt_analyses(local_category, status, created_at DESC);
         """
     )
 

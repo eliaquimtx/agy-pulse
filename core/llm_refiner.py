@@ -106,16 +106,16 @@ def _build_system_prompt() -> str:
     archs = ", ".join(VALID_ARCHETYPES)
     return (
         "You are a fast software-engineering task classifier for cost and quota prediction. "
-        "Return ONLY a valid JSON object with these exact keys:\n"
+        "Return ONLY a valid, complete JSON object with these exact keys:\n"
         f'- "category": one of [{cats}]\n'
         f'- "archetype": one of [{archs}]\n'
         '- "complexity_scale": one of ["S", "M", "L", "XL"]\n'
         '- "recommended_mode": one of ["single", "subagent", "orchestrator", "swarm"]\n'
         '- "estimated_steps": integer between 1 and 40\n'
-        '- "subtasks": array of up to 8 short subtask titles (strings)\n'
+        '- "subtasks": array of up to 5 short subtask titles in Brazilian Portuguese (pt-BR)\n'
         '- "confidence": number between 0.0 and 1.0\n'
-        '- "rationale": concise 1-sentence reason (<= 160 chars)\n'
-        "Rules: never recommend 'swarm' for S or M scale. Output raw JSON only."
+        '- "rationale": 1 to 2 complete sentences in Brazilian Portuguese (pt-BR), max 240 chars\n'
+        "Rules: never recommend 'swarm' for S or M scale. Always write rationale and subtasks in pt-BR. Output raw JSON only."
     )
 
 
@@ -157,7 +157,17 @@ def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
                 parsed = json.loads(text[start : end + 1])
                 return parsed if isinstance(parsed, dict) else None
             except json.JSONDecodeError:
-                return None
+                pass
+        # Lightweight repair for truncated JSON tail (e.g., hit token cap on last string)
+        if start != -1:
+            frag = text[start:].rstrip()
+            for suffix in ('"}', '"]}', '}', ']}', '""}'):
+                try:
+                    parsed = json.loads(frag + suffix)
+                    if isinstance(parsed, dict) and parsed.get("category"):
+                        return parsed
+                except json.JSONDecodeError:
+                    continue
     return None
 
 
@@ -208,7 +218,12 @@ def _validate_classification(
         conf = 0.78
     conf = round(max(0.0, min(1.0, conf)), 3)
 
-    rationale = str(raw.get("rationale") or "").strip()[:240]
+    raw_rat = " ".join(str(raw.get("rationale") or "").strip().split())
+    if len(raw_rat) > 380:
+        clipped_rat = raw_rat[:380].rsplit(" ", 1)[0].rstrip(" ,;:")
+        rationale = f"{clipped_rat}..."
+    else:
+        rationale = raw_rat
 
     return (
         {
@@ -272,7 +287,7 @@ def _call_ollama(
         "stream": False,
         "format": "json",
         "keep_alive": "10m",
-        "options": {"temperature": 0.1, "num_ctx": 2048, "num_predict": 260},
+        "options": {"temperature": 0.1, "num_ctx": 2048, "num_predict": 512},
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},

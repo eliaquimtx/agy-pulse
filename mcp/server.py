@@ -836,6 +836,23 @@ def app_refine_history(
     )
 
 
+def app_list_ai_analyses(
+    limit: int = 40,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """App-only list of persisted AI prompt analyses and local calibration stats."""
+    return queries.handle_ai_analyses_list({"limit": limit}, db_path=db_path)
+
+
+def app_rate_ai_analysis(
+    id: int = 0,
+    rating: int = 0,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """App-only user rating (-1, 0, 1) on an AI prompt analysis."""
+    return queries.handle_rate_ai_analysis({"id": id, "rating": rating}, db_path=db_path)
+
+
 # Declarative tool metadata registry used both by FastMCP registration and unit tests.
 TOOL_SPECS: dict[str, dict[str, Any]] = {
     "open_dashboard": {
@@ -1347,6 +1364,14 @@ def build_fastmcp_server() -> Any:
     @server.tool(name="app_refine_history", meta=APP_ONLY_META)
     def _tool_app_refine_history(limit: int = 20) -> dict[str, Any]:
         return app_refine_history(limit=limit)
+
+    @server.tool(name="app_list_ai_analyses", meta=APP_ONLY_META)
+    def _tool_app_list_ai_analyses(limit: int = 40) -> dict[str, Any]:
+        return app_list_ai_analyses(limit=limit)
+
+    @server.tool(name="app_rate_ai_analysis", meta=APP_ONLY_META)
+    def _tool_app_rate_ai_analysis(id: int, rating: int) -> dict[str, Any]:
+        return app_rate_ai_analysis(id=id, rating=rating)
 
     @server.tool(name="get_diagnostics")
     def _tool_get_diagnostics(topic: str = "summary", days: int = 30, conversation_id: str = "") -> dict[str, Any]:

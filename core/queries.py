@@ -2051,6 +2051,34 @@ def handle_test_llm_refiner(
     return llm_refiner.test_refiner_connection(base_refiner)
 
 
+def handle_ai_analyses_list(
+    payload: dict[str, object] | None = None,
+    db_path: Path | None = None,
+) -> dict[str, object]:
+    limit = int((payload or {}).get("limit") or 40)
+    conn = _open_db(db_path)
+    try:
+        return predictor.list_ai_prompt_analyses(conn, limit=limit)
+    finally:
+        conn.close()
+
+
+def handle_rate_ai_analysis(
+    payload: dict[str, object] | None = None,
+    db_path: Path | None = None,
+) -> dict[str, object]:
+    body = payload if isinstance(payload, dict) else {}
+    analysis_id = int(body.get("id") or body.get("analysis_id") or 0)
+    rating = int(body.get("rating") or 0)
+    if analysis_id <= 0:
+        return {"ok": False, "error": "ID de análise inválido."}
+    conn = _open_db(db_path)
+    try:
+        return predictor.rate_ai_prompt_analysis(conn, analysis_id, rating)
+    finally:
+        conn.close()
+
+
 def handle_refine_history(
     payload: dict[str, object] | None = None,
     db_path: Path | None = None,
@@ -2211,6 +2239,10 @@ def main(argv: list[str] | None = None) -> int:
             out = handle_test_llm_refiner(payload)
         elif cmd == "predict-refine-history":
             out = handle_refine_history(payload)
+        elif cmd == "predict-ai-analyses":
+            out = handle_ai_analyses_list(payload)
+        elif cmd == "predict-rate-ai-analysis":
+            out = handle_rate_ai_analysis(payload)
         elif cmd == "diagnostics":
             out = get_diagnostics_overview(payload)
         elif cmd == "scheduler":

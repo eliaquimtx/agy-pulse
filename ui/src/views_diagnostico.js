@@ -468,17 +468,18 @@
       '</strong><span class="p-diag-kpi-hint">Baseado em duração e taxa recente de erros</span></div>' +
       '</div>';
 
+    const isHistBase = String(ope.source || '') === 'historical_baseline';
     const opeHtml = Number(ope.samples || 0) > 0
       ? '<div class="p-kpi-grid">' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">Aderência ao Pulse</span><strong class="p-kpi-val">' + Number(ope.adherence_pct || 0).toFixed(0) + '%</strong><span class="p-diag-kpi-hint">' + Number(ope.samples) + ' tarefas comparadas</span></div>' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">Cota observada</span><strong class="p-kpi-val">' +
+        '  <div class="p-kpi"><span class="p-kpi-lbl">' + (isHistBase ? 'Uso de modelos econômicos' : 'Aderência ao Pulse') + '</span><strong class="p-kpi-val">' + Number(ope.adherence_pct || 0).toFixed(0) + '%</strong><span class="p-diag-kpi-hint">' + Number(ope.samples) + ' tarefas analisadas</span></div>' +
+        '  <div class="p-kpi"><span class="p-kpi-lbl">' + (isHistBase ? 'Cota se tudo fosse T1' : 'Cota observada') + '</span><strong class="p-kpi-val">' +
         (Number(ope.observed_quota_pct_5h || 0) > 0 ? core.fmtQuota(ope.observed_quota_pct_5h) : core.fmtUsd(ope.observed_usd || 0)) +
-        '</strong><span class="p-diag-kpi-hint">' + core.fmtUsd(ope.observed_usd || 0) + ' equiv. gastos</span></div>' +
-        '  <div class="p-kpi"><span class="p-kpi-lbl">Economia potencial</span><strong class="p-kpi-val" style="color:var(--ok)">' +
+        '</strong><span class="p-diag-kpi-hint">' + core.fmtUsd(ope.observed_usd || 0) + ' equiv.</span></div>' +
+        '  <div class="p-kpi"><span class="p-kpi-lbl">' + (isHistBase ? 'Cota economizada' : 'Economia potencial') + '</span><strong class="p-kpi-val" style="color:var(--ok)">' +
         (Number(ope.est_savings_quota_pct_5h || 0) > 0 ? core.fmtQuota(ope.est_savings_quota_pct_5h) : core.fmtUsd(ope.est_savings_usd || 0)) +
-        '</strong><span class="p-diag-kpi-hint">' + core.fmtUsd(ope.est_savings_usd || 0) + ' seguindo 100% o roteador</span></div>' +
+        '</strong><span class="p-diag-kpi-hint">' + core.fmtUsd(ope.est_savings_usd || 0) + (isHistBase ? ' economizados vs baseline' : ' seguindo 100% o roteador') + '</span></div>' +
         '</div>'
-      : '<div class="p-diag-tip-box">Ainda coletando tarefas com recomendação registrada para calcular o placar comparativo. Conforme você usa o Agy Pulse v2, este quadro passa a mostrar a economia real em cota (% 5h) e dólares.</div>';
+      : '<div class="p-diag-tip-box">Ainda coletando tarefas para calcular o placar comparativo.</div>';
 
     const hoursHtml = hours.length
       ? '<div class="p-hours-strip">' +
@@ -503,7 +504,7 @@
       ? '<ul class="p-list">' +
         loops
           .slice(0, 5)
-          .map((l) => '<li><strong>' + core.esc(l.pattern || l.signature || l.archetype || '') + '</strong> — repetido ' + Number(l.count || 0) + 'x (bom candidato para virar uma Skill)</li>')
+          .map((l) => '<li><strong>' + core.esc(l.label || l.pattern || l.signature || l.archetype || '') + '</strong> — repetido ' + Number(l.occurrences || l.count || 0) + 'x (bom candidato para virar uma Skill)</li>')
           .join('') +
         '</ul>'
       : '<p class="p-muted">Nenhuma sequência repetitiva detectada ainda.</p>';

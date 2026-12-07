@@ -488,6 +488,12 @@ export async function startLoopbackServer(options = {}) {
     async predictRefineHistory(body) {
       return runQuery('predict-refine-history', body || {}, envOverrides);
     },
+    async predictAiAnalyses(body) {
+      return runQuery('predict-ai-analyses', body || {}, envOverrides);
+    },
+    async predictRateAiAnalysis(body) {
+      return runQuery('predict-rate-ai-analysis', body || {}, envOverrides);
+    },
     async diagnostics(body) {
       const req = body && typeof body === 'object' ? { ...body } : {};
       const effectiveCid = String(req.conversation_id || activeChat.conversationId || lastResolvedChatId || '').trim();
@@ -747,6 +753,16 @@ export async function startLoopbackServer(options = {}) {
         broadcastSync('predict_refine');
         return;
       }
+      if (method === 'GET' && pathname === '/api/predict/ai-analyses') {
+        const limit = Number(parsed.searchParams.get('limit') || '40') || 40;
+        sendJson(res, 200, await handlers.predictAiAnalyses({ limit }));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/predict/ai-analyses/rate') {
+        const out = await handlers.predictRateAiAnalysis(await readJsonBody(req));
+        sendJson(res, 200, out);
+        return;
+      }
       if ((method === 'GET' || method === 'POST') && pathname === '/api/diagnostics') {
         const body = method === 'POST' ? await readJsonBody(req) : {};
         const days = Number(body.days || parsed.searchParams.get('days') || '30') || 30;
@@ -960,6 +976,8 @@ if (isMain) {
   app.api('/api/predict/simulate', async (data) => loopback.handlers.predictSimulate(data || {}), 'POST');
   app.api('/api/predict/test-refiner', async (data) => loopback.handlers.predictTestRefiner(data || {}), 'POST');
   app.api('/api/predict/refine-history', mutateAndBroadcast(loopback.handlers.predictRefineHistory, 'predict_refine'), 'POST');
+  app.api('/api/predict/ai-analyses', async (data) => loopback.handlers.predictAiAnalyses(data || {}), 'GET');
+  app.api('/api/predict/ai-analyses/rate', async (data) => loopback.handlers.predictRateAiAnalysis(data || {}), 'POST');
   app.api('/api/diagnostics', async (data) => loopback.handlers.diagnostics(data || {}), 'GET');
   app.api('/api/scheduler', async (data) => loopback.handlers.scheduler(data || {}), 'GET');
   app.api('/api/chat/snooze', mutateAndBroadcast(loopback.handlers.snoozeChat, 'chat_snooze'), 'POST');

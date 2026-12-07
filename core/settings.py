@@ -230,6 +230,43 @@ DEFAULT_NOTIFICATION_SETTINGS: dict[str, object] = {
     "predictiveSoundEnabled": False,
 }
 
+VALID_APP_MODES: tuple[str, ...] = ("simples", "completo", "avancado")
+VALID_BLOCK_VARIANTS: tuple[str, ...] = ("compact", "full")
+
+
+def normalize_ui_prefs(raw: object) -> dict[str, object]:
+    """Normalize uiPrefs (appMode + simples.blocks) while preserving unrelated keys."""
+    src: dict[str, object] = dict(raw) if isinstance(raw, dict) else {}
+    mode_raw = str(src.get("appMode") or "").strip().lower()
+    src["appMode"] = mode_raw if mode_raw in VALID_APP_MODES else "simples"
+
+    simples_raw = src.get("simples")
+    simples: dict[str, object] = dict(simples_raw) if isinstance(simples_raw, dict) else {}
+    blocks_raw = simples.get("blocks")
+    clean_blocks: list[dict[str, object]] = []
+    seen: set[str] = set()
+    if isinstance(blocks_raw, list):
+        for item in blocks_raw:
+            if not isinstance(item, dict):
+                continue
+            bid = str(item.get("id") or "").strip()
+            if not bid or bid in seen:
+                continue
+            seen.add(bid)
+            variant_raw = str(item.get("variant") or "").strip().lower()
+            variant = variant_raw if variant_raw in VALID_BLOCK_VARIANTS else "full"
+            clean_blocks.append(
+                {
+                    "id": bid,
+                    "enabled": bool(item.get("enabled", True)),
+                    "variant": variant,
+                }
+            )
+    simples["blocks"] = clean_blocks
+    src["simples"] = simples
+    return src
+
+
 DEFAULT_SETTINGS: dict[str, object] = {
     "inlineFooterMode": "alerts_only",
     "autoLaunchPopup": False,
@@ -261,7 +298,12 @@ DEFAULT_SETTINGS: dict[str, object] = {
             "timeoutSec": 15.0,
         },
     },
-    "uiPrefs": {},
+    "uiPrefs": {
+        "appMode": "simples",
+        "simples": {
+            "blocks": [],
+        },
+    },
 }
 
 
@@ -284,13 +326,16 @@ def load_settings(path: Path | None = None) -> dict[str, object]:
     target = path if path is not None else get_settings_path()
     merged = _deep_merge_dict(DEFAULT_SETTINGS, {})
     if not target.exists():
+        merged["uiPrefs"] = normalize_ui_prefs(merged.get("uiPrefs"))
         return merged
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
             merged = _deep_merge_dict(merged, raw)
     except (OSError, json.JSONDecodeError):
+        merged["uiPrefs"] = normalize_ui_prefs(merged.get("uiPrefs"))
         return merged
+    merged["uiPrefs"] = normalize_ui_prefs(merged.get("uiPrefs"))
     return merged
 
 
@@ -325,6 +370,8 @@ def save_settings(
     current = load_settings(target)
     safe_patch = _prepare_patch_secrets(patch)
     current = _deep_merge_dict(current, safe_patch)
+    # Normalize uiPrefs defensively without touching popupMode
+    current["uiPrefs"] = normalize_ui_prefs(current.get("uiPrefs"))
     # Remove cleared entries (empty/None) from snoozedConversations map
     if isinstance(current.get("snoozedConversations"), dict):
         current["snoozedConversations"] = {

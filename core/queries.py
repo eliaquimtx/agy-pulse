@@ -11,7 +11,26 @@ _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
-from core import accounts, bandit, db, insights, intent, notifications, os_notify, predictor, pricing, quota, settings, taxonomy, transcript, updater
+from core import (
+    accounts,
+    bandit,
+    db,
+    decision_engine,
+    diagnostics,
+    insights,
+    intent,
+    notifications,
+    orchestration,
+    os_notify,
+    paths,
+    predictor,
+    pricing,
+    quota,
+    settings,
+    taxonomy,
+    transcript,
+    updater,
+)
 
 
 def _infer_pool(model_id: str) -> str:
@@ -1769,81 +1788,7 @@ def query_tasks_explorer(
                 }
             )
 
-        # Aggregate most common adjustments/errors across the filtered period
-        adj_type_agg: dict[str, dict[str, object]] = {}
-        cause_occ: dict[str, int] = {"model": 0, "instruction": 0, "environment": 0, "infra": 0}
-        adjusted_task_count = 0
-        total_adj_occurrences = 0
-        for row in enriched:
-            adjs = row.get("adjustments")
-            if not isinstance(adjs, list) or not adjs:
-                continue
-            adjusted_task_count += 1
-            seen_types_in_task: set[str] = set()
-            for a in adjs:
-                if not isinstance(a, dict):
-                    continue
-                atype = str(a.get("type") or "tool_error_other")
-                cnt = max(1, int(a.get("count") or 1))
-                meta = transcript.ADJUSTMENT_CATALOG.get(
-                    atype, transcript.ADJUSTMENT_CATALOG["tool_error_other"]
-                )
-                cause_k = str(a.get("cause") or meta["cause"])
-                cause_occ[cause_k] = cause_occ.get(cause_k, 0) + cnt
-                total_adj_occurrences += cnt
-                entry = adj_type_agg.get(atype)
-                if entry is None:
-                    entry = {
-                        "type": atype,
-                        "label": str(a.get("label") or meta["label"]),
-                        "cause": cause_k,
-                        "cause_label": transcript.CAUSE_LABELS.get(cause_k, "Modelo"),
-                        "tip": meta["tip"],
-                        "count": 0,
-                        "tasks_affected": 0,
-                        "sample_hints": [],
-                    }
-                    adj_type_agg[atype] = entry
-                entry["count"] = int(entry["count"]) + cnt
-                if atype not in seen_types_in_task:
-                    entry["tasks_affected"] = int(entry["tasks_affected"]) + 1
-                    seen_types_in_task.add(atype)
-                hint_s = str(a.get("hint") or "").strip()
-                hints_list = entry["sample_hints"]
-                if hint_s and isinstance(hints_list, list) and hint_s not in hints_list and len(hints_list) < 2:
-                    hints_list.append(hint_s)
-
-        top_adj_types = sorted(
-            adj_type_agg.values(),
-            key=lambda x: (-int(x["count"]), -int(x["tasks_affected"])),
-        )[:8]
-        for item in top_adj_types:
-            item["pct_of_adjusted"] = (
-                round((int(item["tasks_affected"]) / adjusted_task_count) * 100.0, 1)
-                if adjusted_task_count > 0
-                else 0.0
-            )
-            item["pct_of_occurrences"] = (
-                round((int(item["count"]) / total_adj_occurrences) * 100.0, 1)
-                if total_adj_occurrences > 0
-                else 0.0
-            )
-        by_cause = [
-            {
-                "cause": ck,
-                "label": transcript.CAUSE_LABELS.get(ck, ck),
-                "count": cnt,
-                "pct": round((cnt / total_adj_occurrences) * 100.0, 1) if total_adj_occurrences > 0 else 0.0,
-            }
-            for ck, cnt in sorted(cause_occ.items(), key=lambda kv: -kv[1])
-            if cnt > 0
-        ]
-        adjustment_insights = {
-            "total_adjusted_tasks": adjusted_task_count,
-            "total_occurrences": total_adj_occurrences,
-            "top_types": top_adj_types,
-            "by_cause": by_cause,
-        }
+        adjustment_insights = _aggregate_adjustment_rows(enriched, limit_types=8)
 
         return {
             "summary": {
@@ -2047,6 +1992,521 @@ def get_long_term_analytics(
         conn.close()
 
 
+def resolve_single_model_from_hierts(
+    rec: dict[str, object],
+    matrix: dict[str, object],
+    tier_filter: str = "",
+) -> dict[str, object]:
+    """Extract the highest-scoring single model from a HierTS result, unwrapping composite orch:/swarm: arms."""
+    rankings = rec.get("rankings")
+    tier_req = str(tier_filter or "").strip().upper()
+    orchestrator_alt: dict[str, object] | None = None
+    best_single: dict[str, object] | None = None
+
+    if isinstance(rankings, list):
+        for item in rankings:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("model_id") or "").strip()
+            if not mid:
+                continue
+            if orchestration.is_composite_arm(mid):
+                if orchestrator_alt is None:
+                    parsed = orchestration.parse_composite_arm(mid)
+                    if parsed and parsed.get("kind") == "orchestrator":
+                        orchestrator_alt = {
+                            "arm_id": mid,
+                            "planner_model_id": parsed["planner"],
+                            "executor_model_id": parsed["executor"],
+                            "score": float(item.get("score") or 0.0),
+                            "n_obs": int(item.get("n_obs") or 0),
+                            "label": orchestration.format_orchestrator_label(mid),
+                        }
+                continue
+            spec = pricing.resolve_model(mid, matrix)
+            item_tier = str(item.get("tier") or spec.tier or "T2").upper()
+            if tier_req and item_tier != tier_req:
+                continue
+            if best_single is None:
+                best_single = {
+                    "model_id": spec.model_id or mid,
+                    "tier": item_tier,
+                    "pool": str(item.get("pool") or spec.pool or "gemini"),
+                    "score": float(item.get("score") or 0.0),
+                    "n_obs": int(item.get("n_obs") or 0),
+                }
+
+    if best_single is None:
+        raw_rec_id = str(rec.get("recommended_model_id") or "").strip()
+        if raw_rec_id and not orchestration.is_composite_arm(raw_rec_id):
+            spec = pricing.resolve_model(raw_rec_id, matrix)
+            if not tier_req or spec.tier.upper() == tier_req:
+                best_single = {
+                    "model_id": spec.model_id or raw_rec_id,
+                    "tier": spec.tier,
+                    "pool": spec.pool,
+                    "score": float(rec.get("confidence") or 0.0),
+                    "n_obs": int(rec.get("n_obs") or 0),
+                }
+        elif raw_rec_id and orchestration.is_composite_arm(raw_rec_id) and orchestrator_alt is None:
+            parsed = orchestration.parse_composite_arm(raw_rec_id)
+            if parsed and parsed.get("kind") == "orchestrator":
+                orchestrator_alt = {
+                    "arm_id": raw_rec_id,
+                    "planner_model_id": parsed["planner"],
+                    "executor_model_id": parsed["executor"],
+                    "score": float(rec.get("confidence") or 0.0),
+                    "n_obs": int(rec.get("n_obs") or 0),
+                    "label": orchestration.format_orchestrator_label(raw_rec_id),
+                }
+
+    if best_single is None:
+        tiers_cfg = matrix.get("tiers") if isinstance(matrix.get("tiers"), dict) else {}
+        fallback_tier = tier_req if tier_req in ("T1", "T2", "T3", "T4") else str(rec.get("recommended_tier") or "T2").upper()
+        t_entry = tiers_cfg.get(fallback_tier) if isinstance(tiers_cfg, dict) else {}
+        fb_mid = str(t_entry.get("primary") or "gemini-4-neon-low") if isinstance(t_entry, dict) else "gemini-4-neon-low"
+        spec = pricing.resolve_model(fb_mid, matrix)
+        best_single = {
+            "model_id": spec.model_id or fb_mid,
+            "tier": spec.tier,
+            "pool": spec.pool,
+            "score": 0.0,
+            "n_obs": 0,
+        }
+
+    return {
+        "mode": str(rec.get("mode") or "prior"),
+        "maturity": str(rec.get("maturity") or "learning"),
+        "recommended_model_id": best_single["model_id"],
+        "recommended_tier": best_single["tier"],
+        "recommended_pool": best_single["pool"],
+        "confidence": float(rec.get("confidence") or 0.0),
+        "n_obs": int(best_single.get("n_obs") or rec.get("n_obs") or 0),
+        "estimated_quota_5h_per_turn_pct": float(rec.get("estimated_quota_5h_per_turn_pct") or 0.0),
+        "estimated_savings_pct": float(rec.get("estimated_savings_pct") or 0.0),
+        "orchestrator_alternative": orchestrator_alt,
+    }
+
+
+def _aggregate_adjustment_rows(
+    rows: list[dict[str, object]],
+    *,
+    limit_types: int = 8,
+) -> dict[str, object]:
+    adj_type_agg: dict[str, dict[str, object]] = {}
+    cause_occ: dict[str, int] = {"model": 0, "instruction": 0, "environment": 0, "infra": 0}
+    adjusted_task_count = 0
+    total_adj_occurrences = 0
+    for row in rows:
+        adjs = row.get("adjustments")
+        if not isinstance(adjs, list) or not adjs:
+            continue
+        adjusted_task_count += 1
+        seen_types_in_task: set[str] = set()
+        for a in adjs:
+            if not isinstance(a, dict):
+                continue
+            atype = str(a.get("type") or "tool_error_other")
+            cnt = max(1, int(a.get("count") or 1))
+            meta = transcript.ADJUSTMENT_CATALOG.get(
+                atype, transcript.ADJUSTMENT_CATALOG["tool_error_other"]
+            )
+            cause_k = str(a.get("cause") or meta["cause"])
+            cause_occ[cause_k] = cause_occ.get(cause_k, 0) + cnt
+            total_adj_occurrences += cnt
+            entry = adj_type_agg.get(atype)
+            if entry is None:
+                entry = {
+                    "type": atype,
+                    "label": str(a.get("label") or meta["label"]),
+                    "cause": cause_k,
+                    "cause_label": transcript.CAUSE_LABELS.get(cause_k, "Modelo"),
+                    "tip": meta["tip"],
+                    "count": 0,
+                    "tasks_affected": 0,
+                    "sample_hints": [],
+                }
+                adj_type_agg[atype] = entry
+            entry["count"] = int(entry["count"]) + cnt
+            if atype not in seen_types_in_task:
+                entry["tasks_affected"] = int(entry["tasks_affected"]) + 1
+                seen_types_in_task.add(atype)
+            hint_s = str(a.get("hint") or "").strip()
+            hints_list = entry["sample_hints"]
+            if hint_s and isinstance(hints_list, list) and hint_s not in hints_list and len(hints_list) < 2:
+                hints_list.append(hint_s)
+
+    sorted_all = sorted(
+        adj_type_agg.values(),
+        key=lambda x: (-int(x["count"]), -int(x["tasks_affected"])),
+    )
+    for item in sorted_all:
+        item["pct_of_adjusted"] = (
+            round((int(item["tasks_affected"]) / adjusted_task_count) * 100.0, 1)
+            if adjusted_task_count > 0
+            else 0.0
+        )
+        item["pct_of_occurrences"] = (
+            round((int(item["count"]) / total_adj_occurrences) * 100.0, 1)
+            if total_adj_occurrences > 0
+            else 0.0
+        )
+
+    top_adj_types = sorted_all[: max(1, int(limit_types))]
+    by_cause = [
+        {
+            "cause": ck,
+            "label": transcript.CAUSE_LABELS.get(ck, ck),
+            "count": cnt,
+            "pct": round((cnt / total_adj_occurrences) * 100.0, 1) if total_adj_occurrences > 0 else 0.0,
+        }
+        for ck, cnt in sorted(cause_occ.items(), key=lambda kv: -kv[1])
+        if cnt > 0
+    ]
+    return {
+        "total_adjusted_tasks": adjusted_task_count,
+        "total_occurrences": total_adj_occurrences,
+        "top_types": top_adj_types,
+        "by_cause": by_cause,
+        "instruction_guardrails": [x for x in sorted_all if x["cause"] == "instruction"][:limit_types],
+        "model_warnings": [x for x in sorted_all if x["cause"] == "model"][:limit_types],
+        "non_prompt_counts": {
+            "environment": int(cause_occ.get("environment", 0)),
+            "infra": int(cause_occ.get("infra", 0)),
+        },
+    }
+
+
+def compute_adjustment_insights(
+    conn: sqlite3.Connection,
+    *,
+    project_name: str = "",
+    period: str = "30d",
+    limit_types: int = 8,
+) -> dict[str, object]:
+    """Query adjustments for a project (falling back to global if sparse/missing)."""
+    days_map = {"7d": 7, "14d": 14, "30d": 30, "60d": 60, "90d": 90}
+    days = days_map.get(str(period or "30d").lower(), 30)
+    since_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+    def _fetch_rows(proj: str) -> list[dict[str, object]]:
+        if proj:
+            sql = """
+                SELECT t.extra_json
+                FROM tasks t
+                LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+                WHERE COALESCE(s.is_subagent, 0) = 0
+                  AND t.project_name = ?
+                  AND t.started_at >= ?
+                  AND COALESCE(t.extra_json, '') != ''
+            """
+            raw_rows = conn.execute(sql, (proj, since_iso)).fetchall()
+        else:
+            sql = """
+                SELECT t.extra_json
+                FROM tasks t
+                LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+                WHERE COALESCE(s.is_subagent, 0) = 0
+                  AND t.started_at >= ?
+                  AND COALESCE(t.extra_json, '') != ''
+            """
+            raw_rows = conn.execute(sql, (since_iso,)).fetchall()
+        parsed_rows: list[dict[str, object]] = []
+        for r in raw_rows:
+            try:
+                extra = json.loads(str(r["extra_json"] or "{}"))
+                adjs = extra.get("adjustments") if isinstance(extra, dict) else None
+                if isinstance(adjs, list) and adjs:
+                    parsed_rows.append({"adjustments": adjs})
+            except (json.JSONDecodeError, TypeError, ValueError):
+                continue
+        return parsed_rows
+
+    scope = "global"
+    proj_clean = str(project_name or "").strip()
+    rows: list[dict[str, object]] = []
+    if proj_clean:
+        rows = _fetch_rows(proj_clean)
+        if rows:
+            scope = "project"
+        else:
+            rows = _fetch_rows("")
+            scope = "global_fallback"
+    else:
+        rows = _fetch_rows("")
+
+    agg = _aggregate_adjustment_rows(rows, limit_types=limit_types)
+    agg["scope"] = scope
+    agg["project_name"] = proj_clean
+    agg["period"] = period
+    return agg
+
+
+def _category_to_archetype_map() -> dict[str, str]:
+    return {
+        "plan": "plan_design",
+        "review": "plan_design",
+        "code_edit": "backend_logic",
+        "debug": "debug_fix",
+        "refactor": "backend_logic",
+        "ops": "deploy_infra",
+        "research": "plan_design",
+        "chat": "test_verify",
+    }
+
+
+def get_enriched_model_matrix(
+    payload: dict[str, object],
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, object]:
+    """Return active model matrix enriched with live empirical telemetry, context rot ceilings, and HierTS winners."""
+    db.init_db(db_path)
+    cfg = settings.load_settings(settings_path)
+    matrix = pricing.load_matrix()
+    include_legacy = bool(payload.get("include_legacy", False))
+    days = max(1, min(365, int(payload.get("days") or 60)))
+    since_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    lambda_profile = str(payload.get("lambda_profile") or cfg.get("lambdaProfile") or "balanced")
+
+    conn = db.connect(db_path)
+    try:
+        # 1. Empirical SQL aggregates per model_id
+        sql_rows = conn.execute(
+            """
+            SELECT
+                t.model_id AS model_id,
+                COUNT(*) AS tasks_observed,
+                ROUND(AVG(CASE WHEN COALESCE(t.tool_error_count, 0) = 0 THEN 100.0 ELSE 0.0 END), 1) AS first_pass_rate_pct,
+                ROUND(AVG(COALESCE(t.quota_pct_delta, 0.0)), 3) AS avg_quota_5h_pct,
+                ROUND(AVG(COALESCE(t.usd_equivalent, 0.0)), 4) AS avg_cost_usd
+            FROM tasks t
+            LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
+            WHERE COALESCE(s.is_subagent, 0) = 0
+              AND t.started_at >= ?
+            GROUP BY t.model_id
+            """,
+            (since_iso,),
+        ).fetchall()
+        emp_by_model: dict[str, dict[str, object]] = {}
+        for r in sql_rows:
+            mid = str(r["model_id"] or "").strip().lower()
+            if not mid:
+                continue
+            emp_by_model[mid] = {
+                "tasks_observed": int(r["tasks_observed"] or 0),
+                "first_pass_rate_pct": float(r["first_pass_rate_pct"] or 0.0),
+                "avg_quota_5h_pct": float(r["avg_quota_5h_pct"] or 0.0),
+                "avg_cost_usd": float(r["avg_cost_usd"] or 0.0),
+            }
+
+        # 2. Context rot safe ceilings per model
+        rot_ceilings: dict[str, int | None] = {}
+        try:
+            rot_data = diagnostics.compute_context_rot_curves(conn, days=days)
+            for item in rot_data.get("curves", []) if isinstance(rot_data, dict) else []:
+                if isinstance(item, dict) and item.get("model_id"):
+                    rot_ceilings[str(item["model_id"]).lower()] = item.get("safe_ceiling_tokens")
+        except Exception:
+            pass
+
+        # 3. Live HierTS winners across all 8 canonical categories
+        winners_by_model: dict[str, list[str]] = {}
+        for cat in taxonomy.CANONICAL_CATEGORIES:
+            rec = bandit.recommend_hierarchical(
+                conn,
+                matrix=matrix,
+                scope_level="task_category",
+                scope_key=cat,
+                context_tokens=50_000,
+                lambda_profile=lambda_profile,
+            )
+            resolved = resolve_single_model_from_hierts(rec, matrix)
+            w_mid = str(resolved["recommended_model_id"]).lower()
+            winners_by_model.setdefault(w_mid, []).append(cat)
+
+        # 4. Build enriched models list
+        models_raw = matrix.get("models") if isinstance(matrix.get("models"), dict) else {}
+        enriched_models: list[dict[str, object]] = []
+        for mid, entry in models_raw.items():
+            if not isinstance(entry, dict):
+                continue
+            status = str(entry.get("status") or "active").lower()
+            if not include_legacy and status in ("legacy", "deprecated"):
+                continue
+            mid_l = str(mid).lower()
+            emp = emp_by_model.get(mid_l, {})
+            enriched_models.append(
+                {
+                    "model_id": str(mid),
+                    "display_name": str(entry.get("display_name") or mid),
+                    "model_family": str(entry.get("model_family") or ""),
+                    "effort": str(entry.get("effort") or "medium"),
+                    "tier": str(entry.get("tier") or "T2"),
+                    "pool": str(entry.get("pool") or _infer_pool(str(mid))),
+                    "input_per_1m": float(entry.get("input_per_1m") or 0.0),
+                    "cached_per_1m": float(entry.get("cached_per_1m") or 0.0),
+                    "output_per_1m": float(entry.get("output_per_1m") or 0.0),
+                    "context_window": int(entry.get("context_window") or 0),
+                    "status": status,
+                    "pareto_dominated": bool(entry.get("pareto_dominated", False)),
+                    "empirical": {
+                        "tasks_observed": int(emp.get("tasks_observed") or 0),
+                        "first_pass_rate_pct": float(emp.get("first_pass_rate_pct") or 0.0),
+                        "avg_quota_5h_pct": float(emp.get("avg_quota_5h_pct") or 0.0),
+                        "avg_cost_usd": float(emp.get("avg_cost_usd") or 0.0),
+                        "empirical_safe_ceiling_tokens": rot_ceilings.get(mid_l),
+                        "bandit_winning_categories": winners_by_model.get(mid_l, []),
+                    },
+                }
+            )
+
+        # 5. Build tiers_comparison T1..T4
+        tiers_raw = matrix.get("tiers") if isinstance(matrix.get("tiers"), dict) else {}
+        tiers_comparison: dict[str, dict[str, object]] = {}
+        for t_key in ("T1", "T2", "T3", "T4"):
+            t_cfg = tiers_raw.get(t_key) if isinstance(tiers_raw.get(t_key), dict) else {}
+            p_mid = str(t_cfg.get("primary") or "")
+            p_emp = emp_by_model.get(p_mid.lower(), {})
+            tiers_comparison[t_key] = {
+                "role": str(t_cfg.get("role") or ""),
+                "primary": p_mid,
+                "escalation": list(t_cfg.get("escalation") or []),
+                "primary_empirical": {
+                    "tasks_observed": int(p_emp.get("tasks_observed") or 0),
+                    "first_pass_rate_pct": float(p_emp.get("first_pass_rate_pct") or 0.0),
+                    "avg_quota_5h_pct": float(p_emp.get("avg_quota_5h_pct") or 0.0),
+                    "avg_cost_usd": float(p_emp.get("avg_cost_usd") or 0.0),
+                },
+            }
+
+        health = pricing.check_matrix_health(matrix)
+        return {
+            "source": health["source"],
+            "health": health,
+            "days": days,
+            "models": enriched_models,
+            "tiers_comparison": tiers_comparison,
+            "refresh_prompt": pricing.build_refresh_models_prompt(),
+        }
+    finally:
+        conn.close()
+
+
+def get_planning_context(
+    payload: dict[str, object],
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, object]:
+    """1-shot unified planning payload combining HierTS, Viterbi DP, adjustments, friction, context rot & quota."""
+    db.init_db(db_path)
+    cfg = settings.load_settings(settings_path)
+    matrix = pricing.load_matrix()
+
+    project_name = str(payload.get("project_name") or "").strip()
+    lambda_profile = str(payload.get("lambda_profile") or cfg.get("lambdaProfile") or "balanced").strip().lower()
+    pool_pref = str(payload.get("pool_preference") or cfg.get("poolPreference") or "gemini_first").strip().lower()
+    current_model_id = str(payload.get("current_model_id") or "").strip()
+    context_tokens = max(0, int(payload.get("context_tokens") or 0))
+    days = max(1, min(180, int(payload.get("days") or 30)))
+
+    raw_cats = payload.get("categories")
+    if isinstance(raw_cats, list) and raw_cats:
+        categories = [str(c).strip().lower() for c in raw_cats if str(c).strip()]
+    else:
+        categories = list(taxonomy.CANONICAL_CATEGORIES)
+
+    raw_steps = payload.get("steps")
+    steps: list[dict[str, object]] = raw_steps if isinstance(raw_steps, list) else []
+
+    conn = db.connect(db_path)
+    try:
+        routing_by_category: dict[str, dict[str, object]] = {}
+        hierts_winners: dict[str, str] = {}
+        for cat in categories:
+            rec = bandit.recommend_hierarchical(
+                conn,
+                matrix=matrix,
+                scope_level="task_category",
+                scope_key=cat,
+                context_tokens=context_tokens or 50_000,
+                lambda_profile=lambda_profile,
+            )
+            resolved = resolve_single_model_from_hierts(rec, matrix)
+            routing_by_category[cat] = resolved
+            hierts_winners[cat] = str(resolved["recommended_model_id"])
+
+        viterbi_plan: dict[str, object] | None = None
+        if steps:
+            viterbi_plan = decision_engine.optimize_checklist_models(
+                conn,
+                matrix,
+                steps,
+                current_model_id=current_model_id,
+                context_tokens=context_tokens,
+                pool_preference=pool_pref,
+                lambda_profile=lambda_profile,
+                hierts_winners=hierts_winners,
+            )
+
+        adj_insights = compute_adjustment_insights(
+            conn,
+            project_name=project_name,
+            period=f"{days}d",
+            limit_types=8,
+        )
+
+        repo_friction: list[dict[str, object]] = []
+        try:
+            hm = diagnostics.compute_repo_friction_heatmap(conn, days=days, project_name=project_name or None)
+            if isinstance(hm, dict):
+                repo_friction = list(hm.get("hotspots") or hm.get("files") or [])[:10]
+        except Exception:
+            pass
+
+        rot_ceilings: list[dict[str, object]] = []
+        try:
+            rot = diagnostics.compute_context_rot_curves(conn, days=days)
+            if isinstance(rot, dict):
+                rot_ceilings = list(rot.get("curves") or [])
+        except Exception:
+            pass
+
+        quota_headroom: dict[str, object] = {}
+        try:
+            quota_headroom = predictor.compute_quota_forecast(conn, cfg)
+        except Exception:
+            pass
+
+        return {
+            "engine": "unified_hierts_viterbi",
+            "project_name": project_name,
+            "lambda_profile": lambda_profile,
+            "pool_preference": pool_pref,
+            "routing_by_category": routing_by_category,
+            "viterbi_plan": viterbi_plan,
+            "adjustment_insights": adj_insights,
+            "repo_friction_hotspots": repo_friction,
+            "context_rot_ceilings": rot_ceilings,
+            "quota_headroom": quota_headroom,
+            "matrix_health": pricing.check_matrix_health(matrix),
+        }
+    finally:
+        conn.close()
+
+
+def handle_update_model_matrix(payload: dict[str, object]) -> dict[str, object]:
+    matrix_payload = payload.get("matrix") or payload.get("matrix_payload")
+    if not isinstance(matrix_payload, dict):
+        return {"ok": False, "errors": ["matrix payload must be a JSON object"], "warnings": []}
+    md_summary = str(payload.get("markdown_summary") or "")
+    return pricing.save_user_matrix(matrix_payload, markdown_summary=md_summary)
+
+
+def handle_reset_model_matrix(_payload: dict[str, object] | None = None) -> dict[str, object]:
+    return pricing.reset_user_matrix()
+
+
 def get_routing_profile(
     payload: dict[str, object],
     db_path: Path | None = None,
@@ -2061,27 +2521,21 @@ def get_routing_profile(
 
     conn = db.connect(db_path)
     try:
-        archetypes = ("plan", "review", "code_edit", "debug", "refactor", "ops", "research", "chat")
-        by_archetype: dict[str, dict[str, object]] = {}
-        for arch in archetypes:
-            rec = bandit.recommend_model(
+        by_category: dict[str, dict[str, object]] = {}
+        for cat in taxonomy.CANONICAL_CATEGORIES:
+            rec = bandit.recommend_hierarchical(
                 conn,
-                task_archetype=arch,
-                context_tokens=50_000,
                 matrix=matrix,
+                scope_level="task_category",
+                scope_key=cat,
+                context_tokens=50_000,
                 lambda_profile=lambda_profile,
-                rng_seed=42,
             )
-            by_archetype[arch] = {
-                "mode": rec["mode"],
-                "maturity": rec.get("maturity", "learning"),
-                "recommended_tier": rec["recommended_tier"],
-                "recommended_model_id": rec["recommended_model_id"],
-                "recommended_pool": rec.get("recommended_pool", "gemini"),
-                "confidence": rec.get("confidence", 0.0),
-                "estimated_quota_5h_per_turn_pct": rec.get("estimated_quota_5h_per_turn_pct", 0.0),
-                "estimated_savings_pct": rec.get("estimated_savings_pct", 0.0),
-            }
+            by_category[cat] = resolve_single_model_from_hierts(rec, matrix)
+
+        by_archetype: dict[str, dict[str, object]] = {}
+        for arch, cat in _category_to_archetype_map().items():
+            by_archetype[arch] = dict(by_category[cat])
 
         project_insights: dict[str, object] = {}
         if project_name:
@@ -2109,6 +2563,7 @@ def get_routing_profile(
 
         return {
             "lambda_profile": lambda_profile,
+            "by_category": by_category,
             "by_archetype": by_archetype,
             "project_insights": project_insights,
             "model_matrix_health": pricing.check_matrix_health(matrix),
@@ -2464,6 +2919,14 @@ def _dispatch_query(cmd: str, payload: dict[str, object]) -> object:
         return get_long_term_analytics(payload)
     if cmd == "routing-profile":
         return get_routing_profile(payload)
+    if cmd == "model-matrix":
+        return get_enriched_model_matrix(payload)
+    if cmd == "model-matrix-reset":
+        return handle_reset_model_matrix(payload)
+    if cmd == "model-matrix-update":
+        return handle_update_model_matrix(payload)
+    if cmd == "planning-context":
+        return get_planning_context(payload)
     if cmd == "resolve-quota-anomaly":
         return handle_resolve_quota_anomaly(payload)
     if cmd == "task-feedback":

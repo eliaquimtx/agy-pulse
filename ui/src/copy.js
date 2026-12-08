@@ -59,6 +59,30 @@
     qualidade: 'Máxima qualidade',
   };
 
+  const CATEGORY_LABELS = {
+    plan_design: 'Planejamento',
+    ui_frontend: 'Interface / Frontend',
+    backend_logic: 'Backend / Lógica',
+    debug_fix: 'Correção de bugs',
+    db_schema: 'Banco / Schema',
+    test_verify: 'Testes e QA',
+    deploy_infra: 'Infra / Deploy',
+    docs_copy: 'Documentação',
+    code_review: 'Revisão de código',
+    research_explore: 'Pesquisa',
+    general: 'Uso geral',
+  };
+
+  function humanizeCategory(key) {
+    const k = String(key || '').trim().toLowerCase();
+    if (!k) return 'Uso geral';
+    if (CATEGORY_LABELS[k]) return CATEGORY_LABELS[k];
+    if (ARCHETYPE_LABELS[k]) return ARCHETYPE_LABELS[k];
+    return k
+      .replace(/[_-]+/g, ' ')
+      .replace(/\b\w/g, (m) => m.toUpperCase());
+  }
+
   function humanizeArchetype(key) {
     const k = String(key || '').trim().toLowerCase();
     if (!k) return 'Uso geral';
@@ -579,34 +603,100 @@
       why: 'Mostra de relance se um modelo caro realmente acerta mais — ou se existe um mais barato na linha pontilhada (fronteira ideal) que entrega quase o mesmo resultado.',
       how: 'Busque pontos no canto superior esquerdo (Zona ideal). Passe o mouse ou clique em um ponto para comparar com o recomendado, filtre pela legenda ou alterne entre Zoom e escala 0–100%.',
     },
+    matrix_tier_T1: {
+      title: 'Tier T1 · Máxima precisão',
+      what: 'Nível reservado para decisões de alto impacto: arquitetura, planos complexos, revisões finais e bugs difíceis de causa-raiz.',
+      why: 'Garante maior taxa de acerto de primeira onde um erro custaria caro em retrabalho.',
+      how: 'O nome em destaque é o modelo padrão do catálogo; abaixo você vê a taxa real de acerto e cota 5h no seu histórico.',
+    },
+    matrix_tier_T2: {
+      title: 'Tier T2 · Equilibrado',
+      what: 'Nível principal para o dia a dia: implementação de features, edição cirúrgica de código, refatoração e depuração comum.',
+      why: 'Entrega o melhor equilíbrio entre qualidade técnica e consumo de cota na maioria das tarefas.',
+      how: 'Se o seu histórico indicar um modelo mais leve com acerto igual ou maior, o aviso de preferência aparece logo abaixo.',
+    },
+    matrix_tier_T3: {
+      title: 'Tier T3 · Econômico rápido',
+      what: 'Nível otimizado para alto volume: ajustes diretos, tarefas bem definidas, testes repetitivos e entregas rápidas.',
+      why: 'Consome uma fração da cota de 5h mantendo alta velocidade de resposta.',
+      how: 'Ideal para maximizar quantas tarefas cabem em cada ciclo de 5 horas sem comprometer entregas simples.',
+    },
+    matrix_tier_T4: {
+      title: 'Tier T4 · Ultra leve / Auxiliar',
+      what: 'Nível mais barato para subagentes de leitura, buscas amplas no repositório, resumos e checagens mecânicas.',
+      why: 'Mantém o chat principal limpo e poupa a cota nobre para decisões complexas.',
+      how: 'Deixe subagentes de exploração neste nível para reduzir o custo total da sessão.',
+    },
+    matrix_tier_divergence: {
+      title: 'Preferência do seu histórico vs. Catálogo padrão',
+      what: 'O card mostra o modelo padrão do catálogo (Prior), mas o roteador local comparou suas tarefas reais e encontrou outro modelo com melhor relação entre acerto de primeira e gasto de cota nessas categorias.',
+      why: 'Cada projeto e estilo de trabalho responde diferente: quando você já tem histórico suficiente, o aprendizado local supera a recomendação genérica.',
+      how: 'Nas categorias listadas, o Agy Pulse prioriza automaticamente o modelo vencedor no seu histórico ao recomendar ou planejar.',
+    },
+    matrix_tab_active: {
+      title: 'Sub-aba · Ativos',
+      what: 'Modelos atualmente recomendados para uso no dia a dia (exclui modelos obsoletos e os superados por alternativas melhores).',
+      why: 'Mantém a tabela limpa focada apenas nas opções que valem a pena escolher hoje.',
+      how: 'Use esta visão como referência principal ao comparar custo e desempenho real.',
+    },
+    matrix_tab_pareto: {
+      title: 'Sub-aba · Pareto-dominados',
+      what: 'Modelos que, segundo benchmarks ou custo, são superados por outra opção igualmente boa ou melhor custando menos.',
+      why: 'Ajuda a identificar onde você pode estar pagando mais cota sem ganhar precisão real.',
+      how: 'Consulte esta aba apenas para entender por que determinado modelo saiu da lista ativa principal.',
+    },
+    matrix_tab_restricted: {
+      title: 'Sub-aba · Pool restrito',
+      what: 'Modelos ligados a pools secundários ou com cota separada/mais apertada (como Claude e OpenAI).',
+      why: 'Usar modelos de outro pool não consome a barra principal do Gemini, mas exige atenção ao limite próprio desse pool.',
+      how: 'Útil para comparar alternativas quando você quer alternar pools ou preservar a barra do Gemini.',
+    },
+    matrix_tab_legacy: {
+      title: 'Sub-aba · Sunset / Legado',
+      what: 'Versões antigas, descontinuadas ou em processo de encerramento (sunset) mantidas apenas para histórico.',
+      why: 'Evita recomendar modelos ultrapassados preservando os dados de tarefas antigas que você rodou neles.',
+      how: 'Se ainda usar algum modelo desta lista em scripts ou ajustes, considere migrar para um modelo da aba Ativos.',
+    },
+    th_matrix_model: {
+      title: 'Modelo / Família',
+      what: 'Nome legível do modelo, identificador técnico usado na API/IDE e nível de esforço de raciocínio (low, medium, high, xhigh).',
+      why: 'O mesmo modelo base pode ter perfis de esforço diferentes com custo e profundidade distintos.',
+      how: 'Use a busca acima para filtrar rapidamente por nome, família (Gemini, Claude, GPT) ou pool.',
+    },
     th_matrix_prior: {
-      title: 'Prior (Catálogo / Benchmarks)',
-      what: 'Posição inicial do modelo baseada em benchmarks públicos, preço por milhão de tokens e regras da matriz.',
-      why: 'Serve de ponto de partida enquanto o seu histórico pessoal ainda tem poucas amostras.',
-      how: 'Compare com o desempenho real ao lado para ver se o modelo performa acima ou abaixo do esperado no seu fluxo.',
+      title: 'Tier / Pool (Catálogo)',
+      what: 'Classificação inicial do modelo (T1 a T4) e qual pool de cota ele consome (gemini ou claude_gpt).',
+      why: 'Define o papel esperado do modelo enquanto o seu histórico pessoal ainda tem poucas amostras e mostra qual barra de cota será usada.',
+      how: 'Compare com a coluna Desempenho Real para ver se o modelo performa acima ou abaixo do tier esperado.',
     },
     th_matrix_real: {
       title: 'Desempenho Real (Telemetria)',
-      what: 'Taxa de acerto de primeira, custo médio por tarefa e número de tarefas observadas no seu histórico local.',
-      why: 'Mostra o comportamento real do modelo nos seus repositórios, que tem peso crescente conforme as amostras acumulam.',
-      how: 'Modelos com mais amostras têm recomendação mais confiável pelo bandit contextual.',
+      what: 'Taxa de acerto de primeira, gasto médio da cota de 5h, quantidade de tarefas observadas e categorias onde este modelo lidera no seu histórico.',
+      why: 'Mostra o comportamento real nos seus projetos, que ganha peso crescente sobre o catálogo padrão conforme você trabalha.',
+      how: 'Modelos com mais amostras e selo "Líder em" são escolhas comprovadas pelo seu próprio uso.',
+    },
+    th_matrix_ceiling: {
+      title: 'Teto Seguro de Contexto',
+      what: 'Limite seguro de tokens no chat antes de o modelo começar a perder qualidade (context rot) — medido no seu histórico ("tok") ou pela janela nominal ("janela").',
+      why: 'Mesmo modelos com janela de 1M costumam degradar bem antes; respeitar o teto seguro reduz retrabalho e gasto de cota.',
+      how: 'Quando um chat se aproximar deste limite, use /compact ou abra um novo chat.',
     },
     th_matrix_status: {
       title: 'Status na Matriz',
-      what: 'Classificação operacional do modelo: Ativo, Pareto-dominado, Pool restrito ou Sunset / Legado.',
-      why: 'Evita gastar cota em modelos obsoletos ou dominados por alternativas mais baratas e igualmente precisas.',
-      how: 'Use os filtros acima da tabela para inspecionar modelos fora da lista ativa padrão.',
+      what: 'Situação operacional do modelo no catálogo: Ativo, Pareto-dominado ou Legado.',
+      why: 'Evita gastar cota em modelos obsoletos ou dominados por alternativas mais econômicas e igualmente precisas.',
+      how: 'Alterne entre as sub-abas acima da tabela para explorar cada grupo separadamente.',
     },
     th_matrix_cost: {
-      title: 'Preço API (Entrada / Saída)',
-      what: 'Custo de referência por 1M de tokens de entrada e saída (USD) usado para estimar o custo equivalente.',
-      why: 'Permite comparar o peso relativo de cada modelo mesmo em planos por assinatura.',
-      how: 'Use "Sincronizar Preços" para atualizar valores sem perder calibrações ou notas da matriz.',
+      title: 'Preço API (Entrada / Saída / Cache)',
+      what: 'Tarifa de referência em dólar por 1 milhão de tokens de entrada, saída e leitura de cache.',
+      why: 'Permite comparar o peso real entre modelos mesmo em planos por assinatura, já que a cota acompanha o custo computacional.',
+      how: 'Use "Sincronizar Preços" para atualizar as tarifas por provedor sem perder seu histórico.',
     },
     th_matrix_aa: {
       title: 'Intelligence Index e Custo por Tarefa',
-      what: 'Combina o Intelligence Index da API gratuita do Artificial Analysis (quando configurada) com o valor médio por tarefa (real da telemetria local ou estimativa de referência API).',
-      why: 'Permite comparar qualidade geral versus custo real por tarefa resolvida, e não apenas preço bruto por token.',
+      what: 'Combina o Intelligence Index (e Coding Index) da API gratuita do Artificial Analysis com o custo médio por tarefa (real do seu histórico ou estimativa de referência).',
+      why: 'Permite comparar inteligência geral versus quanto cada tarefa resolvida custa de verdade, além do preço bruto por token.',
       how: 'Clique em "Benchmarks AA" para informar sua API key gratuita do artificialanalysis.ai e preencher os índices.',
     },
   };
@@ -630,7 +720,10 @@
         'th_model', 'th_profile', 'th_cost_typical', 'th_cost_p85', 'th_first_pass',
         'th_verdict', 'th_quota_per_task', 'th_yield_5h', 'th_pool', 'th_runway_now',
         'th_runway_proj', 'th_breach_risk', 'th_cost_est', 'th_impact_5h',
-        'th_matrix_prior', 'th_matrix_real', 'th_matrix_status', 'th_matrix_cost', 'th_matrix_aa',
+        'matrix_tier_T1', 'matrix_tier_T2', 'matrix_tier_T3', 'matrix_tier_T4', 'matrix_tier_divergence',
+        'matrix_tab_active', 'matrix_tab_pareto', 'matrix_tab_restricted', 'matrix_tab_legacy',
+        'th_matrix_model', 'th_matrix_prior', 'th_matrix_cost', 'th_matrix_aa',
+        'th_matrix_real', 'th_matrix_ceiling', 'th_matrix_status',
       ],
     },
     {
@@ -665,6 +758,7 @@
     TAB_MIGRATION,
     TOOLTIPS,
     TOOLTIP_GROUPS,
+    humanizeCategory,
     humanizeArchetype,
     humanizeTier,
     humanizeLambda,

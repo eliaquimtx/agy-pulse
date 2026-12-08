@@ -65,6 +65,30 @@
     qualidade: 'Máxima qualidade',
   };
 
+  const CATEGORY_LABELS = {
+    plan_design: 'Planejamento',
+    ui_frontend: 'Interface / Frontend',
+    backend_logic: 'Backend / Lógica',
+    debug_fix: 'Correção de bugs',
+    db_schema: 'Banco / Schema',
+    test_verify: 'Testes e QA',
+    deploy_infra: 'Infra / Deploy',
+    docs_copy: 'Documentação',
+    code_review: 'Revisão de código',
+    research_explore: 'Pesquisa',
+    general: 'Uso geral',
+  };
+
+  function humanizeCategory(key) {
+    const k = String(key || '').trim().toLowerCase();
+    if (!k) return 'Uso geral';
+    if (CATEGORY_LABELS[k]) return CATEGORY_LABELS[k];
+    if (ARCHETYPE_LABELS[k]) return ARCHETYPE_LABELS[k];
+    return k
+      .replace(/[_-]+/g, ' ')
+      .replace(/\b\w/g, (m) => m.toUpperCase());
+  }
+
   function humanizeArchetype(key) {
     const k = String(key || '').trim().toLowerCase();
     if (!k) return 'Uso geral';
@@ -585,34 +609,100 @@
       why: 'Mostra de relance se um modelo caro realmente acerta mais — ou se existe um mais barato na linha pontilhada (fronteira ideal) que entrega quase o mesmo resultado.',
       how: 'Busque pontos no canto superior esquerdo (Zona ideal). Passe o mouse ou clique em um ponto para comparar com o recomendado, filtre pela legenda ou alterne entre Zoom e escala 0–100%.',
     },
+    matrix_tier_T1: {
+      title: 'Tier T1 · Máxima precisão',
+      what: 'Nível reservado para decisões de alto impacto: arquitetura, planos complexos, revisões finais e bugs difíceis de causa-raiz.',
+      why: 'Garante maior taxa de acerto de primeira onde um erro custaria caro em retrabalho.',
+      how: 'O nome em destaque é o modelo padrão do catálogo; abaixo você vê a taxa real de acerto e cota 5h no seu histórico.',
+    },
+    matrix_tier_T2: {
+      title: 'Tier T2 · Equilibrado',
+      what: 'Nível principal para o dia a dia: implementação de features, edição cirúrgica de código, refatoração e depuração comum.',
+      why: 'Entrega o melhor equilíbrio entre qualidade técnica e consumo de cota na maioria das tarefas.',
+      how: 'Se o seu histórico indicar um modelo mais leve com acerto igual ou maior, o aviso de preferência aparece logo abaixo.',
+    },
+    matrix_tier_T3: {
+      title: 'Tier T3 · Econômico rápido',
+      what: 'Nível otimizado para alto volume: ajustes diretos, tarefas bem definidas, testes repetitivos e entregas rápidas.',
+      why: 'Consome uma fração da cota de 5h mantendo alta velocidade de resposta.',
+      how: 'Ideal para maximizar quantas tarefas cabem em cada ciclo de 5 horas sem comprometer entregas simples.',
+    },
+    matrix_tier_T4: {
+      title: 'Tier T4 · Ultra leve / Auxiliar',
+      what: 'Nível mais barato para subagentes de leitura, buscas amplas no repositório, resumos e checagens mecânicas.',
+      why: 'Mantém o chat principal limpo e poupa a cota nobre para decisões complexas.',
+      how: 'Deixe subagentes de exploração neste nível para reduzir o custo total da sessão.',
+    },
+    matrix_tier_divergence: {
+      title: 'Preferência do seu histórico vs. Catálogo padrão',
+      what: 'O card mostra o modelo padrão do catálogo (Prior), mas o roteador local comparou suas tarefas reais e encontrou outro modelo com melhor relação entre acerto de primeira e gasto de cota nessas categorias.',
+      why: 'Cada projeto e estilo de trabalho responde diferente: quando você já tem histórico suficiente, o aprendizado local supera a recomendação genérica.',
+      how: 'Nas categorias listadas, o Agy Pulse prioriza automaticamente o modelo vencedor no seu histórico ao recomendar ou planejar.',
+    },
+    matrix_tab_active: {
+      title: 'Sub-aba · Ativos',
+      what: 'Modelos atualmente recomendados para uso no dia a dia (exclui modelos obsoletos e os superados por alternativas melhores).',
+      why: 'Mantém a tabela limpa focada apenas nas opções que valem a pena escolher hoje.',
+      how: 'Use esta visão como referência principal ao comparar custo e desempenho real.',
+    },
+    matrix_tab_pareto: {
+      title: 'Sub-aba · Pareto-dominados',
+      what: 'Modelos que, segundo benchmarks ou custo, são superados por outra opção igualmente boa ou melhor custando menos.',
+      why: 'Ajuda a identificar onde você pode estar pagando mais cota sem ganhar precisão real.',
+      how: 'Consulte esta aba apenas para entender por que determinado modelo saiu da lista ativa principal.',
+    },
+    matrix_tab_restricted: {
+      title: 'Sub-aba · Pool restrito',
+      what: 'Modelos ligados a pools secundários ou com cota separada/mais apertada (como Claude e OpenAI).',
+      why: 'Usar modelos de outro pool não consome a barra principal do Gemini, mas exige atenção ao limite próprio desse pool.',
+      how: 'Útil para comparar alternativas quando você quer alternar pools ou preservar a barra do Gemini.',
+    },
+    matrix_tab_legacy: {
+      title: 'Sub-aba · Sunset / Legado',
+      what: 'Versões antigas, descontinuadas ou em processo de encerramento (sunset) mantidas apenas para histórico.',
+      why: 'Evita recomendar modelos ultrapassados preservando os dados de tarefas antigas que você rodou neles.',
+      how: 'Se ainda usar algum modelo desta lista em scripts ou ajustes, considere migrar para um modelo da aba Ativos.',
+    },
+    th_matrix_model: {
+      title: 'Modelo / Família',
+      what: 'Nome legível do modelo, identificador técnico usado na API/IDE e nível de esforço de raciocínio (low, medium, high, xhigh).',
+      why: 'O mesmo modelo base pode ter perfis de esforço diferentes com custo e profundidade distintos.',
+      how: 'Use a busca acima para filtrar rapidamente por nome, família (Gemini, Claude, GPT) ou pool.',
+    },
     th_matrix_prior: {
-      title: 'Prior (Catálogo / Benchmarks)',
-      what: 'Posição inicial do modelo baseada em benchmarks públicos, preço por milhão de tokens e regras da matriz.',
-      why: 'Serve de ponto de partida enquanto o seu histórico pessoal ainda tem poucas amostras.',
-      how: 'Compare com o desempenho real ao lado para ver se o modelo performa acima ou abaixo do esperado no seu fluxo.',
+      title: 'Tier / Pool (Catálogo)',
+      what: 'Classificação inicial do modelo (T1 a T4) e qual pool de cota ele consome (gemini ou claude_gpt).',
+      why: 'Define o papel esperado do modelo enquanto o seu histórico pessoal ainda tem poucas amostras e mostra qual barra de cota será usada.',
+      how: 'Compare com a coluna Desempenho Real para ver se o modelo performa acima ou abaixo do tier esperado.',
     },
     th_matrix_real: {
       title: 'Desempenho Real (Telemetria)',
-      what: 'Taxa de acerto de primeira, custo médio por tarefa e número de tarefas observadas no seu histórico local.',
-      why: 'Mostra o comportamento real do modelo nos seus repositórios, que tem peso crescente conforme as amostras acumulam.',
-      how: 'Modelos com mais amostras têm recomendação mais confiável pelo bandit contextual.',
+      what: 'Taxa de acerto de primeira, gasto médio da cota de 5h, quantidade de tarefas observadas e categorias onde este modelo lidera no seu histórico.',
+      why: 'Mostra o comportamento real nos seus projetos, que ganha peso crescente sobre o catálogo padrão conforme você trabalha.',
+      how: 'Modelos com mais amostras e selo "Líder em" são escolhas comprovadas pelo seu próprio uso.',
+    },
+    th_matrix_ceiling: {
+      title: 'Teto Seguro de Contexto',
+      what: 'Limite seguro de tokens no chat antes de o modelo começar a perder qualidade (context rot) — medido no seu histórico ("tok") ou pela janela nominal ("janela").',
+      why: 'Mesmo modelos com janela de 1M costumam degradar bem antes; respeitar o teto seguro reduz retrabalho e gasto de cota.',
+      how: 'Quando um chat se aproximar deste limite, use /compact ou abra um novo chat.',
     },
     th_matrix_status: {
       title: 'Status na Matriz',
-      what: 'Classificação operacional do modelo: Ativo, Pareto-dominado, Pool restrito ou Sunset / Legado.',
-      why: 'Evita gastar cota em modelos obsoletos ou dominados por alternativas mais baratas e igualmente precisas.',
-      how: 'Use os filtros acima da tabela para inspecionar modelos fora da lista ativa padrão.',
+      what: 'Situação operacional do modelo no catálogo: Ativo, Pareto-dominado ou Legado.',
+      why: 'Evita gastar cota em modelos obsoletos ou dominados por alternativas mais econômicas e igualmente precisas.',
+      how: 'Alterne entre as sub-abas acima da tabela para explorar cada grupo separadamente.',
     },
     th_matrix_cost: {
-      title: 'Preço API (Entrada / Saída)',
-      what: 'Custo de referência por 1M de tokens de entrada e saída (USD) usado para estimar o custo equivalente.',
-      why: 'Permite comparar o peso relativo de cada modelo mesmo em planos por assinatura.',
-      how: 'Use "Sincronizar Preços" para atualizar valores sem perder calibrações ou notas da matriz.',
+      title: 'Preço API (Entrada / Saída / Cache)',
+      what: 'Tarifa de referência em dólar por 1 milhão de tokens de entrada, saída e leitura de cache.',
+      why: 'Permite comparar o peso real entre modelos mesmo em planos por assinatura, já que a cota acompanha o custo computacional.',
+      how: 'Use "Sincronizar Preços" para atualizar as tarifas por provedor sem perder seu histórico.',
     },
     th_matrix_aa: {
       title: 'Intelligence Index e Custo por Tarefa',
-      what: 'Combina o Intelligence Index da API gratuita do Artificial Analysis (quando configurada) com o valor médio por tarefa (real da telemetria local ou estimativa de referência API).',
-      why: 'Permite comparar qualidade geral versus custo real por tarefa resolvida, e não apenas preço bruto por token.',
+      what: 'Combina o Intelligence Index (e Coding Index) da API gratuita do Artificial Analysis com o custo médio por tarefa (real do seu histórico ou estimativa de referência).',
+      why: 'Permite comparar inteligência geral versus quanto cada tarefa resolvida custa de verdade, além do preço bruto por token.',
       how: 'Clique em "Benchmarks AA" para informar sua API key gratuita do artificialanalysis.ai e preencher os índices.',
     },
   };
@@ -636,7 +726,10 @@
         'th_model', 'th_profile', 'th_cost_typical', 'th_cost_p85', 'th_first_pass',
         'th_verdict', 'th_quota_per_task', 'th_yield_5h', 'th_pool', 'th_runway_now',
         'th_runway_proj', 'th_breach_risk', 'th_cost_est', 'th_impact_5h',
-        'th_matrix_prior', 'th_matrix_real', 'th_matrix_status', 'th_matrix_cost', 'th_matrix_aa',
+        'matrix_tier_T1', 'matrix_tier_T2', 'matrix_tier_T3', 'matrix_tier_T4', 'matrix_tier_divergence',
+        'matrix_tab_active', 'matrix_tab_pareto', 'matrix_tab_restricted', 'matrix_tab_legacy',
+        'th_matrix_model', 'th_matrix_prior', 'th_matrix_cost', 'th_matrix_aa',
+        'th_matrix_real', 'th_matrix_ceiling', 'th_matrix_status',
       ],
     },
     {
@@ -671,6 +764,7 @@
     TAB_MIGRATION,
     TOOLTIPS,
     TOOLTIP_GROUPS,
+    humanizeCategory,
     humanizeArchetype,
     humanizeTier,
     humanizeLambda,
@@ -3852,10 +3946,10 @@
 
             <div class="p-row-between" style="flex-wrap:wrap;gap:8px">
               <div class="p-seg" role="group" aria-label="Filtro de status da matriz">
-                <button type="button" class="p-seg-btn active is-active" data-matrix-filter="active">Ativos</button>
-                <button type="button" class="p-seg-btn" data-matrix-filter="pareto">Pareto-dominados</button>
-                <button type="button" class="p-seg-btn" data-matrix-filter="restricted">Pool restrito</button>
-                <button type="button" class="p-seg-btn" data-matrix-filter="legacy">Sunset / Legado</button>
+                <button type="button" class="p-seg-btn active is-active" data-matrix-filter="active" data-tip="matrix_tab_active">Ativos<span class="p-tip-i" aria-hidden="true">i</span></button>
+                <button type="button" class="p-seg-btn" data-matrix-filter="pareto" data-tip="matrix_tab_pareto">Pareto-dominados<span class="p-tip-i" aria-hidden="true">i</span></button>
+                <button type="button" class="p-seg-btn" data-matrix-filter="restricted" data-tip="matrix_tab_restricted">Pool restrito<span class="p-tip-i" aria-hidden="true">i</span></button>
+                <button type="button" class="p-seg-btn" data-matrix-filter="legacy" data-tip="matrix_tab_legacy">Sunset / Legado<span class="p-tip-i" aria-hidden="true">i</span></button>
               </div>
               <span id="matrix-models-count" class="p-subtle tabular" style="font-size:12px">—</span>
             </div>
@@ -3864,13 +3958,13 @@
               <table class="p-table">
                 <thead>
                   <tr>
-                    <th>Modelo / Família</th>
-                    <th data-tt="th_matrix_prior">Tier / Pool</th>
-                    <th data-tt="th_matrix_cost">Preço API (In / Out)</th>
-                    <th data-tt="th_matrix_aa">II / Custo tarefa</th>
-                    <th data-tt="th_matrix_real">Desempenho Real</th>
-                    <th>Teto Seguro</th>
-                    <th data-tt="th_matrix_status">Status</th>
+                    <th class="p-th-tip" data-tip="th_matrix_model" tabindex="0"><span class="p-th-tip-in">Modelo / Família<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                    <th class="p-th-tip" data-tip="th_matrix_prior" tabindex="0"><span class="p-th-tip-in">Tier / Pool<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                    <th class="p-th-tip" data-tip="th_matrix_cost" tabindex="0"><span class="p-th-tip-in">Preço API (In / Out)<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                    <th class="p-th-tip" data-tip="th_matrix_aa" tabindex="0"><span class="p-th-tip-in">II / Custo tarefa<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                    <th class="p-th-tip" data-tip="th_matrix_real" tabindex="0"><span class="p-th-tip-in">Desempenho Real<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                    <th class="p-th-tip" data-tip="th_matrix_ceiling" tabindex="0"><span class="p-th-tip-in">Teto Seguro<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                    <th class="p-th-tip" data-tip="th_matrix_status" tabindex="0"><span class="p-th-tip-in">Status<span class="p-tip-i" aria-hidden="true">i</span></span></th>
                   </tr>
                 </thead>
                 <tbody id="matrix-models-tbody">
@@ -3923,7 +4017,9 @@
       if (ctx.state.modelMatrixData) {
         _renderModelMatrix(ctx, root, ctx.state.modelMatrixData);
       }
-      _loadModelMatrix(ctx, root, { force: Boolean(options.force || options.fromRender) });
+      if (!ctx.state._modelMatrixLoaded || ctx.state._modelMatrixDirty || options.force) {
+        _loadModelMatrix(ctx, root, { force: Boolean(options.force) });
+      }
     }
     if (target === 'ai_history') {
       if (ctx.state._aiHistoryLoaded && ctx.state.aiHistory) {
@@ -3935,6 +4031,36 @@
         }
       }
     }
+  }
+
+  function _matrixRenderSignature(data, filterKey, searchQ) {
+    const d = data || {};
+    const h = d.health || {};
+    const aa = d.aa_status || {};
+    const models = Array.isArray(d.models) ? d.models : [];
+    const tc = d.tiers_comparison || {};
+    return JSON.stringify([
+      filterKey || 'active',
+      searchQ || '',
+      d.source || h.source || '',
+      h.last_verified || '',
+      Boolean(h.ttl_expired || h.needs_attention),
+      Boolean(aa.ok),
+      Number(aa.model_count || 0),
+      Boolean(aa.has_saved_key),
+      models.length,
+      models.map((m) => [
+        m.model_id,
+        m.tier,
+        m.input_per_1m,
+        m.output_per_1m,
+        m.status,
+        Boolean(m.pareto_dominated),
+        m.benchmarks && m.benchmarks.intelligence_index,
+        m.empirical && m.empirical.tasks_observed,
+      ]),
+      Object.keys(tc).map((k) => [k, tc[k] && tc[k].primary, tc[k] && tc[k].bandit_divergences && tc[k].bandit_divergences.length]),
+    ]);
   }
 
   async function _loadModelMatrix(ctx, root, opts) {
@@ -3949,13 +4075,15 @@
       .then((data) => {
         if (data && typeof data === 'object') {
           ctx.state.modelMatrixData = data;
-          _renderModelMatrix(ctx, root, data);
+          ctx.state._modelMatrixLoaded = true;
+          ctx.state._modelMatrixDirty = false;
+          _renderModelMatrix(ctx, root, data, { forceRender: true });
         } else if (tbody && !ctx.state.modelMatrixData) {
           tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="font-size:12px">Resposta vazia ao carregar a matriz de modelos.</td></tr>';
         }
       })
       .catch(() => {
-        if (tbody) {
+        if (tbody && !ctx.state.modelMatrixData) {
           tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="font-size:12px">Não foi possível carregar a matriz de modelos.</td></tr>';
         }
       })
@@ -3966,10 +4094,33 @@
     return p;
   }
 
-  function _renderModelMatrix(ctx, root, data) {
+  function _renderModelMatrix(ctx, root, data, opts) {
     const core = ns.core;
     const copy = ns.copy;
     const d = data || {};
+    const options = opts || {};
+    const filterKey = (ctx.state && ctx.state.matrixFilter) || 'active';
+    const searchQ = String((root.querySelector('#matrix-search-input') || {}).value || '').trim().toLowerCase();
+
+    // Always keep sub-tab pills in sync with state.matrixFilter
+    root.querySelectorAll('[data-matrix-filter]').forEach((b) => {
+      const act = (b.getAttribute('data-matrix-filter') || 'active') === filterKey;
+      b.classList.toggle('active', act);
+      b.classList.toggle('is-active', act);
+    });
+
+    const sig = _matrixRenderSignature(d, filterKey, searchQ);
+    const tbodyCheck = root.querySelector('#matrix-models-tbody');
+    if (
+      !options.forceRender
+      && tbodyCheck
+      && tbodyCheck.children.length > 0
+      && ctx.state
+      && ctx.state._modelMatrixRenderSig === sig
+    ) {
+      return;
+    }
+    if (ctx.state) ctx.state._modelMatrixRenderSig = sig;
     const health = d.health || {};
     const verifiedEl = root.querySelector('#matrix-verified-pill');
     const ttlEl = root.querySelector('#matrix-ttl-pill');
@@ -4028,12 +4179,13 @@
         const quotaStr = obs > 0 ? `${Number(emp.avg_quota_5h_pct || 0).toFixed(2)}% cota 5h` : 'Prior ativo';
         const primaryLabel = item.primary ? core.modelLabel(item.primary) : '—';
         const divs = Array.isArray(item.bandit_divergences) ? item.bandit_divergences : [];
+        const divCats = divs.map((x) => (copy.humanizeCategory ? copy.humanizeCategory(x.category) : x.category)).slice(0, 2).join(', ');
         const alignHtml = divs.length
-          ? `<div class="p-subtle" style="font-size:10px;margin-top:2px">Bandit local prefere ${core.esc(core.modelLabel(divs[0].model_id))} em ${core.esc(divs.map((x) => x.category).slice(0, 2).join(', '))}</div>`
-          : (obs > 0 ? '<div class="p-subtle" style="font-size:10px;margin-top:2px">Alinhado ao seu uso</div>' : '');
+          ? `<div class="p-subtle p-tip-lbl" data-tip="matrix_tier_divergence" tabindex="0" style="font-size:10.5px;margin-top:3px">No seu histórico, ${core.esc(core.modelLabel(divs[0].model_id))} vence em ${core.esc(divCats)}<span class="p-tip-i" aria-hidden="true">i</span></div>`
+          : (obs > 0 ? '<div class="p-subtle" style="font-size:10.5px;margin-top:3px">Alinhado ao seu uso</div>' : '');
         return (
-          '<div class="p-sub p-stack-sm" style="padding:12px">' +
-          '<div class="p-row-between"><strong>' + core.esc(tk) + '</strong><span class="p-subtle" style="font-size:11px">' + core.esc(copy.humanizeTier(tk)) + '</span></div>' +
+          '<div class="p-sub p-stack-sm" style="padding:12px" data-tip="matrix_tier_' + core.esc(tk) + '" tabindex="0">' +
+          '<div class="p-row-between"><strong class="p-tip-lbl">' + core.esc(tk) + '<span class="p-tip-i" aria-hidden="true">i</span></strong><span class="p-subtle" style="font-size:11px">' + core.esc(copy.humanizeTier(tk)) + '</span></div>' +
           '<div style="font-size:12px;font-weight:600">' + core.esc(primaryLabel) + '</div>' +
           '<div class="p-muted" style="font-size:11px">' + core.esc(item.role || 'Catálogo padrão') + '</div>' +
           alignHtml +
@@ -4043,8 +4195,6 @@
       }).join('');
     }
 
-    const filterKey = (ctx.state && ctx.state.matrixFilter) || 'active';
-    const searchQ = String((root.querySelector('#matrix-search-input') || {}).value || '').trim().toLowerCase();
     const allModels = Array.isArray(d.models) ? d.models : [];
     const filtered = allModels.filter((m) => {
       const st = String(m.status || 'active').toLowerCase();
@@ -4081,8 +4231,9 @@
             ? `${Number(emp.first_pass_rate_pct || 0).toFixed(0)}% · ${Number(emp.avg_quota_5h_pct || 0).toFixed(2)}% 5h (${obs})`
             : 'Sem amostras';
           const winners = Array.isArray(emp.bandit_winning_categories) ? emp.bandit_winning_categories : [];
-          const winBadge = winners.length
-            ? `<div class="p-subtle" style="font-size:10px;margin-top:2px">Líder em: ${core.esc(winners.slice(0, 3).join(', '))}</div>`
+          const winLabels = winners.slice(0, 3).map((cat) => (copy.humanizeCategory ? copy.humanizeCategory(cat) : cat));
+          const winBadge = winLabels.length
+            ? `<div class="p-subtle" style="font-size:10px;margin-top:2px">Líder em: ${core.esc(winLabels.join(', '))}</div>`
             : '';
           const ceil = emp.empirical_safe_ceiling_tokens
             ? `${Math.round(Number(emp.empirical_safe_ceiling_tokens) / 1000)}k tok`
@@ -5783,7 +5934,8 @@
       }
 
       if (ev.target.closest('#matrix-price-sync-btn')) {
-        if (ctx.openPriceSyncModal) ctx.openPriceSyncModal();
+        const psBtn = ev.target.closest('#matrix-price-sync-btn');
+        if (ctx.openPriceSyncModal) ctx.openPriceSyncModal(null, psBtn);
         return;
       }
 
@@ -10359,16 +10511,33 @@
     return n < 0.1 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)}`;
   }
 
+  function _updatePriceSyncHeader(ctx) {
+    const root = ctx.root;
+    if (!root) return;
+    const ps = ctx.state._priceSync || { items: [], selected: {}, scope: 'antigravity', provider: 'all' };
+    const cnt = root.querySelector('#price-sync-count');
+    const applyBtn = root.querySelector('#price-sync-apply-btn');
+    const scopeItems = ps.items.filter((it) => (ps.scope === 'all' ? true : Boolean(it._inAgy)));
+    const visible = scopeItems.filter((it) => (ps.provider === 'all' ? true : it._prov === ps.provider));
+    const selectedIds = Object.keys(ps.selected).filter((k) => ps.selected[k]);
+    ctx.state.pendingPriceUpdates = ps.items.filter((it) => Boolean(ps.selected[it._key]));
+    if (cnt) cnt.textContent = `${visible.length} visíveis · ${selectedIds.length} selecionados`;
+    if (applyBtn) {
+      applyBtn.disabled = selectedIds.length === 0;
+      applyBtn.textContent = selectedIds.length > 0 ? `Confirmar e aplicar (${selectedIds.length})` : 'Confirmar e aplicar';
+    }
+    return { scopeItems, visible, selectedIds };
+  }
+
   function _renderPriceSyncList(ctx) {
     const root = ctx.root;
     const core = ns.core;
     if (!root) return;
     const ps = ctx.state._priceSync || { items: [], selected: {}, scope: 'antigravity', provider: 'all' };
     const body = root.querySelector('#price-sync-body');
-    const cnt = root.querySelector('#price-sync-count');
-    const applyBtn = root.querySelector('#price-sync-apply-btn');
-
-    const scopeItems = ps.items.filter((it) => (ps.scope === 'all' ? true : Boolean(it._inAgy)));
+    const summary = _updatePriceSyncHeader(ctx);
+    const scopeItems = summary.scopeItems;
+    const visible = summary.visible;
     const provCounts = { all: scopeItems.length, google: 0, anthropic: 0, openai: 0 };
     scopeItems.forEach((it) => {
       if (provCounts[it._prov] !== undefined) provCounts[it._prov] += 1;
@@ -10387,16 +10556,6 @@
       const baseLbl = pk === 'all' ? 'Todos' : (_PS_PROVIDER_LABELS[pk] || pk);
       b.textContent = `${baseLbl} (${provCounts[pk] || 0})`;
     });
-
-    const visible = scopeItems.filter((it) => (ps.provider === 'all' ? true : it._prov === ps.provider));
-    const selectedIds = Object.keys(ps.selected).filter((k) => ps.selected[k]);
-    ctx.state.pendingPriceUpdates = ps.items.filter((it) => Boolean(ps.selected[it._key]));
-
-    if (cnt) cnt.textContent = `${visible.length} visíveis · ${selectedIds.length} selecionados`;
-    if (applyBtn) {
-      applyBtn.disabled = selectedIds.length === 0;
-      applyBtn.textContent = selectedIds.length > 0 ? `Confirmar e aplicar (${selectedIds.length})` : 'Confirmar e aplicar';
-    }
 
     if (!body) return;
     if (!visible.length) {
@@ -10970,13 +11129,19 @@
           const inProv = ps.provider === 'all' || it._prov === ps.provider;
           if (inScope && inProv) ps.selected[it._key] = true;
         });
-        _renderPriceSyncList(ctx);
+        root.querySelectorAll('#price-sync-body [data-ps-check]').forEach((chk) => {
+          chk.checked = true;
+        });
+        _updatePriceSyncHeader(ctx);
         return;
       }
 
       if (ev.target.closest('#price-sync-clear-sel') && ctx.state && ctx.state._priceSync) {
         ctx.state._priceSync.selected = {};
-        _renderPriceSyncList(ctx);
+        root.querySelectorAll('#price-sync-body [data-ps-check]').forEach((chk) => {
+          chk.checked = false;
+        });
+        _updatePriceSyncHeader(ctx);
         return;
       }
 
@@ -10993,6 +11158,10 @@
         btn.disabled = true;
         try {
           await ctx.transport.applyPriceSync(chosen);
+          if (ctx.state) {
+            ctx.state._modelMatrixDirty = true;
+            ctx.state._modelMatrixRenderSig = '';
+          }
           _close(root, 'price-sync-modal');
           showToast(ctx, { title: 'Preços sincronizados', body: `${chosen.length} modelo(s) atualizados no catálogo.`, tone: 'ok' });
           if (ctx.refresh) await ctx.refresh();
@@ -11017,7 +11186,7 @@
       const psChk = ev.target && ev.target.getAttribute && ev.target.getAttribute('data-ps-check');
       if (psChk && ctx.state && ctx.state._priceSync) {
         ctx.state._priceSync.selected[psChk] = Boolean(ev.target.checked);
-        _renderPriceSyncList(ctx);
+        _updatePriceSyncHeader(ctx);
         return;
       }
       const id = ev.target && ev.target.id;
@@ -12417,6 +12586,13 @@
           _aiHistoryLoaded: Boolean(prev._aiHistoryLoaded),
           _aiHistoryDirty: Boolean(prev._aiHistoryDirty),
           _aiHistoryRenderSig: prev._aiHistoryRenderSig || '',
+          modelMatrixData: prev.modelMatrixData || null,
+          _modelMatrixLoaded: Boolean(prev._modelMatrixLoaded),
+          _modelMatrixDirty: Boolean(prev._modelMatrixDirty),
+          _modelMatrixRenderSig: prev._modelMatrixRenderSig || '',
+          matrixFilter: prev.matrixFilter || 'active',
+          _priceSync: prev._priceSync || null,
+          _initialTabLoaded: Boolean(prev._initialTabLoaded),
           lastSimResult: prev.lastSimResult || null
         });
         var remoteMode = ctx.state.settings && ctx.state.settings.uiPrefs && ctx.state.settings.uiPrefs.appMode;
@@ -12486,16 +12662,32 @@
       }
       overlays.openCalModal(ctx, accIdOrOpts || {});
     };
-    ctx.openPriceSyncModal = function (diffData) {
+    var _priceSyncInFlight = false;
+    ctx.openPriceSyncModal = function (diffData, buttonEl) {
       if (!overlays || !overlays.openPriceSyncModal) return;
       if (diffData) {
         overlays.openPriceSyncModal(ctx, diffData);
         return;
       }
+      if (_priceSyncInFlight) return;
+      _priceSyncInFlight = true;
+      var origTxt = buttonEl ? buttonEl.textContent : '';
+      if (buttonEl) {
+        buttonEl.disabled = true;
+        buttonEl.classList.add('is-busy');
+        buttonEl.textContent = 'Consultando…';
+      }
       transport.previewPriceSync().then(function (data) {
         overlays.openPriceSyncModal(ctx, data || {});
       }).catch(function (err) {
         if (overlays.showToast) overlays.showToast(ctx, { title: 'Falha ao consultar preços', body: String(err.message || err), tone: 'danger' });
+      }).finally(function () {
+        _priceSyncInFlight = false;
+        if (buttonEl) {
+          buttonEl.disabled = false;
+          buttonEl.classList.remove('is-busy');
+          buttonEl.textContent = origTxt || 'Sincronizar Preços';
+        }
       });
     };
     ctx.openHowModal = function () { if (overlays && overlays.openHowModal) overlays.openHowModal(ctx); };
@@ -12654,6 +12846,7 @@
     var refBtn = rootEl.querySelector('#hdr-refresh-btn');
     if (refBtn) {
       refBtn.addEventListener('click', function () {
+        if (ctx.state) ctx.state._modelMatrixDirty = true;
         refresh();
         var cur = TABS.filter(function (t) { return t.id === activeTab; })[0];
         if (cur && cur.view && cur.view.loadData) cur.view.loadData(ctx);

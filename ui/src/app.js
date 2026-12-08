@@ -404,6 +404,13 @@
           _aiHistoryLoaded: Boolean(prev._aiHistoryLoaded),
           _aiHistoryDirty: Boolean(prev._aiHistoryDirty),
           _aiHistoryRenderSig: prev._aiHistoryRenderSig || '',
+          modelMatrixData: prev.modelMatrixData || null,
+          _modelMatrixLoaded: Boolean(prev._modelMatrixLoaded),
+          _modelMatrixDirty: Boolean(prev._modelMatrixDirty),
+          _modelMatrixRenderSig: prev._modelMatrixRenderSig || '',
+          matrixFilter: prev.matrixFilter || 'active',
+          _priceSync: prev._priceSync || null,
+          _initialTabLoaded: Boolean(prev._initialTabLoaded),
           lastSimResult: prev.lastSimResult || null
         });
         var remoteMode = ctx.state.settings && ctx.state.settings.uiPrefs && ctx.state.settings.uiPrefs.appMode;
@@ -473,16 +480,32 @@
       }
       overlays.openCalModal(ctx, accIdOrOpts || {});
     };
-    ctx.openPriceSyncModal = function (diffData) {
+    var _priceSyncInFlight = false;
+    ctx.openPriceSyncModal = function (diffData, buttonEl) {
       if (!overlays || !overlays.openPriceSyncModal) return;
       if (diffData) {
         overlays.openPriceSyncModal(ctx, diffData);
         return;
       }
+      if (_priceSyncInFlight) return;
+      _priceSyncInFlight = true;
+      var origTxt = buttonEl ? buttonEl.textContent : '';
+      if (buttonEl) {
+        buttonEl.disabled = true;
+        buttonEl.classList.add('is-busy');
+        buttonEl.textContent = 'Consultando…';
+      }
       transport.previewPriceSync().then(function (data) {
         overlays.openPriceSyncModal(ctx, data || {});
       }).catch(function (err) {
         if (overlays.showToast) overlays.showToast(ctx, { title: 'Falha ao consultar preços', body: String(err.message || err), tone: 'danger' });
+      }).finally(function () {
+        _priceSyncInFlight = false;
+        if (buttonEl) {
+          buttonEl.disabled = false;
+          buttonEl.classList.remove('is-busy');
+          buttonEl.textContent = origTxt || 'Sincronizar Preços';
+        }
       });
     };
     ctx.openHowModal = function () { if (overlays && overlays.openHowModal) overlays.openHowModal(ctx); };
@@ -641,6 +664,7 @@
     var refBtn = rootEl.querySelector('#hdr-refresh-btn');
     if (refBtn) {
       refBtn.addEventListener('click', function () {
+        if (ctx.state) ctx.state._modelMatrixDirty = true;
         refresh();
         var cur = TABS.filter(function (t) { return t.id === activeTab; })[0];
         if (cur && cur.view && cur.view.loadData) cur.view.loadData(ctx);

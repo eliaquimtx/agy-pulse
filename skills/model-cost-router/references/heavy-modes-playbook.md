@@ -1,32 +1,34 @@
-# Playbook Econômico de Modos Pesados (100% Opt-In do Usuário)
+# Heavy Modes Economic Playbook (100% User Opt-In)
 
-> **Regra de ouro:** Leia e aplique este guia **SOMENTE** quando o usuário invocar explicitamente uma das ferramentas abaixo ou perguntar qual modo pesado vale a pena usar. No dia a dia, permaneça no fluxo enxuto (`brainstorming` → `writing-plans` → Execução Nativa em Blocos).
+> **Language Rule:** Follow these instructions internally in English, but **always communicate with the user in the language the user writes in**.
+>
+> **Golden Rule:** Read and apply this playbook **ONLY** when the user explicitly invokes one of the tools below or asks which heavy mode is worth using. In everyday work, stay on the lean default flow (Native Execution by Blocks).
 
 ---
 
-## 1. Elephant-Goldfish Model (`EGM` — plugin `egm`)
-- **Perfil de custo:** Alto no planejamento (5× a 12× o custo de `brainstorming` + 1 `builder-check`, pois `/egm-review` dispara 5 estágios com múltiplos subagentes *Goldfish* em contexto zero).
-- **Quando compensa o ROI:** Arquitetura estrutural irreversível, domínios críticos (LGPD, billing, segurança clínica, motores multi-produto) onde um erro descoberto na implementação custaria dezenas de turnos de retrabalho.
-- **Como economizar cota usando EGM:**
-  1. **Modo Cirúrgico (Estágio Único):** em vez de rodar `/egm-brainstorm` → `/egm-draft` → `/egm-review` completo, faça o design no `brainstorming` normal e acione apenas **1 estágio** do `/egm-review` (ex.: `implementation` / Stage 9 *Implementation Readiness*) para estressar o doc antes do código.
-  2. **Ponte para Execução Barata:** transforme a spec aprovada pelo EGM em um plano do `writing-plans` fatiado por Tiers (`T2`/`T3`) em sessão limpa — nunca execute a implementação dentro da mesma conversa gigante do Elephant!
+## 1. Elephant-Goldfish Model (`EGM` — `egm` plugin)
+- **Cost profile:** High during planning (5x to 12x the cost of `brainstorming` + 1 `builder-check`, because `/egm-review` launches 5 stages with multiple zero-context *Goldfish* subagents).
+- **When ROI pays off:** Irreversible structural architecture or critical domains (compliance, billing, clinical safety, multi-product engines) where a design flaw discovered mid-build would cost dozens of rework turns.
+- **How to save quota with EGM:**
+  1. **Surgical Single-Stage Mode:** Do the design in normal `brainstorming` and invoke only **1 stage** of `/egm-review` (e.g., `implementation` / Stage 9 *Implementation Readiness*) to stress-test the spec before coding.
+  2. **Bridge to Lean Execution:** Turn the EGM-approved spec into a `writing-plans` plan sliced by Tiers (`T2`/`T3`) in a clean session — never implement inside the giant Elephant conversation.
 
 ## 2. `subagent-driven-development` (SDD)
-- **Perfil de custo:** Alto (1 subagente implementador fresco + 1 subagente revisor por tarefa + review final da branch).
-- **Quando compensa:** Planos grandes (6+ tarefas independentes) onde você precisa de isolamento estrito e gate de qualidade tarefa a tarefa sem intervenção manual.
-- **Como economizar cota no SDD:**
-  - Mapeie o `Model` do subagente conforme o Tier da tarefa (usando `references/model-matrix.md`): `T3`/`T2` para o implementador, `T4` (`flash`) para tarefas de leitura/pesquisa, e reserve `T1` apenas para o **review final da branch** (ou tarefas críticas de segurança/SQL).
-  - Aplique o **Circuit Breaker de 2 falhas** no loop de correção antes de escalar o tier do implementador.
+- **Cost profile:** High (1 fresh implementer subagent + 1 reviewer subagent per task + final branch review).
+- **When ROI pays off:** Large plans (6+ independent tasks) requiring strict isolation and per-task quality gates without manual intervention.
+- **How to save quota in SDD:**
+  - Map each subagent's `Model` to the task's Tier (resolved via `agy-pulse_telemetry` or `references/model-matrix.md`): `T3`/`T2` for implementers, `T4` (`flash`) for research/read tasks, and reserve `T1` strictly for the **final branch review** (or critical security/SQL tasks).
+  - Apply the **2-Failure Circuit Breaker** in the fix loop before escalating the implementer tier.
 
-## 3. `/swarm` e `/teamwork`
-- **Perfil de custo:** Muito Alto (*Quota Heavy*: N workers paralelos + verifier + narrator + monitor; cada post do board é lido por todos os membros).
-- **Quando compensa:** Demandas grandes que paralelizam de verdade em **arquivos/repositórios sem colisão** (ex.: backend de um repo + frontend de outro, ou migração em lote de 10+ telas independentes). Nunca use para refactor acoplado num mesmo conjunto de funções.
-- **Pulo do gato crítico de economia no `/swarm`:**
-  - Por padrão, `native_swarm` roda **todos os workers no modelo da sessão** e proíbe o coordenador de trocar sem sua ordem. Se você abrir `/swarm` em `T1`, 6 workers em `T1` drenam a janela de 5h rapidamente.
-  - **Diretiva recomendada para o usuário passar ao abrir o swarm:**
-    > *"Use `T1`/`T2` (da model-matrix vigente) no coordenador e no verifier; fixe `T3` nos workers de UI, minutas e testes unitários; mantenha o swarm enxuto (1 worker por frente sem colisão) e mate cada worker assim que landar o trabalho."*
+## 3. `/swarm` and `/teamwork`
+- **Cost profile:** Very High (*Quota Heavy*: N parallel workers + verifier + narrator + monitor; every board post is read by all members).
+- **When ROI pays off:** Large initiatives that genuinely parallelize across **non-overlapping files or repositories** (e.g., backend in repo A + frontend in repo B, or batch migration of 10+ independent screens). Never use for tightly coupled refactors on the same functions.
+- **Critical quota-saving tip for `/swarm`:**
+  - By default, `native_swarm` runs **all workers on the session model**. Launching `/swarm` on `T1` with 6 workers drains the 5h quota rapidly.
+  - **Recommended directive for the user when launching `/swarm`:**
+    > *"Use `T1`/`T2` (from the active matrix) on the coordinator and verifier; pin `T3` on UI, copy, and unit-test workers; keep the swarm lean (1 worker per non-overlapping front) and kill each worker as soon as its work lands."*
 
 ## 4. `/boost`
-- **Perfil de custo:** Médio-Alto (raciocínio profundo + múltiplas perspectivas numa única conversa).
-- **Quando compensa:** Destravar 1 problema técnico denso, bug cabeludo ou trade-off arquitetural complexo sem precisar coordenar vários agentes.
-- **Como economizar:** Use `/boost` para fechar o diagnóstico/plano, grave a decisão em arquivo, e troque para `T2`/`T3` em chat limpo (ou após `/compact`) na hora de codar o resto.
+- **Cost profile:** Medium-High (deep reasoning + multiple perspectives in a single conversation).
+- **When ROI pays off:** Unblocking 1 dense technical problem, gnarly bug, or complex architectural trade-off without multi-agent coordination overhead.
+- **How to save quota:** Use `/boost` to close the diagnosis/plan, persist the decision to a file, and switch to `T2`/`T3` in a clean chat for the remaining implementation.

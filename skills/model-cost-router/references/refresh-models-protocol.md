@@ -1,45 +1,53 @@
-# Sub-Skill: Protocolo de Pesquisa e Recalibração de Modelos (`--refresh-models`)
+# Sub-Skill: Model Research & Matrix Recalibration Protocol (`--refresh-models`)
 
-Use este protocolo sempre que:
-- Um novo modelo for lançado (Google Gemini, Anthropic Claude, OpenAI, etc.) ou passar a ficar disponível no Antigravity;
-- Um modelo vigente entrar em depreciação/sunset (como ocorreu com o Argon);
-- O campo `last_verified` em `references/model-matrix.md` tiver mais de `ttl_days` (30 dias);
-- O usuário pedir explicitamente para reavaliar custo-benefício e atualizar a matriz.
+> **Language Rule:** Follow these instructions internally in English, but **always communicate with the user in the language the user writes in**.
 
----
-
-## Passo 1 — Levantamento de Fontes Reais (Rodar buscas em paralelo)
-
-Execute buscas web paralelas cobrindo obrigatoriamente **4 eixos** (nunca use memória estática do modelo para preços ou benchmarks!):
-
-1. **Disponibilidade e Changelog do Antigravity:**
-   - Buscar modelos ativos, esforços suportados (`low`/`medium`/`high`/`xhigh`), mudanças de cota (janela de 5h / semanal) e modelos em sunset no Antigravity (`antigravity.google/docs/changelog.md` + busca recente).
-2. **Benchmarks Independentes (Artificial Analysis & Coding Leaderboards):**
-   - Buscar no **Artificial Analysis** (Coding Agent Index, Intelligence Index, Cost per Task, Token Efficiency / Thinking Tokens, Speed) + SWE-bench / Terminal-Bench / LiveCodeBench.
-3. **Custo Real por Tarefa Resolvida (Pareto Frontier):**
-   - Comparar explicitamente **preço por token** vs. **custo real por tarefa resolvida** (incluindo *thinking tokens* e taxa de sucesso na 1ª tentativa).
-   - Testar sempre a hipótese-chave: *"O modelo mais inteligente em `low` está mais barato e eficiente por tarefa do que o modelo menor em `medium`/`high`?"*
-4. **Experiência Prática da Comunidade:**
-   - Buscar relatos recentes em `r/google_antigravity`, fóruns de desenvolvedores e comparativos práticos sobre consumo real da janela de 5h, bugs de loop/alucinação em esforço baixo e retorno decrescente em esforços máximos (`xhigh`/`max`).
+Use this protocol whenever:
+- A new model is released (Google Gemini, Anthropic Claude, OpenAI, etc.) or becomes available in Antigravity;
+- An active model enters deprecation/sunset;
+- `last_verified` in the active matrix is older than `ttl_days` (30 days);
+- The user explicitly asks to re-evaluate cost-per-task and refresh the model matrix.
 
 ---
 
-## Passo 2 — Síntese & Critérios de Alocação nos 4 Tiers
+## Step 1 — Gather Live Evidence (4 Parallel Web Research Axes + Local Telemetry)
 
-Mapeie os resultados encontrados para os **4 Tiers estáveis** sem alterar a definição dos Tiers em `SKILL.md`:
+Never rely on static model memory for prices, availability, or benchmarks. Run parallel web searches covering all **4 axes**:
 
-- **`T1` (Arquiteto & Revisor):** maior pontuação em raciocínio arquitetural e Coding Agent Index sem cair na zona de retorno decrescente extremo (`xhigh` só se houver ganho comprovado).
-- **`T2` (Engenheiro Cirúrgico):** melhor ponto na fronteira de Pareto para **código multi-arquivo e alta confiabilidade** (priorizar modelo de alta inteligência em `low`/`medium` que minimize *retry tax*).
-- **`T3` (Executor de Volume):** menor custo real por tarefa com taxa de acerto aceitável em **tarefas 100% especificadas** (CRUD, UI, testes, copy/minutas).
-- **`T4` (Auxiliar / Subagente):** menor latência e menor impacto em cota para leitura, pesquisa e browser.
+1. **Antigravity Availability & Changelog:**
+   - Check active models, supported effort levels (`low`/`medium`/`high`/`xhigh`), 5h/weekly quota policy changes, and sunset/deprecated models (`antigravity.google/docs/changelog.md` + recent search).
+2. **Independent Benchmarks (Artificial Analysis & Coding Leaderboards):**
+   - Check **Artificial Analysis** (Coding Agent Index, Intelligence Index, Cost per Task, Token Efficiency / Thinking Tokens, Speed) plus SWE-bench / Terminal-Bench / LiveCodeBench.
+3. **Real Cost per Resolved Task (Pareto Frontier):**
+   - Explicitly compare **raw token price** vs. **real cost per resolved task** (including thinking tokens and first-pass success rate).
+   - Always test the core hypothesis: *"Is the smarter model at `low` cheaper and more quota-efficient per resolved task than the smaller model at `medium`/`high`?"*
+4. **Community Field Reports:**
+   - Check recent reports (`r/google_antigravity`, developer forums) on actual 5h quota burn, low-effort loop/hallucination bugs, and diminishing returns at maximum effort (`xhigh`/`max`).
+
+**In parallel, inspect local telemetry:**
+- Call `agy-pulse_telemetry:get_model_matrix()` to retrieve the user's current active matrix, real empirical first-pass rates, observed `% 5h quota / turn`, safe context ceilings (`context_rot_ceilings`), and sample counts per model.
 
 ---
 
-## Passo 3 — Validação com o Usuário e Atualização Cirúrgica
+## Step 2 — Synthesize & Allocate Across the 4 Abstract Tiers
 
-1. Apresente ao usuário um resumo enxuto contendo:
-   - O que mudou desde a última `last_verified` (novos modelos, quedas de preço, modelos em sunset).
-   - Tabela comparativa *Antes × Proposta Nova* para `T1..T4` com os números encontrados e justificativa por **Custo por Tarefa Resolvida**.
-2. Com o OK do usuário (ou diretamente se ele já pediu *"pesquisa e já atualiza"*):
-   - Atualize **em lockstep** tanto `references/model-matrix.md` quanto `references/model-matrix.json` (atualizando `last_verified` para a data atual, a tabela/mapa de Tiers, preços de referência e status `sunset`/`pareto_dominated`).
-   - **Nunca** altere nomes de modelos dentro de `SKILL.md`, `writing-plans`, `brainstorming` ou `subagent-driven-development`.
+Map findings to the **4 stable Tiers** without changing tier definitions in `SKILL.md`:
+
+- **`T1` (Architect & Reviewer):** Highest architectural reasoning & Coding Agent Index without falling into extreme diminishing returns (`xhigh` only with proven gain).
+- **`T2` (Surgical Engineer):** Best Pareto frontier point for **multi-file code and high reliability** (prefer high-intelligence model at `low`/`medium` that minimizes *retry tax*).
+- **`T3` (Volume Executor):** Lowest real cost per task with acceptable first-pass rate on **100% specified tasks** (CRUD, UI, repetitive tests, copy/fixtures).
+- **`T4` (Helper / Subagent):** Lowest latency and quota footprint for read-only research, docs, and browser tasks.
+
+Cross-check every proposed change against the user's live empirical metrics from `get_model_matrix()`. Flag any mismatch between external benchmarks and the user's real local first-pass rate or quota burn.
+
+---
+
+## Step 3 — User Approval & OTA-Safe Persistence
+
+1. Present a concise **Before x Proposed** comparison table covering:
+   - What changed since `last_verified` (new models, price drops, sunset models, Pareto-dominated entries).
+   - `T1..T4` primary + escalation assignments with Cost-per-Task justification and local telemetry alignment.
+2. Upon user approval (or immediately if the user explicitly requested *"research and update now"*):
+   - **Primary (Online — OTA-safe):** Call **`agy-pulse_telemetry:update_model_matrix(matrix_json=..., markdown_summary=...)`** with the validated JSON (updating `last_verified` to today's ISO date, tier mappings, reference prices, and `sunset`/`pareto_dominated` statuses). Never guess filesystem paths when the MCP tool is available — this writes atomically to the user's OTA-safe override path and refreshes the UI immediately.
+   - **Offline / Repo Maintainer Fallback:** If maintaining the plugin repository directly while offline, update `references/model-matrix.json` and `references/model-matrix.md` in lockstep.
+   - **Never** hardcode model names inside `SKILL.md`, `writing-plans`, `brainstorming`, or `subagent-driven-development`.

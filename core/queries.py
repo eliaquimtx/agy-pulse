@@ -985,9 +985,17 @@ def handle_apply_price_sync(
     updates = payload.get("updates")
     if not isinstance(updates, list):
         raise ValueError("updates must be a list of price update objects")
-    target_path = (
-        matrix_json_path if matrix_json_path is not None else pricing._default_matrix_path()
-    )
+    if matrix_json_path is not None:
+        target_path = matrix_json_path
+    else:
+        target_path = paths.get_user_matrix_path()
+        if not target_path.exists():
+            active = pricing.load_matrix()
+            clean = {str(k): v for k, v in active.items() if not str(k).startswith("_")}
+            pricing._atomic_write_text(
+                target_path,
+                json.dumps(clean, indent=2, ensure_ascii=False) + "\n",
+            )
     return pricing.apply_price_updates(target_path, updates)
 
 

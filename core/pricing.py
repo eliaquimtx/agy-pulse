@@ -6,10 +6,10 @@ import re
 import tempfile
 import urllib.request
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from core.paths import get_plugin_root
+from core.paths import get_plugin_root, get_user_matrix_path
 
 GENAI_PRICES_URL = (
     "https://raw.githubusercontent.com/pydantic/genai-prices/"
@@ -49,12 +49,47 @@ def _default_matrix_path() -> Path:
     )
 
 
+def _parse_iso_date(raw: object) -> date | None:
+    if not isinstance(raw, str) or len(raw.strip()) < 10:
+        return None
+    try:
+        return date.fromisoformat(raw.strip()[:10])
+    except ValueError:
+        return None
+
+
 def load_matrix(
     matrix_json_path: Path | None = None,
     live_catalog_path: Path | None = None,
+    user_matrix_path: Path | None = None,
 ) -> dict[str, object]:
-    target = matrix_json_path if matrix_json_path is not None else _default_matrix_path()
-    data: dict[str, object] = json.loads(target.read_text(encoding="utf-8"))
+    matrix_source = "bundled"
+    user_override_older = False
+
+    if matrix_json_path is not None:
+        data: dict[str, object] = json.loads(matrix_json_path.read_text(encoding="utf-8"))
+    else:
+        bundled_data: dict[str, object] = json.loads(
+            _default_matrix_path().read_text(encoding="utf-8")
+        )
+        data = bundled_data
+        resolved_user = user_matrix_path if user_matrix_path is not None else get_user_matrix_path()
+        if resolved_user.exists():
+            try:
+                user_raw = json.loads(resolved_user.read_text(encoding="utf-8"))
+                if isinstance(user_raw, dict) and isinstance(user_raw.get("models"), dict):
+                    bundled_dt = _parse_iso_date(bundled_data.get("last_verified"))
+                    user_dt = _parse_iso_date(user_raw.get("last_verified"))
+                    if user_dt is not None and (bundled_dt is None or user_dt >= bundled_dt):
+                        data = user_raw
+                        matrix_source = "user_override"
+                    elif user_dt is not None and bundled_dt is not None and user_dt < bundled_dt:
+                        user_override_older = True
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+
+    data["_matrix_source"] = matrix_source
+    data["_user_override_older"] = user_override_older
 
     models = data.get("models")
     if not isinstance(models, dict):
@@ -274,6 +309,8 @@ def check_matrix_health(
         "days_old": days_old,
         "ttl_days": ttl_days,
         "last_verified": last_verified_str,
+        "source": str(matrix.get("_matrix_source") or "bundled"),
+        "user_override_older": bool(matrix.get("_user_override_older", False)),
         "sunset_models": sorted(sunset_models),
         "active_tier_sunset_models": sorted(active_tier_sunset_models),
         "pareto_dominated_models": sorted(pareto_dominated_models),
@@ -567,3 +604,171 @@ def apply_price_updates(
         "last_verified": today_str,
         "matrix_path": str(target),
     }
+
+
+def _atomic_write_text(target: Path, content: str, prefix: str = ".model-matrix-") -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def validate_model_matrix(
+    payload: dict[str, object],
+    today_iso: str | None = None,
+) -> tuple[bool, list[str], list[str]]:
+    """Validate a candidate model-matrix.json payload before persisting."""
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if not isinstance(payload, dict):
+        return False, ["matrix payload must be a JSON object"], warnings
+
+    schema_version = payload.get("schema_version")
+    if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version < 1:
+        errors.append("schema_version must be an integer >= 1")
+
+    today = (
+        date.fromisoformat(today_iso[:10])
+        if today_iso is not None
+        else datetime.now(timezone.utc).date()
+    )
+    verified_dt = _parse_iso_date(payload.get("last_verified"))
+    if verified_dt is None:
+        errors.append("last_verified must be a valid ISO date (YYYY-MM-DD)")
+    elif verified_dt > today + timedelta(days=2):
+        errors.append(
+            f"last_verified ({verified_dt.isoformat()}) cannot be more than 2 days in the future"
+        )
+
+    ttl_days = payload.get("ttl_days")
+    if isinstance(ttl_days, bool) or not isinstance(ttl_days, int) or not (7 <= ttl_days <= 180):
+        errors.append("ttl_days must be an integer between 7 and 180")
+
+    models = payload.get("models")
+    if not isinstance(models, dict) or not models:
+        errors.append("models must be a non-empty object")
+        models = {}
+
+    for mid, entry in models.items():
+        if not isinstance(entry, dict):
+            errors.append(f"model '{mid}' must be an object")
+            continue
+        for num_field in ("input_per_1m", "cached_per_1m", "output_per_1m"):
+            val = entry.get(num_field)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or float(val) < 0:
+                errors.append(f"model '{mid}' field '{num_field}' must be a non-negative number")
+        ctx = entry.get("context_window")
+        if isinstance(ctx, bool) or not isinstance(ctx, int) or ctx <= 0:
+            errors.append(f"model '{mid}' field 'context_window' must be a positive integer")
+        status = str(entry.get("status") or "").strip().lower()
+        if status not in ("active", "sunset", "deprecated", "preview", "legacy", "restricted"):
+            errors.append(f"model '{mid}' has invalid status '{status}'")
+
+    tiers = payload.get("tiers")
+    if not isinstance(tiers, dict):
+        errors.append("tiers must be an object containing T1..T4")
+    else:
+        for tier_key in ("T1", "T2", "T3", "T4"):
+            t_cfg = tiers.get(tier_key)
+            if not isinstance(t_cfg, dict):
+                errors.append(f"tier '{tier_key}' is missing")
+                continue
+            primary_id = str(t_cfg.get("primary") or "").strip()
+            if not primary_id:
+                errors.append(f"tier '{tier_key}' primary model is required")
+                continue
+            m_entry = models.get(primary_id)
+            if not isinstance(m_entry, dict):
+                errors.append(f"tier '{tier_key}' primary '{primary_id}' is not defined in models")
+                continue
+            if str(m_entry.get("status") or "").strip().lower() != "active":
+                errors.append(f"tier '{tier_key}' primary '{primary_id}' must have status 'active'")
+            if bool(m_entry.get("pareto_dominated", False)):
+                errors.append(
+                    f"tier '{tier_key}' primary '{primary_id}' cannot be pareto_dominated"
+                )
+
+    return len(errors) == 0, errors, warnings
+
+
+def save_user_matrix(
+    matrix_payload: dict[str, object],
+    markdown_summary: str = "",
+    user_matrix_path: Path | None = None,
+) -> dict[str, object]:
+    """Validate and atomically persist a user-overridden model matrix (OTA-safe)."""
+    clean_payload: dict[str, object] = {
+        str(k): v for k, v in matrix_payload.items() if not str(k).startswith("_")
+    }
+    ok, errors, warnings = validate_model_matrix(clean_payload)
+    if not ok:
+        return {
+            "ok": False,
+            "errors": errors,
+            "warnings": warnings,
+        }
+
+    target = user_matrix_path if user_matrix_path is not None else get_user_matrix_path()
+    _atomic_write_text(
+        target,
+        json.dumps(clean_payload, indent=2, ensure_ascii=False) + "\n",
+    )
+    md_path: Path | None = None
+    if markdown_summary.strip():
+        md_path = target.with_suffix(".md")
+        _atomic_write_text(md_path, markdown_summary.strip() + "\n", prefix=".model-matrix-md-")
+
+    loaded = load_matrix(user_matrix_path=target)
+    return {
+        "ok": True,
+        "source": str(loaded.get("_matrix_source") or "user_override"),
+        "matrix_path": str(target),
+        "markdown_path": str(md_path) if md_path is not None else "",
+        "warnings": warnings,
+        "health": check_matrix_health(loaded),
+    }
+
+
+def reset_user_matrix(user_matrix_path: Path | None = None) -> dict[str, object]:
+    """Delete user matrix override files so the bundled release matrix becomes active."""
+    target = user_matrix_path if user_matrix_path is not None else get_user_matrix_path()
+    md_target = target.with_suffix(".md")
+    removed: list[str] = []
+    for p in (target, md_target):
+        if p.exists():
+            p.unlink()
+            removed.append(str(p))
+    loaded = load_matrix(user_matrix_path=target)
+    return {
+        "ok": True,
+        "source": str(loaded.get("_matrix_source") or "bundled"),
+        "removed": removed,
+        "health": check_matrix_health(loaded),
+    }
+
+
+def build_refresh_models_prompt() -> str:
+    """Return the standardized copyable prompt for LLM-driven model matrix recalibration."""
+    return (
+        "Execute the model-cost-router recalibration protocol "
+        "(`skills/model-cost-router/references/refresh-models-protocol.md`) to refresh my Antigravity model matrix:\n"
+        "1. Call `agy-pulse_telemetry:get_model_matrix(include_legacy=True)` to inspect the current active matrix, "
+        "empirical first-pass rates, quota burn, and HierTS winners.\n"
+        "2. Research current Antigravity-available models, pricing (input/cached/output per 1M tokens), "
+        "context windows, and Artificial Analysis Coding/Agentic benchmarks via web search.\n"
+        "3. Present a clear Before x Proposed comparison table (tiers T1-T4, pricing deltas, newly added or sunset models) "
+        "and ask for my confirmation before saving.\n"
+        "4. After I confirm, persist the updated OTA-safe user matrix by calling "
+        "`agy-pulse_telemetry:update_model_matrix(matrix_json=..., markdown_summary=...)`."
+    )

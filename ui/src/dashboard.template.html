@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agy-Pulse — Dashboard Global</title>
+  <style>
+/*__PULSE_TOKENS_CSS__*/
+  </style>
+</head>
+<body class="pulse-ui pulse-surface-dashboard">
+  <div id="pulse-app-root"></div>
+  <script>
+/*__PULSE_APP_JS__*/
+    if (window.AgyPulseApp && typeof window.AgyPulseApp.mount === 'function') {
+      window.AgyPulseApp.mount({
+        surface: 'dashboard',
+        transport: 'mcp',
+        rootEl: document.getElementById('pulse-app-root'),
+      });
+    }
+  </script>
+</body>
+</html>

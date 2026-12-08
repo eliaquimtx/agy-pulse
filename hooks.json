@@ -1,0 +1,25 @@
+{
+  "agy-pulse-telemetry": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/run_python.mjs ./hooks/collect.py",
+        "timeout": 5
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/run_python.mjs ./hooks/collect.py",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./scripts/run_python.mjs ./hooks/collect.py",
+        "timeout": 5
+      }
+    ]
+  }
+}

@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agy Pulse — HUD</title>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/tokens.css">
+  <style>
+    html, body { margin: 0; padding: 0; background: var(--canvas); color: var(--ink); font-family: var(--font-sans); overflow-x: hidden; }
+    .hud-wrap { padding: 8px 10px; }
+    .hud-compact-pill { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 12px; border-radius: 16px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-card); }
+    .hud-dot { width: 9px; height: 9px; border-radius: 999px; background: var(--ok); display: inline-block; flex-shrink: 0; }
+    .hud-ess-topbar { padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--surface); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .hud-ess-body { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .hud-ess-pane { display: none; flex-direction: column; gap: 10px; }
+    .hud-ess-pane.active { display: flex; }
+  </style>
+</head>
+<body class="pulse-ui pulse-surface-hud">
+  <!-- MODO 1: COMPACTO (Pill) -->
+  <div id="hud-compact-view" class="hud-wrap" style="display:none">
+    <div class="hud-compact-pill">
+      <div class="p-row-nowrap" style="gap:6px">
+        <span class="hud-dot" id="cmp-dot"></span>
+        <strong id="cmp-acc" class="p-truncate" style="font-size:12px">—</strong>
+        <span id="cmp-pct" class="p-pill p-pill-ok tabular">—%</span>
+        <span id="cmp-ctx" class="p-pill p-pill-neutral tabular" title="Memória do chat">—</span>
+      </div>
+      <div class="p-row-nowrap" style="gap:6px;flex-shrink:0">
+        <button type="button" class="p-btn p-btn-xs tabular" id="cmp-alerts-btn" title="Ver alertas">0</button>
+        <div class="p-seg" style="padding:2px">
+          <button type="button" class="p-seg-btn active" style="padding:3px 7px" data-hud-mode="compact" title="Compacto">P</button>
+          <button type="button" class="p-seg-btn" style="padding:3px 7px" data-hud-mode="essential" title="Essencial">M</button>
+          <button type="button" class="p-seg-btn" style="padding:3px 7px" data-hud-mode="full" title="Completo">G</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODO 2: ESSENCIAL -->
+  <div id="hud-essential-view" style="display:none">
+    <div class="hud-ess-topbar">
+      <div class="p-row" style="gap:6px">
+        <strong style="font-size:13.5px">Agy Pulse</strong>
+        <span class="p-pill p-pill-brand" id="ess-active-acc">—</span>
+      </div>
+      <div class="p-row" style="gap:6px">
+        <button type="button" class="p-btn p-btn-xs" id="ess-pin-btn" data-pin-toggle="1" title="Manter janela sempre sobre outras janelas" aria-pressed="false">Fixar</button>
+        <div class="p-seg" style="padding:2px">
+          <button type="button" class="p-seg-btn" style="padding:3px 7px" data-hud-mode="compact" title="Compacto">P</button>
+          <button type="button" class="p-seg-btn active" style="padding:3px 7px" data-hud-mode="essential" title="Essencial">M</button>
+          <button type="button" class="p-seg-btn" style="padding:3px 7px" data-hud-mode="full" title="Completo">G</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="hud-ess-body">
+      <div class="p-seg" id="ess-tabs" role="tablist" style="display:flex;width:100%">
+        <button type="button" class="p-seg-btn active" style="flex:1" data-ess="resumo" role="tab" aria-selected="true">Resumo</button>
+        <button type="button" class="p-seg-btn" style="flex:1" data-ess="modelo" role="tab" aria-selected="false">Modelo</button>
+        <button type="button" class="p-seg-btn" style="flex:1" data-ess="alertas" role="tab" aria-selected="false" id="ess-tab-alertas">Alertas</button>
+        <button type="button" class="p-seg-btn" style="flex:1" data-ess="rapido" role="tab" aria-selected="false">Rápido</button>
+      </div>
+
+      <div class="hud-ess-pane active" id="ess-pane-resumo">
+        <div class="p-panel p-panel-compact p-stack-sm">
+          <div class="p-row-between">
+            <span style="font-size:12px;font-weight:600">Suas contas agora</span>
+            <button type="button" class="p-btn p-btn-xs" data-hud-mode="full">Calibrar</button>
+          </div>
+          <div id="ess-quotas" class="p-stack-sm tabular"></div>
+        </div>
+
+        <div class="p-panel p-panel-compact p-stack-sm" style="border-color:var(--pred-border);background:var(--pred-soft)">
+          <div style="font-size:12px;font-weight:600;color:var(--pred)">Dica para agora</div>
+          <div id="ess-insight-text" style="font-size:12px;color:var(--ink)">Analisando uso…</div>
+        </div>
+
+        <div class="p-panel p-panel-compact p-stack-sm">
+          <div class="p-row-between" style="font-size:12px">
+            <span style="font-weight:600">Memória do chat</span>
+            <span id="ess-ctx-pct" class="p-pill p-pill-ok tabular">—</span>
+          </div>
+          <div class="p-bar"><div class="p-bar-fill p-fill-ok" id="ess-ctx-bar" style="width:0%"></div></div>
+        </div>
+      </div>
+
+      <div class="hud-ess-pane" id="ess-pane-modelo">
+        <div class="p-panel p-panel-compact p-stack-sm">
+          <div style="font-size:12.5px;font-weight:600">Recomendação atual</div>
+          <div id="ess-bandit-evidence" class="p-muted" style="font-size:12px">Carregando…</div>
+        </div>
+      </div>
+
+      <div class="hud-ess-pane" id="ess-pane-alertas">
+        <div id="ess-alerts-list" class="p-stack-sm"></div>
+      </div>
+
+      <div class="hud-ess-pane" id="ess-pane-rapido">
+        <div class="p-panel p-panel-compact p-stack-sm">
+          <button type="button" class="p-btn p-btn-warn p-btn-sm" id="ess-exhaust-btn">Cota acabou → Trocar conta</button>
+          <button type="button" class="p-btn p-btn-sm" id="ess-refresh-btn">Atualizar agora</button>
+          <button type="button" class="p-btn p-btn-sm" id="ess-restart-btn">↻ Reiniciar sidecar e recarregar UI</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODO 3: COMPLETO (Paridade total) -->
+  <div id="hud-full-view" style="display:none">
+    <div id="hud-full-modebar" class="p-row-between" style="padding:6px 12px;border-bottom:1px solid var(--border);background:var(--surface)">
+      <span class="p-subtle" style="font-size:11px;font-weight:600">AGY Pulse · Modo Completo</span>
+      <div class="p-row" style="gap:8px">
+        <button type="button" class="p-btn p-btn-xs" id="full-pin-btn" data-pin-toggle="1" title="Manter janela sempre sobre outras janelas" aria-pressed="false">Fixar</button>
+        <div class="p-seg" role="group" aria-label="Modo do HUD">
+          <button type="button" class="p-seg-btn" data-hud-mode="compact" title="Modo Compacto">Compacto</button>
+          <button type="button" class="p-seg-btn" data-hud-mode="essential" title="Modo Essencial">Essencial</button>
+          <button type="button" class="p-seg-btn active" data-hud-mode="full" title="Modo Completo">Completo</button>
+        </div>
+      </div>
+    </div>
+    <div id="pulse-app-root"></div>
+  </div>
+
+  <script src="/pulse_app.js"></script>
+  <script>
+    (function () {
+      var App = window.AgyPulseApp || {};
+      var internal = window.__AgyPulseInternal || {};
+      var core = internal.core || {};
+      var copy = internal.copy || {};
+      var esc = App.esc || function (s) { return String(s || ''); };
+      var currentMode = 'essential';
+      var fullMounted = false;
+      var pinned = false;
+      var lastState = null;
+
+      function setMode(mode, isUserAction = false) {
+        currentMode = mode || 'essential';
+        if (isUserAction && window.pywebview && window.pywebview.api && window.pywebview.api.set_mode) {
+          try { window.pywebview.api.set_mode(currentMode); } catch (_) {}
+        }
+        document.getElementById('hud-compact-view').style.display = currentMode === 'compact' ? 'block' : 'none';
+        document.getElementById('hud-essential-view').style.display = currentMode === 'essential' ? 'block' : 'none';
+        document.getElementById('hud-full-view').style.display = currentMode === 'full' ? 'block' : 'none';
+        document.querySelectorAll('[data-hud-mode]').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-hud-mode') === currentMode);
+        });
+        if (currentMode === 'full' && !fullMounted && App.mount) {
+          fullMounted = true;
+          var mountEl = document.getElementById('pulse-app-root') || document.getElementById('hud-full-view');
+          App.mount({ surface: 'hud', transport: 'http', rootEl: mountEl });
+        }
+      }
+
+      function setEssTab(id) {
+        document.querySelectorAll('#ess-tabs .p-seg-btn').forEach(function (b) {
+          var act = b.getAttribute('data-ess') === id;
+          b.classList.toggle('active', act);
+          b.setAttribute('aria-selected', act ? 'true' : 'false');
+        });
+        document.querySelectorAll('.hud-ess-pane').forEach(function (p) {
+          p.classList.toggle('active', p.id === 'ess-pane-' + id);
+        });
+      }
+
+      function syncPinButtons(flag) {
+        pinned = Boolean(flag);
+        document.querySelectorAll('[data-pin-toggle]').forEach(function (btn) {
+          btn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+          btn.classList.toggle('p-btn-soft', pinned);
+          btn.textContent = pinned ? 'Fixado' : 'Fixar';
+        });
+      }
+
+      document.addEventListener('click', function (e) {
+        var pBtn = e.target.closest('[data-pin-toggle]');
+        if (pBtn) {
+          syncPinButtons(!pinned);
+          if (window.pywebview && window.pywebview.api && window.pywebview.api.set_always_on_top) {
+            try { window.pywebview.api.set_always_on_top(pinned); } catch (_) {}
+          }
+          return;
+        }
+        var mBtn = e.target.closest('[data-hud-mode]');
+        if (mBtn) { setMode(mBtn.getAttribute('data-hud-mode'), true); return; }
+        var tBtn = e.target.closest('[data-ess]');
+        if (tBtn) { setEssTab(tBtn.getAttribute('data-ess')); return; }
+        if (e.target.closest('#cmp-alerts-btn')) { setMode('essential', true); setEssTab('alertas'); }
+      });
+
+      function pickNextAccount(state) {
+        var accounts = (state && state.accounts) || [];
+        var activeId = (state && state.active_account_id) || '';
+        var bestId = '', bestPct = -1;
+        accounts.forEach(function (acc) {
+          var aid = acc.id || acc.account_id || '';
+          if (!aid || aid === activeId) return;
+          var wins = core.getAccountQuotaWindows ? core.getAccountQuotaWindows(state, aid, 'gemini') : { win5h: {}, winWeekly: {} };
+          if (wins.win5h && wins.win5h.blocked_by_weekly) return;
+          if (wins.winWeekly && wins.winWeekly.calibrated && Number(wins.winWeekly.estimated_remaining_pct) <= 0) return;
+          var pct = Number(wins.win5h && wins.win5h.estimated_remaining_pct);
+          var score = Number.isFinite(pct) ? pct : 100;
+          if (score > bestPct) { bestPct = score; bestId = aid; }
+        });
+        return bestId;
+      }
+
+      var exhaustBtn = document.getElementById('ess-exhaust-btn');
+      if (exhaustBtn && App.apiPost) {
+        exhaustBtn.addEventListener('click', function () {
+          var nextId = pickNextAccount(lastState);
+          if (!nextId) return;
+          App.apiPost('/api/accounts/switch', { target_account_id: nextId, exhausted_window: '5h', pool: 'gemini' }).then(loadState).catch(function () {});
+        });
+      }
+
+      var refBtn = document.getElementById('ess-refresh-btn');
+      if (refBtn) refBtn.addEventListener('click', loadState);
+
+      function waitAndReloadHud() {
+        var deadline = Date.now() + 6500;
+        var go = function () {
+          var next = new URLSearchParams(window.location.search || '');
+          next.set('mode', currentMode);
+          next.set('v', String(Date.now()));
+          window.location.replace((window.location.pathname || '/hud') + '?' + next.toString());
+        };
+        (function poll() {
+          setTimeout(function () {
+            fetch('/api/accounts', { cache: 'no-store' }).then(function (r) {
+              if (r && r.ok) { go(); return; }
+              if (Date.now() < deadline) poll(); else go();
+            }).catch(function () {
+              if (Date.now() < deadline) poll(); else go();
+            });
+          }, 300);
+        })();
+      }
+
+      var restartBtn = document.getElementById('ess-restart-btn');
+      if (restartBtn && App.apiPost) {
+        restartBtn.addEventListener('click', function () {
+          restartBtn.disabled = true;
+          restartBtn.textContent = 'Reiniciando…';
+          App.apiPost('/api/plugin/restart', { hard: true }).catch(function () {}).finally(waitAndReloadHud);
+        });
+      }
+
+      try {
+        if (typeof EventSource === 'function') {
+          var es = new EventSource('/api/events');
+          es.addEventListener('sync', function (ev) {
+            try {
+              var msg = JSON.parse(ev.data || '{}');
+              if (msg && msg.reason === 'plugin_reload') { waitAndReloadHud(); return; }
+            } catch (_) {}
+            loadState();
+          });
+        }
+      } catch (_) {}
+
+      function renderState(state, chatState) {
+        if (!state) return;
+        lastState = state;
+        if (core.applyThemePreference) core.applyThemePreference((state.settings && state.settings.themeMode) || 'auto');
+        if (state.settings && state.settings.popupAlwaysOnTop !== undefined) {
+          syncPinButtons(Boolean(state.settings.popupAlwaysOnTop));
+        }
+
+        var accounts = Array.isArray(state.accounts) ? state.accounts : [];
+        var activeId = state.active_account_id || '';
+        var activeAcc = accounts.filter(function (a) { return (a.id || a.account_id) === activeId; })[0] || accounts[0] || {};
+        var activeWins = core.getAccountQuotaWindows ? core.getAccountQuotaWindows(state, activeAcc.id || activeId, 'gemini') : { win5h: {} };
+        var activePct = activeWins.win5h && activeWins.win5h.estimated_remaining_pct != null ? Math.round(Number(activeWins.win5h.estimated_remaining_pct)) : 0;
+        var notifInfo = core.getNotificationLists ? core.getNotificationLists(state) : { active: [], unreadCount: 0 };
+        var alerts = notifInfo.active || [];
+        var tone = activePct <= 15 ? 'danger' : activePct <= 38 ? 'warn' : 'ok';
+
+        var accName = activeAcc.label || activeAcc.name || activeId || '—';
+        var cmpAcc = document.getElementById('cmp-acc');
+        var cmpPct = document.getElementById('cmp-pct');
+        var cmpAlerts = document.getElementById('cmp-alerts-btn');
+        var cmpDot = document.getElementById('cmp-dot');
+        var essAcc = document.getElementById('ess-active-acc');
+        var essTabAl = document.getElementById('ess-tab-alertas');
+        if (cmpAcc) cmpAcc.textContent = accName;
+        if (cmpPct) {
+          cmpPct.textContent = activePct + '%';
+          cmpPct.className = 'p-pill p-pill-' + tone + ' tabular';
+        }
+        if (cmpAlerts) cmpAlerts.textContent = String(notifInfo.unreadCount || alerts.length);
+        if (cmpDot) cmpDot.style.background = 'var(--' + tone + ')';
+        if (essAcc) essAcc.textContent = accName;
+        if (essTabAl) essTabAl.textContent = alerts.length ? ('Alertas (' + alerts.length + ')') : 'Alertas';
+
+        var qEl = document.getElementById('ess-quotas');
+        if (qEl) {
+          qEl.innerHTML = accounts.slice(0, 3).map(function (a) {
+            var aid = a.id || a.account_id || '';
+            var wins = core.getAccountQuotaWindows ? core.getAccountQuotaWindows(state, aid, 'gemini') : { win5h: {}, winWeekly: {} };
+            var w5 = wins.win5h || {};
+            var wk = wins.winWeekly || {};
+            var pct = w5.estimated_remaining_pct != null ? Math.max(0, Math.min(100, Math.round(Number(w5.estimated_remaining_pct)))) : 0;
+            var wkPct = wk.estimated_remaining_pct != null ? Math.round(Number(wk.estimated_remaining_pct)) + '%' : '';
+            var resetTxt = copy.humanizeReset ? copy.humanizeReset(w5).text : '';
+            var t = pct <= 15 ? 'danger' : pct <= 38 ? 'warn' : 'ok';
+            return (
+              '<div class="p-qrow">' +
+              '  <div class="p-row-between" style="font-size:12px"><strong>' + esc(a.label || a.name || aid) + ' · 5h</strong><span style="color:var(--' + t + ');font-weight:600">' + pct + '%</span></div>' +
+              '  <div class="p-bar p-bar-sm"><div class="p-bar-fill p-fill-' + t + '" style="width:' + pct + '%"></div></div>' +
+              '  <div class="p-row-between p-subtle" style="font-size:12px"><span>' + esc(resetTxt) + '</span><span>' + (wkPct ? 'Semanal ' + wkPct : '') + '</span></div>' +
+              '</div>'
+            );
+          }).join('');
+        }
+
+        var ins = (state.insights && state.insights[0]) || null;
+        var insEl = document.getElementById('ess-insight-text');
+        if (insEl) insEl.textContent = ins ? (ins.title || ins.body) : 'Uso equilibrado nas contas.';
+
+        var lc = (chatState && (chatState.conversation_id || (chatState.contextReport && !chatState.contextReport.error)) ? chatState : null) || state.latest_chat || {};
+        var lcTasks = Array.isArray(lc.tasks) ? lc.tasks : [];
+        var lastT = lcTasks.length ? lcTasks[lcTasks.length - 1] : {};
+        var cr = lc.contextReport && !lc.contextReport.error ? lc.contextReport : null;
+        var ctxTok = (cr && Number(cr.used_tokens) > 0)
+          ? Number(cr.used_tokens)
+          : Number(lastT.context_after_tokens || (lc.totals && lc.totals.peak_context_tokens) || 0);
+        var ctxLimit = Number((cr && cr.limit_tokens) || lc.model_context_window || 1048576);
+        var ctxTarget = Number(lc.context_compact_target_tokens || 150000);
+        var winPct = (cr && cr.used_pct != null && Number.isFinite(Number(cr.used_pct)))
+          ? Math.max(0, Math.min(100, Number(cr.used_pct)))
+          : (ctxLimit > 0 && ctxTok > 0 ? Math.min(100, (ctxTok / ctxLimit) * 100) : 0);
+        var ctxTone = ctxTok >= ctxTarget ? 'danger' : (ctxTok >= ctxTarget * 0.75 ? 'warn' : 'ok');
+        var ctxEl = document.getElementById('ess-ctx-pct');
+        var ctxBar = document.getElementById('ess-ctx-bar');
+        var cmpCtx = document.getElementById('cmp-ctx');
+        if (ctxEl) {
+          ctxEl.textContent = ctxTok > 0 ? (core.fmtK(ctxTok) + ' · ' + winPct.toFixed(1) + '%') : '0%';
+          ctxEl.className = 'p-pill p-pill-' + ctxTone + ' tabular';
+        }
+        if (cmpCtx) cmpCtx.textContent = ctxTok > 0 ? core.fmtK(ctxTok) : '—';
+        if (ctxBar) {
+          ctxBar.style.width = Math.max(ctxTok > 0 ? 2 : 0, winPct).toFixed(1) + '%';
+          ctxBar.className = 'p-bar-fill p-fill-' + ctxTone;
+        }
+
+        var rec = state.recommendation || {};
+        var evEl = document.getElementById('ess-bandit-evidence');
+        if (evEl) {
+          var recModel = rec.recommended_model_id && core.modelLabel ? core.modelLabel(rec.recommended_model_id) : '';
+          var recArch = rec.task_archetype && copy.humanizeArchetype ? copy.humanizeArchetype(rec.task_archetype) : '';
+          evEl.textContent = recModel
+            ? ('Sugestão para ' + (recArch || 'sua tarefa') + ': ' + recModel + ' (' + (rec.arm_samples || 0) + ' amostras).')
+            : 'Equilíbrio entre custo e qualidade ativo.';
+        }
+
+        var alEl = document.getElementById('ess-alerts-list');
+        if (alEl) {
+          alEl.innerHTML = alerts.length
+            ? alerts.slice(0, 5).map(function (n) {
+                var isPred = String(n.kind || '').toLowerCase() === 'predictive';
+                return '<div class="p-notif-item ' + (isPred ? 'p-notif-pred' : 'p-notif-reactive') + '"><strong style="font-size:12px">' + esc(n.title || '') + '</strong><div class="p-muted" style="font-size:12px">' + esc(n.body || n.message || '') + '</div></div>';
+              }).join('')
+            : '<div class="p-empty">Sem alertas ativos.</div>';
+        }
+      }
+
+      function loadState() {
+        if (!App.apiGet) return;
+        var pG = App.apiGet('/api/global');
+        var pC = App.apiPost ? App.apiPost('/api/chat', { conversationId: '', workspace: '' }).catch(function () { return null; }) : Promise.resolve(null);
+        Promise.all([pG, pC]).then(function (res) {
+          renderState(res[0], res[1]);
+        }).catch(function () {});
+      }
+
+      var params = new URLSearchParams(window.location.search || '');
+      setMode(params.get('mode') || 'essential');
+      loadState();
+      setInterval(loadState, 8000);
+    })();
+  </script>
+</body>
+</html>

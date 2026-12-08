@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agy Pulse — Side Panel</title>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/tokens.css">
+  <style>
+    body { margin: 0; padding: 0; background: var(--canvas); color: var(--ink); }
+  </style>
+</head>
+<body class="pulse-ui pulse-surface-aux">
+  <div id="aux-root" class="surface-sidepanel"></div>
+  <script src="/pulse_app.js"></script>
+  <script>
+    (function () {
+      var root = document.getElementById('aux-root');
+      if (window.AgyPulseApp && window.AgyPulseApp.mount) {
+        window.AgyPulseApp.mount({
+          surface: 'aux',
+          transport: 'http',
+          rootEl: root
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

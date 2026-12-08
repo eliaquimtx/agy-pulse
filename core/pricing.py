@@ -1,0 +1,569 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import urllib.request
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from core.paths import get_plugin_root
+
+GENAI_PRICES_URL = (
+    "https://raw.githubusercontent.com/pydantic/genai-prices/"
+    "main/prices/new_data/v2/data_slim.json"
+)
+_SUPPORTED_PROVIDER_PREFIXES = ("gemini", "claude", "gpt", "o1", "o3", "o4")
+
+_EFFORT_SUFFIX_RE = re.compile(r"-(low|medium|high|xhigh)$", re.IGNORECASE)
+_VERSION_HYPHEN_RE = re.compile(r"(?<=\d)-(?=\d)")
+_NOISE_SEGMENT_RE = re.compile(r"-(?:tiered|thinking|preview)(?=-|$)", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    model_id: str
+    display_name: str
+    model_family: str
+    effort: str
+    tier: str
+    pool: str
+    input_per_1m: float
+    cached_per_1m: float
+    output_per_1m: float
+    context_window: int
+    status: str
+    pareto_dominated: bool
+    priced: bool
+
+
+def _default_matrix_path() -> Path:
+    return (
+        get_plugin_root()
+        / "skills"
+        / "model-cost-router"
+        / "references"
+        / "model-matrix.json"
+    )
+
+
+def load_matrix(
+    matrix_json_path: Path | None = None,
+    live_catalog_path: Path | None = None,
+) -> dict[str, object]:
+    target = matrix_json_path if matrix_json_path is not None else _default_matrix_path()
+    data: dict[str, object] = json.loads(target.read_text(encoding="utf-8"))
+
+    models = data.get("models")
+    if not isinstance(models, dict):
+        models = {}
+        data["models"] = models
+
+    if live_catalog_path is not None and live_catalog_path.exists():
+        try:
+            live_raw = json.loads(live_catalog_path.read_text(encoding="utf-8"))
+            live_items = (
+                live_raw.get("models", [])
+                if isinstance(live_raw, dict)
+                else live_raw if isinstance(live_raw, list) else []
+            )
+            for item in live_items:
+                if not isinstance(item, dict):
+                    continue
+                mid = str(item.get("modelId") or item.get("model_id") or "").strip().lower()
+                if not mid:
+                    continue
+                if mid in models and isinstance(models[mid], dict):
+                    if item.get("maxTokens"):
+                        models[mid]["context_window"] = int(item["maxTokens"])
+                    if item.get("displayName"):
+                        models[mid]["display_name"] = str(item["displayName"])
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+
+    return data
+
+
+def _infer_pool(model_id: str) -> str:
+    low = model_id.lower()
+    if any(tok in low for tok in ("claude", "gpt", "o1", "o3", "o4")):
+        return "claude_gpt"
+    return "gemini"
+
+
+from functools import lru_cache
+
+
+@lru_cache(maxsize=512)
+def _candidate_model_keys(normalized: str) -> tuple[str, ...]:
+    """Generate canonical lookup candidates for raw Antigravity model IDs.
+
+    Handles version hyphen/dot variants (claude-sonnet-5-5-medium -> claude-sonnet-5.5-medium)
+    and routing markers like -tiered- (gemini-4-hydrogen-tiered-high -> gemini-4-hydrogen-high).
+    """
+    seen: list[str] = []
+
+    def _add(val: str) -> None:
+        cleaned = re.sub(r"-{2,}", "-", val.strip("-"))
+        if cleaned and cleaned not in seen:
+            seen.append(cleaned)
+
+    _add(normalized)
+    dotted = _VERSION_HYPHEN_RE.sub(".", normalized)
+    _add(dotted)
+    stripped = _NOISE_SEGMENT_RE.sub("", normalized)
+    _add(stripped)
+    _add(_VERSION_HYPHEN_RE.sub(".", stripped))
+    return tuple(seen)
+
+
+_SPEC_CACHE: dict[tuple[object, ...], ModelSpec] = {}
+
+
+def _spec_from_entry(
+    model_id: str,
+    entry: dict[str, object],
+    effort_override: str | None = None,
+) -> ModelSpec:
+    effort = effort_override or str(entry.get("effort", "unknown"))
+    ck = (
+        model_id,
+        effort,
+        entry.get("display_name"),
+        entry.get("model_family"),
+        entry.get("tier"),
+        entry.get("pool"),
+        entry.get("input_per_1m"),
+        entry.get("cached_per_1m"),
+        entry.get("output_per_1m"),
+        entry.get("context_window"),
+        entry.get("status"),
+        entry.get("pareto_dominated"),
+    )
+    cached = _SPEC_CACHE.get(ck)
+    if cached is not None:
+        return cached
+    spec = ModelSpec(
+        model_id=model_id,
+        display_name=str(entry.get("display_name", model_id)),
+        model_family=str(entry.get("model_family", model_id)),
+        effort=effort,
+        tier=str(entry.get("tier", "unknown")),
+        pool=str(entry.get("pool", _infer_pool(model_id))),
+        input_per_1m=float(entry.get("input_per_1m", 0.0)),
+        cached_per_1m=float(entry.get("cached_per_1m", 0.0)),
+        output_per_1m=float(entry.get("output_per_1m", 0.0)),
+        context_window=int(entry.get("context_window", 1_000_000)),
+        status=str(entry.get("status", "active")),
+        pareto_dominated=bool(entry.get("pareto_dominated", False)),
+        priced=True,
+    )
+    if len(_SPEC_CACHE) > 512:
+        _SPEC_CACHE.clear()
+    _SPEC_CACHE[ck] = spec
+    return spec
+
+
+def resolve_model(raw_model_id: str, matrix: dict[str, object]) -> ModelSpec:
+    normalized = (raw_model_id or "").strip().lower()
+    models = matrix.get("models")
+    if isinstance(models, dict) and normalized:
+        direct = models.get(normalized)
+        if isinstance(direct, dict):
+            return _spec_from_entry(normalized, direct)
+        candidates = _candidate_model_keys(normalized)
+        for cand in candidates:
+            entry = models.get(cand)
+            if isinstance(entry, dict):
+                return _spec_from_entry(cand, entry)
+
+        # Fallback: match by canonical model_family (e.g. claude-haiku-4-5-medium -> claude-haiku-4.5)
+        for cand in candidates:
+            match = _EFFORT_SUFFIX_RE.search(cand)
+            effort = match.group(1).lower() if match else None
+            fam_cand = _EFFORT_SUFFIX_RE.sub("", cand) if match else cand
+            if fam_cand in models and isinstance(models[fam_cand], dict):
+                return _spec_from_entry(fam_cand, models[fam_cand], effort_override=effort)
+            for k, entry in models.items():
+                if not isinstance(entry, dict):
+                    continue
+                if str(entry.get("model_family") or "").strip().lower() == fam_cand:
+                    return _spec_from_entry(str(k), entry, effort_override=effort)
+
+    match = _EFFORT_SUFFIX_RE.search(normalized)
+    effort = match.group(1).lower() if match else "unknown"
+    family = _EFFORT_SUFFIX_RE.sub("", normalized) if match else (normalized or "unknown")
+
+    return ModelSpec(
+        model_id=normalized or "unknown",
+        display_name=raw_model_id or "Unknown Model",
+        model_family=family,
+        effort=effort,
+        tier="unknown",
+        pool=_infer_pool(normalized),
+        input_per_1m=0.0,
+        cached_per_1m=0.0,
+        output_per_1m=0.0,
+        context_window=1_000_000,
+        status="unknown",
+        pareto_dominated=False,
+        priced=False,
+    )
+
+
+def compute_cost_usd(
+    spec: ModelSpec,
+    input_tokens: int,
+    cache_read_tokens: int,
+    output_tokens: int,
+) -> float:
+    if not spec.priced:
+        return 0.0
+    cold_in = max(0, int(input_tokens))
+    cached_in = max(0, int(cache_read_tokens))
+    out = max(0, int(output_tokens))
+    return (
+        (cold_in / 1_000_000.0) * spec.input_per_1m
+        + (cached_in / 1_000_000.0) * spec.cached_per_1m
+        + (out / 1_000_000.0) * spec.output_per_1m
+    )
+
+
+def check_matrix_health(
+    matrix: dict[str, object], today_iso: str | None = None
+) -> dict[str, object]:
+    last_verified_str = str(matrix.get("last_verified", "1970-01-01"))
+    ttl_days = int(matrix.get("ttl_days", 30))
+    verified_date = date.fromisoformat(last_verified_str[:10])
+    today = (
+        date.fromisoformat(today_iso[:10])
+        if today_iso is not None
+        else datetime.now(timezone.utc).date()
+    )
+    days_old = (today - verified_date).days
+
+    sunset_models: list[str] = []
+    active_tier_sunset_models: list[str] = []
+    pareto_dominated_models: list[str] = []
+    tiers_cfg = matrix.get("tiers")
+    primary_tier_ids: set[str] = set()
+    if isinstance(tiers_cfg, dict):
+        for t_info in tiers_cfg.values():
+            if isinstance(t_info, dict) and t_info.get("primary"):
+                primary_tier_ids.add(str(t_info["primary"]).strip().lower())
+
+    models = matrix.get("models")
+    if isinstance(models, dict):
+        for mid, entry in models.items():
+            if not isinstance(entry, dict):
+                continue
+            mid_l = str(mid).lower()
+            if entry.get("status") == "sunset":
+                sunset_models.append(str(mid))
+                if mid_l in primary_tier_ids:
+                    active_tier_sunset_models.append(str(mid))
+            if entry.get("pareto_dominated"):
+                pareto_dominated_models.append(str(mid))
+
+    ttl_expired = days_old > ttl_days
+    return {
+        "ttl_expired": ttl_expired,
+        "needs_attention": ttl_expired or bool(active_tier_sunset_models),
+        "days_old": days_old,
+        "ttl_days": ttl_days,
+        "last_verified": last_verified_str,
+        "sunset_models": sorted(sunset_models),
+        "active_tier_sunset_models": sorted(active_tier_sunset_models),
+        "pareto_dominated_models": sorted(pareto_dominated_models),
+    }
+
+
+def _extract_price_value(raw: object) -> float | None:
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    if isinstance(raw, dict):
+        for key in ("base", "price", "value"):
+            val = raw.get(key)
+            if isinstance(val, (int, float)):
+                return float(val)
+    return None
+
+
+def _normalize_genai_prices_entries(
+    raw_payload: object,
+) -> list[dict[str, object]]:
+    """Normalize pydantic/genai-prices data_slim.json into flat model records."""
+    entries: list[dict[str, object]] = []
+
+    def _consume_model(item: dict[str, object], provider_id: str = "") -> None:
+        mid = str(item.get("id") or item.get("model_id") or "").strip().lower()
+        if not mid:
+            return
+        prices_obj = item.get("prices")
+        if isinstance(prices_obj, list) and prices_obj:
+            first = prices_obj[0]
+            prices_obj = first.get("prices", first) if isinstance(first, dict) else {}
+        if not isinstance(prices_obj, dict):
+            prices_obj = {}
+
+        input_p = _extract_price_value(
+            prices_obj.get("input_mtok", item.get("input_per_1m"))
+        )
+        output_p = _extract_price_value(
+            prices_obj.get("output_mtok", item.get("output_per_1m"))
+        )
+        cached_p = _extract_price_value(
+            prices_obj.get("cache_read_mtok", item.get("cached_per_1m"))
+        )
+        if input_p is None and output_p is None:
+            return
+        in_val = float(input_p or 0.0)
+        out_val = float(output_p or 0.0)
+        cached_val = float(cached_p) if cached_p is not None else round(in_val * 0.1, 6)
+
+        ctx_raw = item.get("context_window")
+        ctx_win = int(ctx_raw) if isinstance(ctx_raw, (int, float)) and ctx_raw > 0 else 1_000_000
+
+        entries.append(
+            {
+                "id": mid,
+                "provider": provider_id.lower(),
+                "display_name": str(item.get("name") or item.get("display_name") or mid),
+                "input_per_1m": round(in_val, 6),
+                "cached_per_1m": round(cached_val, 6),
+                "output_per_1m": round(out_val, 6),
+                "context_window": ctx_win,
+            }
+        )
+
+    if isinstance(raw_payload, list):
+        for elem in raw_payload:
+            if not isinstance(elem, dict):
+                continue
+            if isinstance(elem.get("models"), list):
+                prov = str(elem.get("id") or "")
+                for m in elem["models"]:
+                    if isinstance(m, dict):
+                        _consume_model(m, prov)
+            else:
+                _consume_model(elem)
+    elif isinstance(raw_payload, dict):
+        if isinstance(raw_payload.get("providers"), list):
+            for prov_obj in raw_payload["providers"]:
+                if isinstance(prov_obj, dict) and isinstance(prov_obj.get("models"), list):
+                    prov = str(prov_obj.get("id") or "")
+                    for m in prov_obj["models"]:
+                        if isinstance(m, dict):
+                            _consume_model(m, prov)
+        elif isinstance(raw_payload.get("models"), list):
+            for m in raw_payload["models"]:
+                if isinstance(m, dict):
+                    _consume_model(m)
+        elif isinstance(raw_payload.get("models"), dict):
+            for mid, m in raw_payload["models"].items():
+                if isinstance(m, dict):
+                    _consume_model({"id": mid, **m})
+
+    return entries
+
+
+def _infer_tier_for_price(input_per_1m: float) -> str:
+    if input_per_1m <= 1.75:
+        return "T3"
+    if input_per_1m <= 3.25:
+        return "T2"
+    return "T1"
+
+
+def fetch_genai_prices_diff(
+    matrix: dict[str, object],
+    source_url: str = GENAI_PRICES_URL,
+    raw_payload: dict[str, object] | list[object] | None = None,
+) -> dict[str, object]:
+    """Fetch pydantic/genai-prices and compute a reviewable diff without mutating matrix."""
+    payload: object = raw_payload
+    if payload is None:
+        req = urllib.request.Request(
+            source_url,
+            headers={"User-Agent": "agy-pulse/0.2"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+
+    remote_entries = _normalize_genai_prices_entries(payload)
+    models = matrix.get("models")
+    matrix_models: dict[str, dict[str, object]] = (
+        {
+            str(k).lower(): v
+            for k, v in models.items()
+            if isinstance(v, dict)
+        }
+        if isinstance(models, dict)
+        else {}
+    )
+
+    family_to_ids: dict[str, list[str]] = {}
+    for mid, entry in matrix_models.items():
+        fam = str(entry.get("model_family") or "").strip().lower()
+        if fam:
+            family_to_ids.setdefault(fam, []).append(mid)
+
+    added: list[dict[str, object]] = []
+    price_changes: list[dict[str, object]] = []
+    unchanged_count = 0
+    seen_added: set[str] = set()
+    seen_changed: set[str] = set()
+
+    for remote in remote_entries:
+        rid = str(remote["id"])
+        matched_ids: list[str] = []
+        if rid in matrix_models:
+            matched_ids = [rid]
+        elif rid in family_to_ids:
+            matched_ids = sorted(family_to_ids[rid])
+
+        if matched_ids:
+            for mid in matched_ids:
+                existing = matrix_models[mid]
+                old_prices = {
+                    "input_per_1m": round(float(existing.get("input_per_1m", 0.0)), 6),
+                    "cached_per_1m": round(float(existing.get("cached_per_1m", 0.0)), 6),
+                    "output_per_1m": round(float(existing.get("output_per_1m", 0.0)), 6),
+                }
+                new_prices = {
+                    "input_per_1m": float(remote["input_per_1m"]),
+                    "cached_per_1m": float(remote["cached_per_1m"]),
+                    "output_per_1m": float(remote["output_per_1m"]),
+                }
+                if old_prices == new_prices:
+                    unchanged_count += 1
+                elif mid not in seen_changed:
+                    seen_changed.add(mid)
+                    price_changes.append(
+                        {
+                            "action": "update",
+                            "model_id": mid,
+                            "source_model_id": rid,
+                            "display_name": str(existing.get("display_name", mid)),
+                            "old": old_prices,
+                            "new": new_prices,
+                            "input_per_1m": new_prices["input_per_1m"],
+                            "cached_per_1m": new_prices["cached_per_1m"],
+                            "output_per_1m": new_prices["output_per_1m"],
+                        }
+                    )
+        else:
+            if not any(rid.startswith(pref) or pref in rid for pref in _SUPPORTED_PROVIDER_PREFIXES):
+                continue
+            if rid in seen_added:
+                continue
+            seen_added.add(rid)
+            match = _EFFORT_SUFFIX_RE.search(rid)
+            effort = match.group(1).lower() if match else "medium"
+            family = _EFFORT_SUFFIX_RE.sub("", rid) if match else rid
+            added.append(
+                {
+                    "action": "add",
+                    "model_id": rid,
+                    "display_name": str(remote["display_name"]),
+                    "model_family": family,
+                    "effort": effort,
+                    "tier": _infer_tier_for_price(float(remote["input_per_1m"])),
+                    "pool": _infer_pool(rid),
+                    "input_per_1m": float(remote["input_per_1m"]),
+                    "cached_per_1m": float(remote["cached_per_1m"]),
+                    "output_per_1m": float(remote["output_per_1m"]),
+                    "context_window": int(remote["context_window"]),
+                    "status": "active",
+                    "pareto_dominated": False,
+                }
+            )
+
+    return {
+        "source_url": source_url,
+        "added": added,
+        "price_changes": price_changes,
+        "unchanged_count": unchanged_count,
+    }
+
+
+def apply_price_updates(
+    matrix_json_path: Path,
+    updates: list[dict[str, object]],
+) -> dict[str, object]:
+    """Atomically apply reviewed price updates and additions to model-matrix.json."""
+    target = Path(matrix_json_path)
+    data: dict[str, object] = json.loads(target.read_text(encoding="utf-8"))
+    models = data.get("models")
+    if not isinstance(models, dict):
+        models = {}
+        data["models"] = models
+
+    added_count = 0
+    updated_count = 0
+
+    for upd in updates:
+        if not isinstance(upd, dict):
+            continue
+        mid = str(upd.get("model_id") or "").strip().lower()
+        if not mid:
+            continue
+        new_block = upd.get("new") if isinstance(upd.get("new"), dict) else upd
+        if mid in models and isinstance(models[mid], dict):
+            entry = models[mid]
+            for field in ("input_per_1m", "cached_per_1m", "output_per_1m"):
+                if field in new_block and new_block[field] is not None:
+                    entry[field] = float(new_block[field])
+            if "context_window" in upd and upd["context_window"]:
+                entry["context_window"] = int(upd["context_window"])
+            updated_count += 1
+        else:
+            match = _EFFORT_SUFFIX_RE.search(mid)
+            effort = str(upd.get("effort") or (match.group(1).lower() if match else "medium"))
+            family = str(upd.get("model_family") or (_EFFORT_SUFFIX_RE.sub("", mid) if match else mid))
+            in_p = float(new_block.get("input_per_1m", 0.0))
+            models[mid] = {
+                "display_name": str(upd.get("display_name") or mid),
+                "model_family": family,
+                "effort": effort,
+                "tier": str(upd.get("tier") or _infer_tier_for_price(in_p)),
+                "pool": str(upd.get("pool") or _infer_pool(mid)),
+                "input_per_1m": in_p,
+                "cached_per_1m": float(new_block.get("cached_per_1m", round(in_p * 0.1, 6))),
+                "output_per_1m": float(new_block.get("output_per_1m", 0.0)),
+                "context_window": int(upd.get("context_window") or 1_000_000),
+                "status": str(upd.get("status") or "active"),
+                "pareto_dominated": bool(upd.get("pareto_dominated", False)),
+            }
+            added_count += 1
+
+    today_str = datetime.now(timezone.utc).date().isoformat()
+    data["last_verified"] = today_str
+
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".model-matrix-", suffix=".tmp", dir=str(target.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2, ensure_ascii=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+    return {
+        "applied_count": added_count + updated_count,
+        "added_count": added_count,
+        "updated_count": updated_count,
+        "last_verified": today_str,
+        "matrix_path": str(target),
+    }

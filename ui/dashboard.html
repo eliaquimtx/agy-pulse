@@ -6194,6 +6194,12 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
       aaClearBtn.hidden = !Boolean(aaStatus.has_saved_key);
     }
 
+    const allModels = Array.isArray(d.models) ? d.models : [];
+    const modelById = {};
+    allModels.forEach((m) => {
+      if (m && m.model_id) modelById[String(m.model_id).toLowerCase()] = m;
+    });
+
     const tiersGrid = root.querySelector('#matrix-tiers-grid');
     if (tiersGrid) {
       const tc = d.tiers_comparison || {};
@@ -6205,6 +6211,11 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
         const fp = obs > 0 ? `${Number(emp.first_pass_rate_pct || 0).toFixed(0)}% acerto (${obs})` : 'Sem amostras';
         const quotaStr = obs > 0 ? `${Number(emp.avg_quota_5h_pct || 0).toFixed(2)}% cota 5h` : 'Prior ativo';
         const primaryLabel = item.primary ? core.modelLabel(item.primary) : '—';
+        const primaryEntry = item.primary ? modelById[String(item.primary).toLowerCase()] : null;
+        const primaryBench = (primaryEntry && primaryEntry.benchmarks) || {};
+        const tierIiHtml = primaryBench.intelligence_index != null
+          ? `<span class="p-pill p-pill-ok tabular" style="font-size:10px;padding:1px 6px">II ${Number(primaryBench.intelligence_index).toFixed(1)}</span>`
+          : '';
         const divs = Array.isArray(item.bandit_divergences) ? item.bandit_divergences : [];
         const divCats = divs.map((x) => (copy.humanizeCategory ? copy.humanizeCategory(x.category) : x.category)).slice(0, 2).join(', ');
         const alignHtml = divs.length
@@ -6213,7 +6224,7 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
         return (
           '<div class="p-sub p-stack-sm" style="padding:12px" data-tip="matrix_tier_' + core.esc(tk) + '" tabindex="0">' +
           '<div class="p-row-between"><strong class="p-tip-lbl">' + core.esc(tk) + '<span class="p-tip-i" aria-hidden="true">i</span></strong><span class="p-subtle" style="font-size:11px">' + core.esc(copy.humanizeTier(tk)) + '</span></div>' +
-          '<div style="font-size:12px;font-weight:600">' + core.esc(primaryLabel) + '</div>' +
+          '<div class="p-row-between" style="gap:6px"><span style="font-size:12px;font-weight:600">' + core.esc(primaryLabel) + '</span>' + tierIiHtml + '</div>' +
           '<div class="p-muted" style="font-size:11px">' + core.esc(item.role || 'Catálogo padrão') + '</div>' +
           alignHtml +
           '<div class="p-row-between" style="font-size:11px;margin-top:4px"><span class="p-pill p-pill-neutral">' + core.esc(fp) + '</span><span class="p-subtle tabular">' + core.esc(quotaStr) + '</span></div>' +
@@ -6222,7 +6233,6 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
       }).join('');
     }
 
-    const allModels = Array.isArray(d.models) ? d.models : [];
     const filtered = allModels.filter((m) => {
       const st = String(m.status || 'active').toLowerCase();
       const pool = String(m.pool || '').toLowerCase();
@@ -14736,6 +14746,7 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
           _modelMatrixLoaded: Boolean(prev._modelMatrixLoaded),
           _modelMatrixDirty: Boolean(prev._modelMatrixDirty),
           _modelMatrixRenderSig: prev._modelMatrixRenderSig || '',
+          updateStatus: prev.updateStatus || null,
           matrixFilter: prev.matrixFilter || 'active',
           _priceSync: prev._priceSync || null,
           _initialTabLoaded: Boolean(prev._initialTabLoaded),

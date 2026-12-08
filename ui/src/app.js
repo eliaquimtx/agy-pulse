@@ -408,6 +408,7 @@
           _modelMatrixLoaded: Boolean(prev._modelMatrixLoaded),
           _modelMatrixDirty: Boolean(prev._modelMatrixDirty),
           _modelMatrixRenderSig: prev._modelMatrixRenderSig || '',
+          updateStatus: prev.updateStatus || null,
           matrixFilter: prev.matrixFilter || 'active',
           _priceSync: prev._priceSync || null,
           _initialTabLoaded: Boolean(prev._initialTabLoaded),

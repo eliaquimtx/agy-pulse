@@ -15,7 +15,7 @@ GENAI_PRICES_URL = (
     "https://raw.githubusercontent.com/pydantic/genai-prices/"
     "main/prices/new_data/v2/data_slim.json"
 )
-ARTIFICIAL_ANALYSIS_API_URL = "https://artificialanalysis.ai/api/v2/language/models"
+ARTIFICIAL_ANALYSIS_API_URL = "https://artificialanalysis.ai/api/v2/language/models/free"
 ARTIFICIAL_ANALYSIS_CACHE_TTL_SEC = 6 * 3600
 _SUPPORTED_PROVIDER_PREFIXES = ("gemini", "claude", "gpt", "o1", "o3", "o4")
 

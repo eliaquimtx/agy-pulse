@@ -924,7 +924,7 @@ def fetch_artificial_analysis_benchmarks(
     *,
     force: bool = False,
     cache_path: Path | None = None,
-    max_pages: int = 2,
+    max_pages: int = 10,
     fetcher: object = None,
 ) -> dict[str, object]:
     """Fetch Artificial Analysis API v2 (Free Tier) Intelligence Index & pricing with 6h local cache and 429 cooldown."""

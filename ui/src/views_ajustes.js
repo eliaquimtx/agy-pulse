@@ -153,7 +153,10 @@
       '  <section class="p-panel p-stack" id="ajustes-aa-panel" data-module-id="ajustes_benchmarks_aa">' +
       '    <div class="p-panel-head">' +
       '      <div><h2 class="p-panel-title">Benchmarks externos · Artificial Analysis API v2</h2><p class="p-section-sub">Opcional (tier gratuito em artificialanalysis.ai). Preenche o Intelligence Index e Coding Index na Matriz de Modelos e no Sincronizador de Preços.</p></div>' +
-      '      <span class="p-pill p-pill-neutral" id="set-aa-status-badge">Não configurada</span>' +
+      '      <div class="p-row-nowrap" style="gap:8px;align-items:center">' +
+      '        <span class="p-pill p-pill-neutral" id="set-aa-status-badge">Não configurada</span>' +
+      '        <label class="p-switch" title="Ativar/desativar Benchmarks Artificial Analysis"><input type="checkbox" id="set-aa-enabled" checked aria-label="Ativar benchmarks Artificial Analysis" /><span class="p-switch-track"></span></label>' +
+      '      </div>' +
       '    </div>' +
       '    <div class="p-row-nowrap" style="gap:6px">' +
       '      <input type="password" class="p-input" id="set-aa-apikey" style="flex:1" autocomplete="off" spellcheck="false" placeholder="Cole sua API key gratuita do Artificial Analysis (ou use ARTIFICIAL_ANALYSIS_API_KEY)" aria-label="API Key do Artificial Analysis" />' +
@@ -1183,6 +1186,25 @@
       });
     }
 
+    var aaEnabledChk = root.querySelector('#set-aa-enabled');
+    if (aaEnabledChk) {
+      aaEnabledChk.addEventListener('change', function () {
+        if (!ctx.transport || !ctx.transport.updateSettings) return;
+        var nextOn = Boolean(aaEnabledChk.checked);
+        ctx.transport.updateSettings({ benchmarks: { artificialAnalysisEnabled: nextOn } }).then(function () {
+          if (ctx.state) {
+            ctx.state._modelMatrixDirty = true;
+            ctx.state._modelMatrixRenderSig = '';
+          }
+          if (ctx.showToast) ctx.showToast({ title: nextOn ? 'Benchmarks AA ativados' : 'Benchmarks AA desativados', body: nextOn ? 'Exibindo Intelligence Index na Matriz de Modelos.' : 'Botões e badges do AA ocultados.', tone: 'ok' });
+          if (ctx.refresh) ctx.refresh();
+        }).catch(function () {
+          aaEnabledChk.checked = !nextOn;
+          if (ctx.showToast) ctx.showToast('Erro ao atualizar preferência do Artificial Analysis.', 'warn');
+        });
+      });
+    }
+
     var aaSaveBtn = root.querySelector('#set-aa-save-btn');
     if (aaSaveBtn) {
       aaSaveBtn.addEventListener('click', function () {
@@ -1374,12 +1396,18 @@
     }
 
     var bmCfg = s.benchmarks || {};
+    var aaOn = bmCfg.artificialAnalysisEnabled !== false;
+    var aaEnabledEl = root.querySelector('#set-aa-enabled');
+    if (aaEnabledEl) aaEnabledEl.checked = aaOn;
     var aaBadge = root.querySelector('#set-aa-status-badge');
     var aaClear = root.querySelector('#set-aa-clear-btn');
     if (aaBadge) {
       var hasSaved = Boolean(bmCfg.hasArtificialAnalysisKey || bmCfg.hasArtificialAnalysisApiKey);
       var hasEnv = Boolean(bmCfg.artificialAnalysisEnvPresent || bmCfg.envArtificialAnalysisApiKeyPresent);
-      if (hasSaved) {
+      if (!aaOn) {
+        aaBadge.textContent = 'Desativado';
+        aaBadge.className = 'p-pill p-pill-neutral';
+      } else if (hasSaved) {
         aaBadge.textContent = 'Chave salva';
         aaBadge.className = 'p-pill p-pill-ok';
       } else if (hasEnv) {

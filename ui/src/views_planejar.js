@@ -619,7 +619,8 @@
         const primaryLabel = item.primary ? core.modelLabel(item.primary) : '—';
         const primaryEntry = item.primary ? modelById[String(item.primary).toLowerCase()] : null;
         const primaryBench = (primaryEntry && primaryEntry.benchmarks) || {};
-        const tierIiHtml = primaryBench.intelligence_index != null
+        const aaOn = !(ctx.state && ctx.state.settings && ctx.state.settings.benchmarks && ctx.state.settings.benchmarks.artificialAnalysisEnabled === false);
+        const tierIiHtml = (aaOn && primaryBench.intelligence_index != null)
           ? `<span class="p-pill p-pill-ok tabular" style="font-size:10px;padding:1px 6px">II ${Number(primaryBench.intelligence_index).toFixed(1)}</span>`
           : '';
         const divs = Array.isArray(item.bandit_divergences) ? item.bandit_divergences : [];
@@ -1921,6 +1922,14 @@
       if (!guides.length) {
         grid.innerHTML = `<div class="p-empty">Continue usando os agentes para montar seu guia personalizado por tipo de tarefa.</div>`;
       } else {
+        const aaOnGuide = !(ctx.state && ctx.state.settings && ctx.state.settings.benchmarks && ctx.state.settings.benchmarks.artificialAnalysisEnabled === false);
+        const mmList = (aaOnGuide && ctx.state && ctx.state.modelMatrixData && Array.isArray(ctx.state.modelMatrixData.models)) ? ctx.state.modelMatrixData.models : [];
+        const iiByModel = {};
+        mmList.forEach((m) => {
+          if (m && m.model_id && m.benchmarks && m.benchmarks.intelligence_index != null) {
+            iiByModel[String(m.model_id).toLowerCase()] = Number(m.benchmarks.intelligence_index);
+          }
+        });
         grid.innerHTML = guides.slice(0, 9).map((g) => {
           const isSel = g.key === selectedKey;
           const qTxt = g.quotaPerTask != null && Number(g.quotaPerTask) > 0
@@ -1928,13 +1937,15 @@
             : copy.humanizeTier(g.tier);
           const hitTxt = g.hitPct != null ? `${g.hitPct}% acerto 1ª` : copy.humanizeTier(g.tier);
           const hitColor = g.hitPct == null ? 'var(--ok)' : (g.hitPct >= 85 ? 'var(--ok)' : (g.hitPct >= 75 ? 'var(--warn)' : 'var(--danger)'));
+          const gIi = g.modelId ? iiByModel[String(g.modelId).toLowerCase()] : null;
+          const gIiBadge = gIi != null ? `<span class="p-pill p-pill-ok tabular" style="font-size:10px;padding:1px 6px">II ${gIi.toFixed(1)}</span>` : '';
           return `
             <button type="button" class="p-rec-card ${isSel ? 'selected is-active' : ''}" data-select-archetype="${core.esc(g.key)}">
               <div class="p-row-between">
                 <span class="p-muted" style="font-size:12px;font-weight:500">${core.esc(g.label)}</span>
                 <span class="p-subtle tabular" style="font-size:12px">${g.samples} tarefas</span>
               </div>
-              <div style="font-size:14px;font-weight:600">${core.esc(g.displayModel)}</div>
+              <div class="p-row-between" style="gap:6px"><span style="font-size:14px;font-weight:600">${core.esc(g.displayModel)}</span>${gIiBadge}</div>
               <div class="p-row-between tabular" style="font-size:12px">
                 <span style="color:${hitColor};font-weight:600">${core.esc(hitTxt)}</span>
                 <span class="p-muted">${core.esc(qTxt)}</span>
@@ -3064,8 +3075,23 @@
         }
       });
     }
-    setSubTab(ctx, ctx.state.planejarSub || 'sim', { fromRender: true });
-    _syncSimRefinerBar(ctx, root, globalState || ctx.state || {});
+    const gs = globalState || ctx.state || {};
+    const sObj = (gs && gs.settings) || {};
+    const aiRefEnabled = Boolean(sObj.predictor && sObj.predictor.llmRefiner && sObj.predictor.llmRefiner.enabled);
+    const aaEnabled = !sObj.benchmarks || sObj.benchmarks.artificialAnalysisEnabled !== false;
+    const simAiBtn = root.querySelector('#sim-run-ai-btn');
+    if (simAiBtn) simAiBtn.hidden = !aiRefEnabled;
+    const simRefBar = root.querySelector('#sim-refiner-bar');
+    if (simRefBar) simRefBar.hidden = !aiRefEnabled;
+    const aiHistTabBtn = root.querySelector('[data-planejar-sub="ai_history"]');
+    if (aiHistTabBtn) aiHistTabBtn.hidden = !aiRefEnabled;
+    const aaCfgBtn = root.querySelector('#matrix-aa-config-btn');
+    if (aaCfgBtn) aaCfgBtn.hidden = !aaEnabled;
+    const aaPanelEl = root.querySelector('#matrix-aa-panel');
+    if (aaPanelEl && !aaEnabled) aaPanelEl.hidden = true;
+    const desiredSub = (!aiRefEnabled && ctx.state.planejarSub === 'ai_history') ? 'sim' : (ctx.state.planejarSub || 'sim');
+    setSubTab(ctx, desiredSub, { fromRender: true });
+    _syncSimRefinerBar(ctx, root, gs);
     _renderModelsGuide(ctx, root, globalState || {});
     _renderRunway(root, globalState || {});
     const simRes = (ctx.state && ctx.state.lastSimResult) || {};

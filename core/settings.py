@@ -440,6 +440,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
         },
     },
     "benchmarks": {
+        "artificialAnalysisEnabled": True,
         "artificialAnalysisApiKeyEncrypted": "",
         "artificialAnalysisApiKeyHint": "",
     },

@@ -45,12 +45,24 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _bare_tool_name(name: str) -> str:
+    raw = str(name or "").strip()
+    if ":" in raw:
+        return raw.rsplit(":", 1)[-1]
+    return raw
+
+
 def _infer_tool_archetype(tool_counts: dict[str, int]) -> str:
-    if any(tool_counts.get(t, 0) > 0 for t in _EDIT_TOOLS):
+    bare_counts: dict[str, int] = {}
+    for k, v in tool_counts.items():
+        if v > 0:
+            bk = _bare_tool_name(k)
+            bare_counts[bk] = bare_counts.get(bk, 0) + v
+    if any(bare_counts.get(t, 0) > 0 for t in _EDIT_TOOLS):
         return "code_edit"
-    if any(tool_counts.get(t, 0) > 0 for t in _OPS_TOOLS):
+    if any(bare_counts.get(t, 0) > 0 for t in _OPS_TOOLS):
         return "ops"
-    if any(tool_counts.get(t, 0) > 0 for t in _RESEARCH_TOOLS):
+    if any(bare_counts.get(t, 0) > 0 for t in _RESEARCH_TOOLS):
         return "research"
     return "chat"
 

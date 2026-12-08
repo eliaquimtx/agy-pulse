@@ -31,6 +31,13 @@ _READ_SEARCH_TOOLS = frozenset(
 )
 
 
+def _bare_tool_name(name: str) -> str:
+    raw = str(name or "").strip()
+    if ":" in raw:
+        return raw.rsplit(":", 1)[-1]
+    return raw
+
+
 def detect_doom_loop(
     conn: sqlite3.Connection,
     conversation_id: str,
@@ -131,14 +138,15 @@ def detect_doom_loop(
             cur_streak = 0
             prev_err_tool = None
 
-        if tname in _EDIT_TOOLS:
+        bare = _bare_tool_name(tname)
+        if bare in _EDIT_TOOLS:
             if saw_err_after_edit:
                 osc_cycles += 1
                 saw_err_after_edit = False
             saw_edit = True
             cur_spin_steps = 0
             cur_spin_tokens = 0
-        elif tname in _READ_SEARCH_TOOLS:
+        elif bare in _READ_SEARCH_TOOLS:
             cur_spin_steps += 1
             cur_spin_tokens += inp + out
             if cur_spin_steps > max_spin_steps:

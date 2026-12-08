@@ -632,6 +632,107 @@ def to_repo_relative_path(raw_path: str, project_name: str = "") -> str:
     return rel
 
 
+_KNOWN_MCP_SERVERS: tuple[str, ...] = (
+    "agy-pulse_telemetry",
+    "context7_context7",
+    "cloudflare_cloudflare",
+    "notion_notion",
+    "trello_trello",
+    "agent-memory",
+    "local-docs",
+    "codegraph",
+    "context7",
+    "serena",
+    "supabase",
+    "firebase",
+    "playwright",
+    "deepwiki",
+    "cloudflare",
+    "notion",
+    "trello",
+)
+
+_RESULT_STEP_TYPES = frozenset({"GENERIC", "TOOL_RESULT", "TOOL_RESPONSE", "COMMAND_RESULT"})
+_READ_RANGE_RE = re.compile(r"(?:Showing lines|Partial read \(lines)\s+(\d+)-(\d+)\s+of\s+(\d+)")
+_SHOWING_BYTES_RE = re.compile(r"Showing bytes\s+\d+-\d+\s+of\s+(\d+)")
+_TRUNCATED_BYTES_RE = re.compile(r"<truncated\s+(\d+)\s+bytes>", re.IGNORECASE)
+_HOOK_REWRITE_MARKER = "A pre-tool hook changed the arguments of this tool call before it ran."
+_RTK_BYPASS_RE = re.compile(r"(?:^|[;&|]\s*)rtk\s+(?:bypass|proxy)\b", re.IGNORECASE)
+_RTK_EXPLICIT_RE = re.compile(r"(?:^|[;&|]\s*)rtk\s+(?!bypass\b|proxy\b)[a-z0-9_.-]+", re.IGNORECASE)
+
+
+def bare_tool_name(name: str) -> str:
+    raw = str(name or "").strip()
+    if ":" in raw:
+        return raw.rsplit(":", 1)[-1]
+    return raw
+
+
+def _unquote_arg(val: object) -> object:
+    if not isinstance(val, str):
+        return val
+    s = val.strip()
+    if len(s) >= 2 and (
+        (s[0] == '"' and s[-1] == '"')
+        or (s[0] == "{" and s[-1] == "}")
+        or (s[0] == "[" and s[-1] == "]")
+    ):
+        try:
+            return json.loads(s)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            return val
+    return val
+
+
+def _normalize_mcp_server(server: str) -> str:
+    s = str(server or "").strip()
+    if "_" in s:
+        parts = s.split("_")
+        if len(parts) == 2 and parts[0] == parts[1]:
+            return parts[0]
+    return s
+
+
+def unwrap_tool_call(tc: dict[str, object]) -> tuple[str, str, dict[str, object]]:
+    """Unwrap native, lazy call_mcp_tool, or eager mcp_<server>_<tool> invocations."""
+    raw_name = str(tc.get("name") or "unknown").strip()
+    raw_args = tc.get("arguments") or tc.get("args") or tc.get("input")
+    if isinstance(raw_args, str):
+        decoded = _unquote_arg(raw_args)
+        args_dict: dict[str, object] = decoded if isinstance(decoded, dict) else {}
+    elif isinstance(raw_args, dict):
+        args_dict = {str(k): _unquote_arg(v) for k, v in raw_args.items()}
+    else:
+        args_dict = {}
+
+    if raw_name == "call_mcp_tool":
+        server = _normalize_mcp_server(str(args_dict.get("ServerName") or args_dict.get("server_name") or ""))
+        tool = str(args_dict.get("ToolName") or args_dict.get("tool_name") or "").strip()
+        inner = args_dict.get("Arguments") or args_dict.get("arguments")
+        if isinstance(inner, str):
+            inner = _unquote_arg(inner)
+        inner_dict: dict[str, object] = inner if isinstance(inner, dict) else {}
+        if server and tool:
+            return server, f"{server}:{tool}", inner_dict
+        if tool:
+            return server, tool, inner_dict
+        return server, raw_name, inner_dict
+
+    if raw_name.startswith("mcp_"):
+        rest = raw_name[4:]
+        for prefix in _KNOWN_MCP_SERVERS:
+            if rest.startswith(prefix + "_"):
+                server = _normalize_mcp_server(prefix)
+                tool = rest[len(prefix) + 1 :]
+                return server, f"{server}:{tool}", args_dict
+        if "_" in rest:
+            first, tail = rest.split("_", 1)
+            server = _normalize_mcp_server(first)
+            return server, f"{server}:{tail}", args_dict
+
+    return "", raw_name, args_dict
+
+
 def classify_archetype(
     tool_counts: dict[str, int],
     tool_error_count: int = 0,
@@ -645,10 +746,10 @@ def classify_archetype(
     if not tool_counts:
         return "chat"
 
-    edit_n = sum(v for k, v in tool_counts.items() if k in _EDIT_TOOLS)
-    research_n = sum(v for k, v in tool_counts.items() if k in _RESEARCH_TOOLS)
-    ops_n = sum(v for k, v in tool_counts.items() if k in _OPS_TOOLS)
-    plan_n = sum(v for k, v in tool_counts.items() if k in _PLAN_TOOLS)
+    edit_n = sum(v for k, v in tool_counts.items() if bare_tool_name(k) in _EDIT_TOOLS)
+    research_n = sum(v for k, v in tool_counts.items() if bare_tool_name(k) in _RESEARCH_TOOLS)
+    ops_n = sum(v for k, v in tool_counts.items() if bare_tool_name(k) in _OPS_TOOLS)
+    plan_n = sum(v for k, v in tool_counts.items() if bare_tool_name(k) in _PLAN_TOOLS)
 
     if edit_n >= 4 and ops_n == 0:
         return "refactor"
@@ -678,19 +779,272 @@ _PASS_TEXT_RE = re.compile(
 )
 
 
-def _extract_tool_target_path(tc: dict[str, object]) -> str | None:
-    args = tc.get("arguments") or tc.get("args") or tc.get("input")
-    if isinstance(args, str):
-        try:
-            args = json.loads(args)
-        except json.JSONDecodeError:
-            return None
+def _extract_tool_target_path(
+    tc: dict[str, object],
+    unwrapped_args: dict[str, object] | None = None,
+) -> str | None:
+    args: object = unwrapped_args
+    if args is None:
+        args = tc.get("arguments") or tc.get("args") or tc.get("input")
+        if isinstance(args, str):
+            args = _unquote_arg(args)
     if isinstance(args, dict):
         for k in ("Path", "path", "file_path", "TargetFile", "relative_path"):
-            v = args.get(k)
+            v = _unquote_arg(args.get(k))
             if isinstance(v, str) and v.strip():
                 return v.strip().lower()
     return None
+
+
+def _classify_tool_error_class(ev: dict[str, object], content: str) -> tuple[int, str]:
+    status_err = str(ev.get("status") or "").upper() == "ERROR"
+    is_err = bool(ev.get("is_error") or ev.get("error") or status_err)
+    low = (str(ev.get("error") or "") + " " + content).lower()
+    if not is_err:
+        if "command exited with code " in low and "command exited with code 0" not in low:
+            return 1, "nonzero_exit"
+        return 0, ""
+    if "does not exist" in low or "no such file" in low or "file not found" in low or "cannot find the path" in low:
+        return 1, "file_not_found"
+    if "target not found" in low or "did not match" in low or "edit_target_mismatch" in low or "failed to match" in low:
+        return 1, "edit_mismatch"
+    if "lsp" in low or "symbol not found" in low or "language server" in low:
+        return 1, "lsp_error"
+    if "rate limit" in low or "429" in low or "too many requests" in low:
+        return 1, "rate_limit"
+    if "timed out" in low or "timeout" in low:
+        return 1, "timeout"
+    if "command exited with code " in low and "command exited with code 0" not in low:
+        return 1, "nonzero_exit"
+    return 1, "tool_error"
+
+
+def _initial_tool_event_record(
+    *,
+    conversation_id: str,
+    task_seq: int,
+    step_index: int,
+    call_index: int,
+    ts: str,
+    account_id: str,
+    project_name: str,
+    model_id: str,
+    raw_tool_name: str,
+    canonical_tool: str,
+    mcp_server: str,
+    unwrapped_args: dict[str, object],
+) -> dict[str, object]:
+    target_raw = _extract_tool_target_path({}, unwrapped_args=unwrapped_args) or ""
+    rel_target = to_repo_relative_path(target_raw, project_name=project_name or "") if target_raw else ""
+    target_ext = Path(rel_target).suffix.lower() if rel_target else ""
+
+    execution_mode = "raw"
+    optimizer_id = ""
+    if mcp_server:
+        optimizer_id = mcp_server
+        execution_mode = "optimized"
+    elif bare_tool_name(canonical_tool) == "run_command":
+        cmd = str(_unquote_arg(unwrapped_args.get("CommandLine") or unwrapped_args.get("command") or "") or "").strip()
+        if _RTK_BYPASS_RE.search(cmd):
+            execution_mode = "bypass"
+            optimizer_id = "rtk"
+        elif _RTK_EXPLICIT_RE.search(cmd):
+            execution_mode = "optimized"
+            optimizer_id = "rtk"
+
+    return {
+        "conversation_id": conversation_id,
+        "task_seq": task_seq,
+        "step_index": step_index,
+        "call_index": call_index,
+        "ts": ts,
+        "account_id": account_id,
+        "project_name": project_name,
+        "model_id": model_id,
+        "raw_tool_name": raw_tool_name,
+        "canonical_tool": canonical_tool,
+        "mcp_server": mcp_server,
+        "optimizer_id": optimizer_id,
+        "execution_mode": execution_mode,
+        "target_path": rel_target,
+        "target_ext": target_ext,
+        "file_total_lines": 0,
+        "lines_shown": 0,
+        "result_bytes": 0,
+        "truncated_bytes": 0,
+        "estimated_result_tokens": 0,
+        "estimated_raw_tokens": 0,
+        "saved_tokens": 0,
+        "savings_confidence": "none",
+        "avoidable_raw_tokens": 0,
+        "missed_optimizer_id": "",
+        "is_error": 0,
+        "error_class": "",
+    }
+
+
+def _apply_result_to_tool_event(rec: dict[str, object], ev: dict[str, object]) -> dict[str, object]:
+    content = str(ev.get("content") or "")
+    raw_bytes = len(content.encode("utf-8"))
+    truncated_bytes = 0
+
+    m_trunc = _TRUNCATED_BYTES_RE.search(content)
+    if m_trunc:
+        truncated_bytes = int(m_trunc.group(1))
+
+    true_bytes = raw_bytes + truncated_bytes
+    m_show_bytes = _SHOWING_BYTES_RE.search(content)
+    if m_show_bytes:
+        total_reported = int(m_show_bytes.group(1))
+        if total_reported > true_bytes:
+            true_bytes = total_reported
+        if total_reported > raw_bytes:
+            truncated_bytes = max(truncated_bytes, total_reported - raw_bytes)
+
+    est_result_tokens = max(1, true_bytes // 4) if true_bytes > 0 else 0
+    is_err, err_class = _classify_tool_error_class(ev, content)
+
+    canonical = str(rec.get("canonical_tool") or "")
+    bare = bare_tool_name(canonical)
+    exec_mode = str(rec.get("execution_mode") or "raw")
+    opt_id = str(rec.get("optimizer_id") or "")
+    file_total_lines = int(rec.get("file_total_lines") or 0)
+    lines_shown = int(rec.get("lines_shown") or 0)
+    est_raw_tokens = est_result_tokens
+    saved_tokens = 0
+    savings_conf = str(rec.get("savings_confidence") or "none")
+
+    if bare == "read_file":
+        m_range = _READ_RANGE_RE.search(content)
+        if m_range:
+            s_line = int(m_range.group(1))
+            e_line = int(m_range.group(2))
+            tot_lines = int(m_range.group(3))
+            file_total_lines = tot_lines
+            lines_shown = max(0, e_line - s_line + 1)
+            is_partial_byte = "Partial read (lines" in content and m_show_bytes is not None
+            if (s_line > 1 or e_line < tot_lines) and not is_partial_byte and tot_lines > 0:
+                opt_id = "native_read_slice"
+                exec_mode = "optimized"
+                savings_conf = "exact"
+                est_raw_tokens = int(round(est_result_tokens * (tot_lines / max(1, lines_shown))))
+                saved_tokens = max(0, est_raw_tokens - est_result_tokens)
+            else:
+                exec_mode = "raw"
+    elif bare == "run_command":
+        if _HOOK_REWRITE_MARKER in content:
+            exec_mode = "hook_rewritten"
+            if not opt_id:
+                opt_id = "hook_unknown"
+
+    rec["optimizer_id"] = opt_id
+    rec["execution_mode"] = exec_mode
+    rec["file_total_lines"] = file_total_lines
+    rec["lines_shown"] = lines_shown
+    rec["result_bytes"] = true_bytes
+    rec["truncated_bytes"] = truncated_bytes
+    rec["estimated_result_tokens"] = est_result_tokens
+    rec["estimated_raw_tokens"] = est_raw_tokens
+    rec["saved_tokens"] = saved_tokens
+    rec["savings_confidence"] = savings_conf
+    rec["is_error"] = is_err
+    rec["error_class"] = err_class
+    return rec
+
+
+def _has_tool_events_table(conn: sqlite3.Connection) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tool_events'"
+        ).fetchone()
+        is not None
+    )
+
+
+def _upsert_tool_event(conn: sqlite3.Connection, rec: dict[str, object]) -> None:
+    conn.execute(
+        """
+        INSERT INTO tool_events(
+            conversation_id, task_seq, step_index, call_index, ts,
+            account_id, project_name, model_id,
+            raw_tool_name, canonical_tool, mcp_server, optimizer_id, execution_mode,
+            target_path, target_ext, file_total_lines, lines_shown,
+            result_bytes, truncated_bytes, estimated_result_tokens, estimated_raw_tokens,
+            saved_tokens, savings_confidence, avoidable_raw_tokens, missed_optimizer_id,
+            is_error, error_class
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(conversation_id, step_index, call_index) DO UPDATE SET
+            optimizer_id = excluded.optimizer_id,
+            execution_mode = excluded.execution_mode,
+            file_total_lines = excluded.file_total_lines,
+            lines_shown = excluded.lines_shown,
+            result_bytes = excluded.result_bytes,
+            truncated_bytes = excluded.truncated_bytes,
+            estimated_result_tokens = excluded.estimated_result_tokens,
+            estimated_raw_tokens = excluded.estimated_raw_tokens,
+            saved_tokens = excluded.saved_tokens,
+            savings_confidence = excluded.savings_confidence,
+            is_error = excluded.is_error,
+            error_class = excluded.error_class
+        WHERE tool_events.result_bytes = 0
+        """,
+        (
+            rec["conversation_id"],
+            rec["task_seq"],
+            rec["step_index"],
+            rec["call_index"],
+            rec["ts"],
+            rec["account_id"],
+            rec["project_name"],
+            rec["model_id"],
+            rec["raw_tool_name"],
+            rec["canonical_tool"],
+            rec["mcp_server"],
+            rec["optimizer_id"],
+            rec["execution_mode"],
+            rec["target_path"],
+            rec["target_ext"],
+            rec["file_total_lines"],
+            rec["lines_shown"],
+            rec["result_bytes"],
+            rec["truncated_bytes"],
+            rec["estimated_result_tokens"],
+            rec["estimated_raw_tokens"],
+            rec["saved_tokens"],
+            rec["savings_confidence"],
+            rec["avoidable_raw_tokens"],
+            rec["missed_optimizer_id"],
+            rec["is_error"],
+            rec["error_class"],
+        ),
+    )
+
+
+def _pair_orphan_tool_result(
+    conn: sqlite3.Connection,
+    conversation_id: str,
+    res_step_idx: int,
+    ev: dict[str, object],
+) -> None:
+    if res_step_idx <= 0:
+        return
+    row = conn.execute(
+        """
+        SELECT * FROM tool_events
+        WHERE conversation_id = ?
+          AND step_index < ?
+          AND call_index = (? - step_index - 1)
+          AND result_bytes = 0
+        ORDER BY step_index DESC
+        LIMIT 1
+        """,
+        (conversation_id, res_step_idx, res_step_idx),
+    ).fetchone()
+    if row is None:
+        return
+    rec = dict(row)
+    _apply_result_to_tool_event(rec, ev)
+    _upsert_tool_event(conn, rec)
 _TIER_RANK: dict[str, int] = {"T4": 1, "T3": 2, "T2": 3, "T1": 4}
 _QUICK_CORRECTION_SEC = 45.0
 _MAX_STEP_GAP_SEC = 600.0
@@ -1227,6 +1581,9 @@ def ingest_delta(
         pre_delta_max_step_id = int(pre_step_row["max_id"] or 0) if pre_step_row else 0
         last_planner_step_index: int | None = None
         last_planner_ts: float | None = _parse_iso_ts(prev_step_ts) if prev_step_ts else None
+        has_tool_events = _has_tool_events_table(conn)
+        pending_tool_events: dict[int, dict[str, object]] = {}
+        pending_tool_seq_idx = 0
 
         for ev in seg_events:
             ev_ts = str(ev.get("created_at") or now)
@@ -1268,8 +1625,23 @@ def ingest_delta(
                     )
 
             # Implicit execution feedback from tool results (no raw stdout persisted)
-            if ev_type in ("TOOL_RESULT", "TOOL_RESPONSE", "COMMAND_RESULT") or "result" in ev_type.lower():
+            if ev_type in _RESULT_STEP_TYPES or "result" in ev_type.lower():
                 content_str = str(ev.get("content") or "")
+                if has_tool_events and ev_type in _RESULT_STEP_TYPES:
+                    matched_rec: dict[str, object] | None = None
+                    if last_planner_step_index is not None and pending_tool_events:
+                        if step_index > last_planner_step_index:
+                            cidx = step_index - last_planner_step_index - 1
+                            matched_rec = pending_tool_events.get(cidx)
+                        if matched_rec is None and pending_tool_seq_idx in pending_tool_events:
+                            matched_rec = pending_tool_events.get(pending_tool_seq_idx)
+                        pending_tool_seq_idx += 1
+                    if matched_rec is not None:
+                        _apply_result_to_tool_event(matched_rec, ev)
+                        _upsert_tool_event(conn, matched_rec)
+                    else:
+                        _pair_orphan_tool_result(conn, conversation_id, step_index, ev)
+
                 if saw_test_cmd or _TEST_CMD_RE.search(content_str):
                     if ev.get("is_error") or _FAIL_TEXT_RE.search(content_str):
                         test_outcomes.append(("fail", had_edit_since_test))
@@ -1336,32 +1708,53 @@ def ingest_delta(
                 first_tool: str | None = None
                 first_non_meta_tool: str | None = None
                 step_tool_names: list[str] = []
+                pending_tool_events = {}
+                pending_tool_seq_idx = 0
                 if isinstance(raw_tcs, list):
-                    for tc in raw_tcs:
+                    for call_idx, tc in enumerate(raw_tcs):
                         if isinstance(tc, dict):
-                            tname = str(tc.get("name") or "unknown")
-                            step_tool_names.append(tname)
+                            raw_tname = str(tc.get("name") or "unknown")
+                            mcp_srv, canonical_tname, unwrapped_args = unwrap_tool_call(tc)
+                            bare_tname = bare_tool_name(canonical_tname)
+                            step_tool_names.append(canonical_tname)
                             if first_tool is None:
-                                first_tool = tname
-                            if first_non_meta_tool is None and tname not in ("update_steps", "update_focus"):
-                                first_non_meta_tool = tname
+                                first_tool = canonical_tname
+                            if first_non_meta_tool is None and bare_tname not in ("update_steps", "update_focus"):
+                                first_non_meta_tool = canonical_tname
                             tool_calls_count += 1
-                            tool_counts[tname] = tool_counts.get(tname, 0) + 1
+                            tool_counts[canonical_tname] = tool_counts.get(canonical_tname, 0) + 1
                             tc_json = json.dumps(tc)
-                            tool_bytes[tname] = tool_bytes.get(tname, 0) + len(tc_json)
-                            if tname in _EDIT_TOOLS:
+                            tool_bytes[canonical_tname] = tool_bytes.get(canonical_tname, 0) + len(tc_json)
+                            if has_tool_events:
+                                te_rec = _initial_tool_event_record(
+                                    conversation_id=conversation_id,
+                                    task_seq=task_seq,
+                                    step_index=step_index,
+                                    call_index=call_idx,
+                                    ts=ev_ts,
+                                    account_id=account_id,
+                                    project_name=project_name or "",
+                                    model_id=model_id,
+                                    raw_tool_name=raw_tname,
+                                    canonical_tool=canonical_tname,
+                                    mcp_server=mcp_srv,
+                                    unwrapped_args=unwrapped_args,
+                                )
+                                _upsert_tool_event(conn, te_rec)
+                                pending_tool_events[call_idx] = te_rec
+                            if bare_tname in _EDIT_TOOLS:
                                 had_edit_since_test = True
-                                fpath = _extract_tool_target_path(tc)
+                                fpath = _extract_tool_target_path(tc, unwrapped_args=unwrapped_args)
                                 if fpath:
                                     rel_path = to_repo_relative_path(fpath, project_name=project_name or "")
                                     if rel_path:
                                         file_edit_counts[rel_path] = file_edit_counts.get(rel_path, 0) + 1
-                            if tname in _OPS_TOOLS:
+                            if bare_tname in _OPS_TOOLS:
                                 if _TEST_CMD_RE.search(tc_json):
                                     saw_test_cmd = True
                                 if _COMMIT_CMD_RE.search(tc_json):
                                     committed = True
-                            if tname == "update_steps":
+                            if bare_tname == "update_steps":
                                 parsed_steps = _parse_update_steps_args(tc)
                                 if parsed_steps:
                                     seg_checklist_updates.append((parsed_steps, ev_ts))

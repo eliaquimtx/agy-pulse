@@ -6,7 +6,7 @@ from pathlib import Path
 
 from core.paths import get_db_path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _MIGRATION_V1_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -543,6 +543,13 @@ def init_db(db_path: Path | None = None) -> int:
             migration_v2.run_migration_v2(target_path, conn=conn, create_backup=True)
             current_version = 2
 
+        if current_version < 3:
+            from core import migration_v3
+
+            target_path = db_path if db_path is not None else get_db_path()
+            migration_v3.run_migration_v3(target_path, conn=conn, create_backup=True)
+            current_version = 3
+
         acc_count = conn.execute("SELECT COUNT(*) AS c FROM accounts").fetchone()["c"]
         if acc_count == 0:
             now = _utc_now_iso()
@@ -714,6 +721,32 @@ def run_90d_rollup(conn: sqlite3.Connection, cutoff_iso: str) -> dict[str, int]:
                 ).rowcount
             ),
         )
+        pruned_tool_events = 0
+        pruned_nudge_events = 0
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tool_events'"
+        ).fetchone() is not None:
+            pruned_tool_events = max(
+                0,
+                int(
+                    conn.execute(
+                        "DELETE FROM tool_events WHERE ts < ?",
+                        (cutoff_iso,),
+                    ).rowcount
+                ),
+            )
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nudge_events'"
+        ).fetchone() is not None:
+            pruned_nudge_events = max(
+                0,
+                int(
+                    conn.execute(
+                        "DELETE FROM nudge_events WHERE ts < ?",
+                        (cutoff_iso,),
+                    ).rowcount
+                ),
+            )
 
     return {
         "rolled_up_tasks": primary_count,
@@ -724,6 +757,8 @@ def run_90d_rollup(conn: sqlite3.Connection, cutoff_iso: str) -> dict[str, int]:
         "pruned_refined_labels": pruned_refined_labels,
         "pruned_checklist_steps": pruned_checklist_steps,
         "pruned_hierarchical_feedback": pruned_hierarchical_feedback,
+        "pruned_tool_events": pruned_tool_events,
+        "pruned_nudge_events": pruned_nudge_events,
     }
 
 

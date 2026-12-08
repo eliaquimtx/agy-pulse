@@ -263,3 +263,99 @@ def test_get_enriched_model_matrix_merges_telemetry_and_tiers_comparison(tmp_pat
     for tier_k in ("T1", "T2", "T3", "T4"):
         assert tier_k in res["tiers_comparison"]
     assert "update_model_matrix" in str(res["refresh_prompt"])
+
+
+def _load_local_mcp_server():
+    import importlib.util
+
+    srv_path = Path(__file__).resolve().parent.parent / "mcp" / "server.py"
+    spec = importlib.util.spec_from_file_location("agy_pulse_mcp_server", srv_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_mcp_routing_parity_with_decision_engine(tmp_path: Path) -> None:
+    mcp_server = _load_local_mcp_server()
+
+    db_path = tmp_path / "telemetry.db"
+    cfg_path = tmp_path / "settings.json"
+    db.init_db(db_path)
+
+    rec = mcp_server.get_recommendation(
+        category="backend_logic",
+        db_path=db_path,
+        settings_path=cfg_path,
+    )
+    plan_ctx = mcp_server.get_planning_context(
+        db_path=db_path,
+        settings_path=cfg_path,
+    )
+    prof = mcp_server.get_routing_profile(
+        db_path=db_path,
+        settings_path=cfg_path,
+    )
+    assert rec["recommended_model_id"] == plan_ctx["routing_by_category"]["backend_logic"]["recommended_model_id"]
+    assert rec["recommended_model_id"] == prof["by_category"]["backend_logic"]["recommended_model_id"]
+
+
+def test_mcp_get_recommendation_force_prior_and_legacy_tier(tmp_path: Path) -> None:
+    mcp_server = _load_local_mcp_server()
+
+    db_path = tmp_path / "telemetry.db"
+    cfg_path = tmp_path / "settings.json"
+    db.init_db(db_path)
+
+    legacy = mcp_server.get_recommendation(task_archetype="plan", tier="T1")
+    assert legacy["source"] == "model-matrix"
+    assert legacy["recommended_tier"] == "T1"
+
+    forced = mcp_server.get_recommendation(
+        category="backend_logic",
+        force_prior=True,
+        db_path=db_path,
+        settings_path=cfg_path,
+    )
+    assert forced["source"] == "model-matrix"
+
+
+def test_mcp_update_and_get_model_matrix_roundtrip(tmp_path: Path, monkeypatch) -> None:
+    mcp_server = _load_local_mcp_server()
+
+    user_path = tmp_path / "model-matrix.user.json"
+    monkeypatch.setenv("AGY_PULSE_USER_MATRIX", str(user_path))
+    db_path = tmp_path / "telemetry.db"
+    cfg_path = tmp_path / "settings.json"
+    db.init_db(db_path)
+
+    bundled = pricing.load_matrix()
+    clean = {k: v for k, v in bundled.items() if not str(k).startswith("_")}
+    upd = mcp_server.update_model_matrix(
+        matrix_json=json.dumps(clean),
+        markdown_summary="# Updated",
+    )
+    assert upd["ok"] is True
+    assert upd["source"] == "user_override"
+
+    fetched = mcp_server.get_model_matrix(db_path=db_path, settings_path=cfg_path)
+    assert fetched["source"] == "user_override"
+
+    rst = mcp_server.update_model_matrix(reset_to_default=True)
+    assert rst["ok"] is True
+    assert rst["source"] == "bundled"
+
+
+def test_mcp_tool_registry_exposes_three_new_llm_tools() -> None:
+    mcp_server = _load_local_mcp_server()
+
+    srv = mcp_server.build_fastmcp_server()
+    tool_names = set(srv._tool_manager._tools.keys())
+    for expected in (
+        "get_planning_context",
+        "get_model_matrix",
+        "update_model_matrix",
+        "app_get_model_matrix",
+        "app_reset_model_matrix",
+    ):
+        assert expected in tool_names, f"Missing MCP tool: {expected}"

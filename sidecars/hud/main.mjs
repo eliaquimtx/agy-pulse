@@ -589,7 +589,18 @@ export async function startLoopbackServer(options = {}) {
       return togglePopup(`${boundUrl}/hud`, envOverrides);
     },
     async startModelRefresh(body) {
-      return startModelRefresh(body?.projectId || body?.project_id || '');
+      const mm = await runQuery('model-matrix', { include_legacy: false, days: 60 }, envOverrides).catch(() => null);
+      const base = await startModelRefresh(body?.projectId || body?.project_id || '');
+      if (mm && typeof mm.refresh_prompt === 'string' && mm.refresh_prompt.trim()) {
+        return { ...base, fallbackPrompt: mm.refresh_prompt };
+      }
+      return base;
+    },
+    async modelMatrix(opts) {
+      return runQuery('model-matrix', opts || {}, envOverrides);
+    },
+    async resetModelMatrix() {
+      return runQuery('model-matrix-reset', {}, envOverrides);
     },
     async recommendation(body) {
       return runQuery('recommendation', body || {}, envOverrides);
@@ -811,6 +822,19 @@ export async function startLoopbackServer(options = {}) {
       }
       if (method === 'POST' && pathname === '/api/models/refresh') {
         sendJson(res, 200, await handlers.startModelRefresh(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/model-matrix') {
+        const includeLegacy = parsed.searchParams.get('includeLegacy') === 'true'
+          || parsed.searchParams.get('include_legacy') === 'true';
+        const days = Number(parsed.searchParams.get('days') || 60);
+        sendJson(res, 200, await handlers.modelMatrix({ include_legacy: includeLegacy, days }));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/model-matrix/reset') {
+        const out = await handlers.resetModelMatrix();
+        broadcastSync('model_matrix_reset');
+        sendJson(res, 200, out);
         return;
       }
       if (method === 'GET' && pathname === '/api/recommendation') {
@@ -1149,6 +1173,8 @@ if (isMain) {
   app.api('/api/settings', mutateAndBroadcast(loopback.handlers.updateSettings, 'settings_update'), 'POST');
   app.api('/api/popup/toggle', async () => loopback.handlers.popupToggle(), 'POST');
   app.api('/api/models/refresh', async (data) => loopback.handlers.startModelRefresh(data || {}), 'POST');
+  app.api('/api/model-matrix', async (data) => loopback.handlers.modelMatrix(data || {}), 'GET');
+  app.api('/api/model-matrix/reset', mutateAndBroadcast(loopback.handlers.resetModelMatrix, 'model_matrix_reset'), 'POST');
   app.api('/api/recommendation', async (data) => loopback.handlers.recommendation(data || {}), 'GET');
   app.api('/api/recommendation', async (data) => loopback.handlers.recommendation(data || {}), 'POST');
   app.api('/api/pricing/sync-preview', async (data) => loopback.handlers.previewPriceSync(data || {}), 'POST');

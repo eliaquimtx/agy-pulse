@@ -123,41 +123,89 @@ def get_recommendation(
     tier: str = "",
     context_tokens: int = 0,
     lambda_profile: str = "",
+    category: str = "",
+    current_model_id: str = "",
+    force_prior: bool = False,
     db_path: Path | None = None,
     settings_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Adaptive Phase 2 recommendation using Discounted Thompson Sampling with model-matrix prior fallback."""
+    """Unified recommendation using HierTS + model-matrix prior fallback."""
     matrix = pricing.load_matrix()
     tiers_cfg = matrix.get("tiers", {})
     archetype = (task_archetype or "code_edit").strip().lower() or "code_edit"
+    cat = (category or "").strip().lower()
     pinned_tier = (tier or "").strip().upper()
 
-    bandit_rec = queries.handle_get_recommendation(
-        {
+    if force_prior or (pinned_tier in ("T1", "T2", "T3", "T4") and db_path is None and not cat):
+        resolved_tier = pinned_tier if pinned_tier in ("T1", "T2", "T3", "T4") else _ARCHETYPE_DEFAULT_TIER.get(archetype, "T2")
+        tier_info = tiers_cfg.get(resolved_tier, {}) if isinstance(tiers_cfg, dict) else {}
+        primary_id = str(tier_info.get("primary") if isinstance(tier_info, dict) else "") or "gemini-4-neon-low"
+        spec = pricing.resolve_model(primary_id, matrix)
+        escalation = (
+            list(tier_info.get("escalation", []))
+            if isinstance(tier_info, dict) and isinstance(tier_info.get("escalation"), list)
+            else []
+        )
+        return {
+            "source": "model-matrix",
+            "phase": 3,
+            "mode": "prior",
             "task_archetype": archetype,
+            "category": cat,
+            "tier": resolved_tier,
+            "recommended_tier": resolved_tier,
+            "role": str(tier_info.get("role", "")) if isinstance(tier_info, dict) else "",
+            "recommended_model": spec.model_id,
+            "recommended_model_id": spec.model_id,
+            "recommended_pool": spec.pool,
+            "display_name": spec.display_name,
+            "escalation": escalation,
             "context_tokens": max(0, int(context_tokens)),
-            "lambda_profile": lambda_profile,
-        },
+            "context_bucket": "small",
+            "context_window": spec.context_window,
+            "lambda_profile": lambda_profile or "balanced",
+            "confidence": 0.0,
+            "evidence_summary": "Model-matrix prior",
+            "estimated_savings_pct": 0.0,
+            "cold_start_candidate": None,
+            "orchestrator_alternative": None,
+            "rankings": [],
+            "observed_tasks": 0,
+            "min_tasks": 25,
+            "pricing_per_1m": {
+                "input": spec.input_per_1m,
+                "cached": spec.cached_per_1m,
+                "output": spec.output_per_1m,
+            },
+            "matrix_health": pricing.check_matrix_health(matrix),
+        }
+
+    req_payload: dict[str, object] = {
+        "task_archetype": archetype,
+        "context_tokens": max(0, int(context_tokens)),
+        "lambda_profile": lambda_profile,
+    }
+    if cat:
+        req_payload["scope_level"] = "task_category"
+        req_payload["scope_key"] = cat
+
+    bandit_rec = queries.handle_get_recommendation(
+        req_payload,
         db_path=db_path,
         settings_path=settings_path,
     )
-
-    if pinned_tier in ("T1", "T2", "T3", "T4") and db_path is None:
-        resolved_tier = pinned_tier
-        tier_info = tiers_cfg.get(resolved_tier, {}) if isinstance(tiers_cfg, dict) else {}
-        primary_id = str(
-            tier_info.get("primary") if isinstance(tier_info, dict) else ""
-        ) or str(bandit_rec["recommended_model_id"])
-        mode = "prior"
-        source = "model-matrix"
-    else:
-        resolved_tier = str(bandit_rec.get("recommended_tier") or _ARCHETYPE_DEFAULT_TIER.get(archetype, "T2"))
-        if resolved_tier not in ("T1", "T2", "T3", "T4"):
-            resolved_tier = _ARCHETYPE_DEFAULT_TIER.get(archetype, "T2")
-        tier_info = tiers_cfg.get(resolved_tier, {}) if isinstance(tiers_cfg, dict) else {}
-        primary_id = str(bandit_rec.get("recommended_model_id") or "gemini-4-neon-low")
-        mode = str(bandit_rec.get("mode") or "prior")
-        source = "bandit" if mode == "bandit" else "model-matrix"
+    resolved = queries.resolve_single_model_from_hierts(
+        bandit_rec,
+        matrix,
+        tier_filter=pinned_tier if pinned_tier in ("T1", "T2", "T3", "T4") else "",
+    )
+    resolved_tier = str(resolved.get("recommended_tier") or _ARCHETYPE_DEFAULT_TIER.get(archetype, "T2"))
+    if resolved_tier not in ("T1", "T2", "T3", "T4"):
+        resolved_tier = _ARCHETYPE_DEFAULT_TIER.get(archetype, "T2")
+    tier_info = tiers_cfg.get(resolved_tier, {}) if isinstance(tiers_cfg, dict) else {}
+    primary_id = str(resolved.get("recommended_model_id") or "gemini-4-neon-low")
+    mode = str(resolved.get("mode") or "prior")
+    source = "bandit" if mode == "bandit" else "model-matrix"
 
     escalation = (
         list(tier_info.get("escalation", []))
@@ -168,9 +216,11 @@ def get_recommendation(
 
     return {
         "source": source,
-        "phase": 2,
+        "phase": 3,
         "mode": mode,
         "task_archetype": archetype,
+        "category": cat,
+        "current_model_id": current_model_id,
         "tier": resolved_tier,
         "recommended_tier": resolved_tier,
         "role": str(tier_info.get("role", "")) if isinstance(tier_info, dict) else "",
@@ -183,10 +233,11 @@ def get_recommendation(
         "context_bucket": bandit_rec.get("context_bucket", "small"),
         "context_window": spec.context_window,
         "lambda_profile": bandit_rec.get("lambda_profile", "balanced"),
-        "confidence": bandit_rec.get("confidence", 0.0),
+        "confidence": resolved.get("confidence", 0.0),
         "evidence_summary": bandit_rec.get("evidence_summary", ""),
-        "estimated_savings_pct": bandit_rec.get("estimated_savings_pct", 0.0),
+        "estimated_savings_pct": resolved.get("estimated_savings_pct", 0.0),
         "cold_start_candidate": bandit_rec.get("cold_start_candidate"),
+        "orchestrator_alternative": resolved.get("orchestrator_alternative"),
         "rankings": bandit_rec.get("rankings", []),
         "observed_tasks": bandit_rec.get("observed_tasks", 0),
         "min_tasks": bandit_rec.get("min_tasks", 25),
@@ -330,6 +381,111 @@ def get_routing_profile(
         db_path=db_path,
         settings_path=settings_path,
     )
+
+
+def get_planning_context(
+    project_name: str = "",
+    categories: str | list[str] = "",
+    steps: str | list[dict[str, Any]] = "",
+    current_model_id: str = "",
+    context_tokens: int = 0,
+    days: int = 30,
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    """1-shot unified planning context (HierTS + Viterbi + adjustments + friction + context rot + quota)."""
+    parsed_cats: list[str] = []
+    if isinstance(categories, list):
+        parsed_cats = [str(c).strip() for c in categories if str(c).strip()]
+    elif isinstance(categories, str) and categories.strip():
+        raw_c = categories.strip()
+        if raw_c.startswith("["):
+            try:
+                loaded_c = json.loads(raw_c)
+                if isinstance(loaded_c, list):
+                    parsed_cats = [str(c).strip() for c in loaded_c if str(c).strip()]
+            except json.JSONDecodeError:
+                parsed_cats = [c.strip() for c in raw_c.split(",") if c.strip()]
+        else:
+            parsed_cats = [c.strip() for c in raw_c.split(",") if c.strip()]
+
+    parsed_steps: list[dict[str, Any]] = []
+    if isinstance(steps, list):
+        parsed_steps = [s for s in steps if isinstance(s, dict)]
+    elif isinstance(steps, str) and steps.strip():
+        try:
+            loaded_s = json.loads(steps.strip())
+            if isinstance(loaded_s, list):
+                parsed_steps = [s for s in loaded_s if isinstance(s, dict)]
+        except json.JSONDecodeError:
+            parsed_steps = []
+
+    return queries.get_planning_context(
+        {
+            "project_name": project_name,
+            "categories": parsed_cats,
+            "steps": parsed_steps,
+            "current_model_id": current_model_id,
+            "context_tokens": max(0, int(context_tokens)),
+            "days": max(1, int(days)),
+        },
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+
+
+def get_model_matrix(
+    include_legacy: bool = False,
+    days: int = 60,
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    """Return active model matrix enriched with live empirical telemetry, context rot ceilings, and HierTS winners."""
+    return queries.get_enriched_model_matrix(
+        {"include_legacy": bool(include_legacy), "days": max(1, int(days))},
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+
+
+def update_model_matrix(
+    matrix_json: str | dict[str, Any] = "",
+    markdown_summary: str = "",
+    reset_to_default: bool = False,
+) -> dict[str, Any]:
+    """Validate and save an OTA-safe user model matrix override, or reset to the bundled release matrix."""
+    if reset_to_default:
+        return queries.handle_reset_model_matrix({})
+    if isinstance(matrix_json, dict):
+        parsed_matrix = matrix_json
+    elif isinstance(matrix_json, str) and matrix_json.strip():
+        try:
+            parsed_matrix = json.loads(matrix_json)
+        except json.JSONDecodeError as exc:
+            return {"ok": False, "errors": [f"Invalid JSON: {exc}"], "warnings": []}
+    else:
+        return {"ok": False, "errors": ["matrix_json is required unless reset_to_default=True"], "warnings": []}
+    return queries.handle_update_model_matrix(
+        {"matrix": parsed_matrix, "markdown_summary": markdown_summary}
+    )
+
+
+def app_get_model_matrix(
+    include_legacy: bool = False,
+    days: int = 60,
+    db_path: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    return get_model_matrix(
+        include_legacy=include_legacy,
+        days=days,
+        db_path=db_path,
+        settings_path=settings_path,
+    )
+
+
+def app_reset_model_matrix() -> dict[str, Any]:
+    return queries.handle_reset_model_matrix({})
 
 
 def app_get_recommendation(
@@ -1073,12 +1229,18 @@ def build_fastmcp_server() -> Any:
         tier: str = "",
         context_tokens: int = 0,
         lambda_profile: str = "",
+        category: str = "",
+        current_model_id: str = "",
+        force_prior: bool = False,
     ) -> dict[str, Any]:
         return get_recommendation(
             task_archetype=task_archetype,
             tier=tier,
             context_tokens=context_tokens,
             lambda_profile=lambda_profile,
+            category=category,
+            current_model_id=current_model_id,
+            force_prior=force_prior,
         )
 
     @server.tool(name="get_routing_profile", title="Get Empirical Routing Profile")
@@ -1089,6 +1251,43 @@ def build_fastmcp_server() -> Any:
         return get_routing_profile(
             project_name=project_name,
             lambda_profile=lambda_profile,
+        )
+
+    @server.tool(name="get_planning_context", title="Get Unified Planning Context")
+    def _tool_get_planning_context(
+        project_name: str = "",
+        categories: str = "",
+        steps: str = "",
+        current_model_id: str = "",
+        context_tokens: int = 0,
+        days: int = 30,
+    ) -> dict[str, Any]:
+        return get_planning_context(
+            project_name=project_name,
+            categories=categories,
+            steps=steps,
+            current_model_id=current_model_id,
+            context_tokens=context_tokens,
+            days=days,
+        )
+
+    @server.tool(name="get_model_matrix", title="Get Enriched Model Matrix")
+    def _tool_get_model_matrix(
+        include_legacy: bool = False,
+        days: int = 60,
+    ) -> dict[str, Any]:
+        return get_model_matrix(include_legacy=include_legacy, days=days)
+
+    @server.tool(name="update_model_matrix", title="Update User Model Matrix")
+    def _tool_update_model_matrix(
+        matrix_json: str = "",
+        markdown_summary: str = "",
+        reset_to_default: bool = False,
+    ) -> dict[str, Any]:
+        return update_model_matrix(
+            matrix_json=matrix_json,
+            markdown_summary=markdown_summary,
+            reset_to_default=reset_to_default,
         )
 
     @server.tool(name="sync_catalog", title="Sync Model Catalog")
@@ -1408,6 +1607,14 @@ def build_fastmcp_server() -> Any:
     @server.tool(name="app_snooze_chat", meta=APP_ONLY_META)
     def _tool_app_snooze_chat(conversation_id: str, snooze: bool = True, hours: int = 4) -> dict[str, Any]:
         return app_snooze_chat(conversation_id=conversation_id, snooze=snooze, hours=hours)
+
+    @server.tool(name="app_get_model_matrix", meta=APP_ONLY_META)
+    def _tool_app_get_model_matrix(include_legacy: bool = False, days: int = 60) -> dict[str, Any]:
+        return app_get_model_matrix(include_legacy=include_legacy, days=days)
+
+    @server.tool(name="app_reset_model_matrix", meta=APP_ONLY_META)
+    def _tool_app_reset_model_matrix() -> dict[str, Any]:
+        return app_reset_model_matrix()
 
     return server
 

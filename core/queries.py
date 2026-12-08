@@ -1010,7 +1010,7 @@ def handle_preview_price_sync(
         )
         aa_models = aa_res.get("models") if isinstance(aa_res.get("models"), list) else []
         if aa_models:
-            for group_key in ("price_changes", "added"):
+            for group_key in ("price_changes", "antigravity_up_to_date", "added"):
                 items = diff.get(group_key)
                 if not isinstance(items, list):
                     continue
@@ -1033,6 +1033,7 @@ def handle_preview_price_sync(
             "model_count": int(aa_res.get("model_count") or 0),
             "intelligence_index_version": aa_res.get("intelligence_index_version"),
             "error": aa_res.get("error"),
+            "retry_after_sec": int(aa_res.get("retry_after_sec") or 0),
         }
     return diff
 
@@ -2500,6 +2501,7 @@ def get_enriched_model_matrix(
                 "intelligence_index_version": aa_res.get("intelligence_index_version"),
                 "fetched_at": str(aa_res.get("fetched_at") or ""),
                 "error": aa_res.get("error"),
+                "retry_after_sec": int(aa_res.get("retry_after_sec") or 0),
             },
             "refresh_prompt": pricing.build_refresh_models_prompt(),
         }

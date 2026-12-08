@@ -487,16 +487,29 @@ def fetch_genai_prices_diff(
     unchanged_count = 0
     seen_added: set[str] = set()
     seen_changed: set[str] = set()
+    seen_unchanged_families: dict[str, dict[str, object]] = {}
 
-    for remote in remote_entries:
+    # Prefer canonical direct providers (google, anthropic, openai) before resellers
+    _CANONICAL_PROV_RANK = {"google": 0, "anthropic": 0, "openai": 0}
+    remote_entries_sorted = sorted(
+        remote_entries,
+        key=lambda r: (_CANONICAL_PROV_RANK.get(str(r.get("provider") or "").lower(), 1), str(r.get("id") or "")),
+    )
+
+    for remote in remote_entries_sorted:
         rid = str(remote["id"])
         raw_prov = str(remote.get("provider") or "")
         prov_group = _infer_provider_group(rid, raw_prov)
+        rid_dotted = _VERSION_HYPHEN_RE.sub(".", rid)
         matched_ids: list[str] = []
         if rid in matrix_models:
             matched_ids = [rid]
+        elif rid_dotted in matrix_models:
+            matched_ids = [rid_dotted]
         elif rid in family_to_ids:
             matched_ids = sorted(family_to_ids[rid])
+        elif rid_dotted in family_to_ids:
+            matched_ids = sorted(family_to_ids[rid_dotted])
 
         if matched_ids:
             for mid in matched_ids:
@@ -515,6 +528,28 @@ def fetch_genai_prices_diff(
                 }
                 if old_prices == new_prices:
                     unchanged_count += 1
+                    if in_agy:
+                        fam_key = str(existing.get("model_family") or mid).strip().lower()
+                        if fam_key not in seen_unchanged_families:
+                            disp = str(existing.get("display_name") or mid)
+                            # Strip effort parenthetical for clean family-level display
+                            disp_clean = re.sub(r"\s*\((?:Low|Medium|High|Xhigh)\)\s*$", "", disp, flags=re.I).strip() or disp
+                            seen_unchanged_families[fam_key] = {
+                                "action": "unchanged",
+                                "model_id": fam_key,
+                                "display_name": disp_clean,
+                                "provider": _infer_provider_group(mid, raw_prov),
+                                "in_antigravity": True,
+                                "matrix_status": ex_status,
+                                "input_per_1m": new_prices["input_per_1m"],
+                                "cached_per_1m": new_prices["cached_per_1m"],
+                                "output_per_1m": new_prices["output_per_1m"],
+                                "est_cost_per_task_usd": _estimate_reference_task_cost_usd(
+                                    new_prices["input_per_1m"],
+                                    new_prices["output_per_1m"],
+                                    new_prices["cached_per_1m"],
+                                ),
+                            }
                 elif mid not in seen_changed:
                     seen_changed.add(mid)
                     price_changes.append(
@@ -540,6 +575,9 @@ def fetch_genai_prices_diff(
                     )
         else:
             if not any(rid.startswith(pref) or pref in rid for pref in _SUPPORTED_PROVIDER_PREFIXES):
+                continue
+            # Skip noisy reseller batch/regional prefixes in added list
+            if ":batch" in rid or rid.startswith(("regional.", "global.")):
                 continue
             if rid in seen_added:
                 continue
@@ -589,11 +627,22 @@ def fetch_genai_prices_diff(
         if item.get("in_antigravity"):
             bucket["antigravity"] += 1
 
+    # Remove families from up-to-date list if any variant of that family has a pending price change
+    changed_fams = {
+        str((matrix_models.get(str(x.get("model_id") or "").lower()) or {}).get("model_family") or "").strip().lower()
+        for x in price_changes
+    }
+    antigravity_up_to_date = sorted(
+        [v for k, v in seen_unchanged_families.items() if k not in changed_fams],
+        key=lambda x: (str(x.get("provider")), str(x.get("model_id"))),
+    )
+
     antigravity_count = sum(1 for x in (price_changes + added) if x.get("in_antigravity"))
     return {
         "source_url": source_url,
         "added": added,
         "price_changes": price_changes,
+        "antigravity_up_to_date": antigravity_up_to_date,
         "unchanged_count": unchanged_count,
         "antigravity_count": antigravity_count,
         "providers_summary": providers_summary,
@@ -875,40 +924,58 @@ def fetch_artificial_analysis_benchmarks(
     *,
     force: bool = False,
     cache_path: Path | None = None,
-    max_pages: int = 6,
+    max_pages: int = 2,
     fetcher: object = None,
 ) -> dict[str, object]:
-    """Fetch Artificial Analysis API v2 (Free Tier) Intelligence Index & pricing with 6h local cache."""
+    """Fetch Artificial Analysis API v2 (Free Tier) Intelligence Index & pricing with 6h local cache and 429 cooldown."""
     import time
     import urllib.error
 
     target = cache_path if cache_path is not None else _default_aa_cache_path()
     cached = load_cached_artificial_analysis(target)
     now_ts = time.time()
-    if not force and cached and isinstance(cached.get("models"), list):
+    cached_models = cached.get("models") if isinstance(cached.get("models"), list) else []
+    if not force and cached_models:
         age = now_ts - float(cached.get("fetched_at_ts") or 0.0)
         if age < ARTIFICIAL_ANALYSIS_CACHE_TTL_SEC:
             return {
                 "ok": True,
                 "cached": True,
                 "intelligence_index_version": cached.get("intelligence_index_version"),
-                "models": cached["models"],
-                "model_count": len(cached["models"]),
+                "models": cached_models,
+                "model_count": len(cached_models),
                 "fetched_at": cached.get("fetched_at") or "",
                 "error": None,
+                "retry_after_sec": 0,
             }
+
+    # Respect persisted 429 rate-limit cooldown on automatic (non-forced) calls
+    retry_after_ts = float(cached.get("retry_after_ts") or 0.0)
+    if not force and retry_after_ts > now_ts:
+        rem_sec = int(max(1, round(retry_after_ts - now_ts)))
+        return {
+            "ok": bool(cached_models),
+            "cached": bool(cached_models),
+            "intelligence_index_version": cached.get("intelligence_index_version"),
+            "models": cached_models,
+            "model_count": len(cached_models),
+            "fetched_at": cached.get("fetched_at") or "",
+            "error": "http_429",
+            "retry_after_sec": rem_sec,
+        }
 
     key = str(api_key or "").strip()
     if not key:
-        if cached and isinstance(cached.get("models"), list):
+        if cached_models:
             return {
                 "ok": True,
                 "cached": True,
                 "intelligence_index_version": cached.get("intelligence_index_version"),
-                "models": cached["models"],
-                "model_count": len(cached["models"]),
+                "models": cached_models,
+                "model_count": len(cached_models),
                 "fetched_at": cached.get("fetched_at") or "",
                 "error": None,
+                "retry_after_sec": 0,
             }
         return {
             "ok": False,
@@ -918,6 +985,7 @@ def fetch_artificial_analysis_benchmarks(
             "model_count": 0,
             "fetched_at": "",
             "error": "missing_api_key",
+            "retry_after_sec": 0,
         }
 
     def _default_get(url: str) -> dict[str, object]:
@@ -938,6 +1006,7 @@ def fetch_artificial_analysis_benchmarks(
     collected: list[dict[str, object]] = []
     ii_version: object = None
     last_err: str | None = None
+    retry_after_sec = 0
 
     for page in range(1, max(1, int(max_pages)) + 1):
         url = f"{ARTIFICIAL_ANALYSIS_API_URL}?page={page}"
@@ -945,6 +1014,12 @@ def fetch_artificial_analysis_benchmarks(
             body = get_fn(url)
         except urllib.error.HTTPError as exc:
             last_err = f"http_{exc.code}"
+            if exc.code == 429:
+                ra_hdr = exc.headers.get("Retry-After") if exc.headers else None
+                try:
+                    retry_after_sec = max(60, int(float(ra_hdr))) if ra_hdr else 1800
+                except (TypeError, ValueError):
+                    retry_after_sec = 1800
             break
         except Exception as exc:
             last_err = str(exc) or "request_failed"
@@ -997,15 +1072,28 @@ def fetch_artificial_analysis_benchmarks(
             break
 
     if not collected:
-        if cached and isinstance(cached.get("models"), list):
+        if retry_after_sec > 0:
+            cooldown_payload = dict(cached) if isinstance(cached, dict) else {}
+            cooldown_payload["retry_after_ts"] = now_ts + retry_after_sec
+            cooldown_payload["last_error"] = last_err or "http_429"
+            try:
+                _atomic_write_text(
+                    target,
+                    json.dumps(cooldown_payload, indent=2, ensure_ascii=False) + "\n",
+                    prefix=".aa-cache-",
+                )
+            except OSError:
+                pass
+        if cached_models:
             return {
                 "ok": False,
                 "cached": True,
                 "intelligence_index_version": cached.get("intelligence_index_version"),
-                "models": cached["models"],
-                "model_count": len(cached["models"]),
+                "models": cached_models,
+                "model_count": len(cached_models),
                 "fetched_at": cached.get("fetched_at") or "",
                 "error": last_err or "empty_response",
+                "retry_after_sec": retry_after_sec,
             }
         return {
             "ok": False,
@@ -1015,12 +1103,14 @@ def fetch_artificial_analysis_benchmarks(
             "model_count": 0,
             "fetched_at": "",
             "error": last_err or "empty_response",
+            "retry_after_sec": retry_after_sec,
         }
 
     fetched_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     cache_payload = {
         "fetched_at": fetched_iso,
         "fetched_at_ts": now_ts,
+        "retry_after_ts": 0,
         "intelligence_index_version": ii_version,
         "models": collected,
     }

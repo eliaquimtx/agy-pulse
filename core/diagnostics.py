@@ -512,17 +512,41 @@ def compute_repo_friction_heatmap(
     *,
     days: int = 60,
     limit: int = 15,
+    project_name: str | None = None,
 ) -> list[dict[str, Any]]:
     """6. Repo Friction Heatmap: files ranked by thrash + errors + spend."""
     since = _cutoff_iso(days)
-    rows = conn.execute(
-        """
-        SELECT edited_files_json, usd_equivalent, tool_error_count, extra_json
-        FROM tasks
-        WHERE started_at >= ? AND COALESCE(edited_files_json, '') != ''
-        """,
-        (since,),
-    ).fetchall()
+    proj = str(project_name or "").strip()
+    proj_lower = proj.lower()
+    filter_by_path = False
+    if proj:
+        rows = conn.execute(
+            """
+            SELECT edited_files_json, usd_equivalent, tool_error_count, extra_json
+            FROM tasks
+            WHERE started_at >= ? AND COALESCE(edited_files_json, '') != '' AND COALESCE(project_name, '') = ?
+            """,
+            (since, proj),
+        ).fetchall()
+        if not rows:
+            filter_by_path = True
+            rows = conn.execute(
+                """
+                SELECT edited_files_json, usd_equivalent, tool_error_count, extra_json
+                FROM tasks
+                WHERE started_at >= ? AND COALESCE(edited_files_json, '') != ''
+                """,
+                (since,),
+            ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT edited_files_json, usd_equivalent, tool_error_count, extra_json
+            FROM tasks
+            WHERE started_at >= ? AND COALESCE(edited_files_json, '') != ''
+            """,
+            (since,),
+        ).fetchall()
 
     stats: dict[str, dict[str, float]] = defaultdict(lambda: {"touches": 0.0, "errors": 0.0, "thrash": 0.0, "usd": 0.0})
     for r in rows:
@@ -536,6 +560,12 @@ def compute_repo_friction_heatmap(
             file_items = [(str(fp).strip(), 1) for fp in raw_files if str(fp or "").strip()]
         else:
             continue
+        if filter_by_path and proj_lower:
+            file_items = [
+                (fp, cnt)
+                for fp, cnt in file_items
+                if proj_lower in [seg.lower() for seg in fp.replace("\\", "/").split("/") if seg]
+            ]
         if not file_items:
             continue
         share = 1.0 / len(file_items)

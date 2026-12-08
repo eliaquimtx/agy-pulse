@@ -603,6 +603,12 @@
       why: 'Permite comparar o peso relativo de cada modelo mesmo em planos por assinatura.',
       how: 'Use "Sincronizar Preços" para atualizar valores sem perder calibrações ou notas da matriz.',
     },
+    th_matrix_aa: {
+      title: 'Intelligence Index e Custo por Tarefa',
+      what: 'Combina o Intelligence Index da API gratuita do Artificial Analysis (quando configurada) com o valor médio por tarefa (real da telemetria local ou estimativa de referência API).',
+      why: 'Permite comparar qualidade geral versus custo real por tarefa resolvida, e não apenas preço bruto por token.',
+      how: 'Clique em "Benchmarks AA" para informar sua API key gratuita do artificialanalysis.ai e preencher os índices.',
+    },
   };
 
   const TOOLTIP_GROUPS = [
@@ -624,7 +630,7 @@
         'th_model', 'th_profile', 'th_cost_typical', 'th_cost_p85', 'th_first_pass',
         'th_verdict', 'th_quota_per_task', 'th_yield_5h', 'th_pool', 'th_runway_now',
         'th_runway_proj', 'th_breach_risk', 'th_cost_est', 'th_impact_5h',
-        'th_matrix_prior', 'th_matrix_real', 'th_matrix_status', 'th_matrix_cost',
+        'th_matrix_prior', 'th_matrix_real', 'th_matrix_status', 'th_matrix_cost', 'th_matrix_aa',
       ],
     },
     {

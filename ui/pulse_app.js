@@ -609,6 +609,12 @@
       why: 'Permite comparar o peso relativo de cada modelo mesmo em planos por assinatura.',
       how: 'Use "Sincronizar Preços" para atualizar valores sem perder calibrações ou notas da matriz.',
     },
+    th_matrix_aa: {
+      title: 'Intelligence Index e Custo por Tarefa',
+      what: 'Combina o Intelligence Index da API gratuita do Artificial Analysis (quando configurada) com o valor médio por tarefa (real da telemetria local ou estimativa de referência API).',
+      why: 'Permite comparar qualidade geral versus custo real por tarefa resolvida, e não apenas preço bruto por token.',
+      how: 'Clique em "Benchmarks AA" para informar sua API key gratuita do artificialanalysis.ai e preencher os índices.',
+    },
   };
 
   const TOOLTIP_GROUPS = [
@@ -630,7 +636,7 @@
         'th_model', 'th_profile', 'th_cost_typical', 'th_cost_p85', 'th_first_pass',
         'th_verdict', 'th_quota_per_task', 'th_yield_5h', 'th_pool', 'th_runway_now',
         'th_runway_proj', 'th_breach_risk', 'th_cost_est', 'th_impact_5h',
-        'th_matrix_prior', 'th_matrix_real', 'th_matrix_status', 'th_matrix_cost',
+        'th_matrix_prior', 'th_matrix_real', 'th_matrix_status', 'th_matrix_cost', 'th_matrix_aa',
       ],
     },
     {
@@ -3809,9 +3815,26 @@
               <div class="p-row-actions" style="flex-wrap:wrap;gap:6px">
                 <button type="button" class="p-btn p-btn-primary p-btn-sm" id="matrix-ai-refresh-btn">Atualizar Matriz via IA</button>
                 <button type="button" class="p-btn p-btn-sm" id="matrix-price-sync-btn">Sincronizar Preços</button>
+                <button type="button" class="p-btn p-btn-sm" id="matrix-aa-config-btn">Benchmarks AA</button>
                 <button type="button" class="p-btn p-btn-soft p-btn-sm" id="matrix-reset-btn">Restaurar Padrão</button>
               </div>
               <input type="search" id="matrix-search-input" class="p-input" style="max-width:260px;height:32px;font-size:12px" placeholder="Filtrar modelo, família ou pool..." aria-label="Filtrar modelos na matriz" />
+            </div>
+
+            <div id="matrix-aa-panel" class="p-sub p-stack-sm" hidden>
+              <div class="p-row-between" style="flex-wrap:wrap;gap:6px">
+                <div>
+                  <strong style="font-size:12px">Artificial Analysis API v2 (Tier Gratuito — Intelligence Index)</strong>
+                  <div class="p-subtle" style="font-size:11px">Chave gratuita gerada em artificialanalysis.ai (ou variável ARTIFICIAL_ANALYSIS_API_KEY). Salva criptografada localmente.</div>
+                </div>
+                <span id="matrix-aa-status-pill" class="p-pill p-pill-neutral" style="font-size:11px">Não configurada</span>
+              </div>
+              <div class="p-row-nowrap" style="gap:6px">
+                <input type="password" id="matrix-aa-key-input" class="p-input" style="flex:1;height:32px;font-size:12px" autocomplete="off" spellcheck="false" placeholder="Cole sua API key gratuita do Artificial Analysis" aria-label="API Key do Artificial Analysis" />
+                <button type="button" class="p-btn p-btn-primary p-btn-sm" id="matrix-aa-save-btn">Salvar e atualizar</button>
+                <button type="button" class="p-btn p-btn-sm" id="matrix-aa-refresh-btn">Atualizar</button>
+                <button type="button" class="p-btn p-btn-soft p-btn-sm" id="matrix-aa-clear-btn" hidden>Remover</button>
+              </div>
             </div>
 
             <div id="matrix-refresh-prompt-wrap" class="p-sub p-stack-sm" hidden>
@@ -3843,14 +3866,15 @@
                   <tr>
                     <th>Modelo / Família</th>
                     <th data-tt="th_matrix_prior">Tier / Pool</th>
-                    <th data-tt="th_matrix_cost">Preço API (1M)</th>
+                    <th data-tt="th_matrix_cost">Preço API (In / Out)</th>
+                    <th data-tt="th_matrix_aa">II / Custo tarefa</th>
                     <th data-tt="th_matrix_real">Desempenho Real</th>
                     <th>Teto Seguro</th>
                     <th data-tt="th_matrix_status">Status</th>
                   </tr>
                 </thead>
                 <tbody id="matrix-models-tbody">
-                  <tr><td colspan="6" class="p-muted" style="font-size:12px">Abra esta aba para carregar a matriz de modelos.</td></tr>
+                  <tr><td colspan="7" class="p-muted" style="font-size:12px">Abra esta aba para carregar a matriz de modelos.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -3919,20 +3943,20 @@
     if (_matrixInFlight && !options.force) return _matrixInFlight;
     const tbody = root.querySelector('#matrix-models-tbody');
     if (tbody && !ctx.state.modelMatrixData) {
-      tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="font-size:12px">Carregando matriz de modelos...</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="font-size:12px">Carregando matriz de modelos...</td></tr>';
     }
-    const p = Promise.resolve(ctx.transport.getModelMatrix({ include_legacy: true, days: 60 }))
+    const p = Promise.resolve(ctx.transport.getModelMatrix({ include_legacy: true, days: 60, force_aa: Boolean(options.forceAa) }))
       .then((data) => {
         if (data && typeof data === 'object') {
           ctx.state.modelMatrixData = data;
           _renderModelMatrix(ctx, root, data);
         } else if (tbody && !ctx.state.modelMatrixData) {
-          tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="font-size:12px">Resposta vazia ao carregar a matriz de modelos.</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="font-size:12px">Resposta vazia ao carregar a matriz de modelos.</td></tr>';
         }
       })
       .catch(() => {
         if (tbody) {
-          tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="font-size:12px">Não foi possível carregar a matriz de modelos.</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="font-size:12px">Não foi possível carregar a matriz de modelos.</td></tr>';
         }
       })
       .finally(() => {
@@ -3970,6 +3994,26 @@
     const resetEl = root.querySelector('#matrix-reset-btn');
     if (resetEl) {
       resetEl.hidden = !isOverride;
+    }
+
+    const aaStatus = d.aa_status || {};
+    const aaPill = root.querySelector('#matrix-aa-status-pill');
+    const aaClearBtn = root.querySelector('#matrix-aa-clear-btn');
+    if (aaPill) {
+      if (aaStatus.ok && Number(aaStatus.model_count || 0) > 0) {
+        const ver = aaStatus.intelligence_index_version ? ` v${aaStatus.intelligence_index_version}` : '';
+        aaPill.textContent = `AA${ver}: ${aaStatus.model_count} modelos`;
+        aaPill.className = 'p-pill p-pill-ok';
+      } else if (aaStatus.configured) {
+        aaPill.textContent = aaStatus.error ? `Chave salva (${aaStatus.error})` : 'Chave configurada';
+        aaPill.className = 'p-pill p-pill-warn';
+      } else {
+        aaPill.textContent = 'Opcional (API gratuita)';
+        aaPill.className = 'p-pill p-pill-neutral';
+      }
+    }
+    if (aaClearBtn) {
+      aaClearBtn.hidden = !Boolean(aaStatus.has_saved_key);
     }
 
     const tiersGrid = root.querySelector('#matrix-tiers-grid');
@@ -4027,10 +4071,11 @@
     const tbody = root.querySelector('#matrix-models-tbody');
     if (tbody) {
       if (!filtered.length) {
-        tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="font-size:12px">Nenhum modelo encontrado para o filtro atual.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="font-size:12px">Nenhum modelo encontrado para o filtro atual.</td></tr>';
       } else {
         tbody.innerHTML = filtered.map((m) => {
           const emp = m.empirical || {};
+          const bm = m.benchmarks || {};
           const obs = Number(emp.tasks_observed || 0);
           const fpStr = obs > 0
             ? `${Number(emp.first_pass_rate_pct || 0).toFixed(0)}% · ${Number(emp.avg_quota_5h_pct || 0).toFixed(2)}% 5h (${obs})`
@@ -4053,11 +4098,20 @@
             stCls = 'p-pill-neutral';
           }
           const priceStr = `$${Number(m.input_per_1m || 0).toFixed(2)} / $${Number(m.output_per_1m || 0).toFixed(2)}`;
+          const cacheSub = `<div class="p-subtle" style="font-size:10px">Cache $${Number(m.cached_per_1m || 0).toFixed(3)}</div>`;
+          const iiHtml = bm.intelligence_index != null
+            ? `<span class="p-pill p-pill-brand" style="font-size:10.5px">II ${core.esc(Number(bm.intelligence_index).toFixed(1))}</span>`
+              + (bm.coding_index != null ? ` <span class="p-subtle" style="font-size:10px">Cod ${core.esc(Number(bm.coding_index).toFixed(1))}</span>` : '')
+            : '<span class="p-subtle" style="font-size:11px">II —</span>';
+          const taskCostVal = obs > 0 && Number(emp.avg_cost_usd || 0) > 0
+            ? `$${Number(emp.avg_cost_usd).toFixed(3)}/tarefa (real)`
+            : (m.ref_cost_per_task_usd != null ? `~$${Number(m.ref_cost_per_task_usd).toFixed(3)}/tarefa` : '—');
           return (
             '<tr>' +
             '<td><strong>' + core.esc(m.display_name || m.model_id) + '</strong><div class="p-subtle" style="font-size:11px">' + core.esc(m.model_id) + (m.effort ? ' · ' + core.esc(m.effort) : '') + '</div></td>' +
             '<td><span class="p-pill p-pill-neutral">' + core.esc(m.tier || 'T2') + '</span> <span class="p-subtle" style="font-size:11px">' + core.esc(m.pool || '—') + '</span></td>' +
-            '<td class="tabular" style="font-size:12px">' + core.esc(priceStr) + '</td>' +
+            '<td class="tabular" style="font-size:12px">' + core.esc(priceStr) + cacheSub + '</td>' +
+            '<td class="tabular" style="font-size:11.5px"><div>' + iiHtml + '</div><div class="p-subtle" style="font-size:10.5px;margin-top:2px">' + core.esc(taskCostVal) + '</div></td>' +
             '<td style="font-size:12px">' + core.esc(fpStr) + winBadge + '</td>' +
             '<td class="tabular" style="font-size:12px">' + core.esc(ceil) + '</td>' +
             '<td><span class="p-pill ' + stCls + '">' + core.esc(stLabel) + '</span></td>' +
@@ -5730,6 +5784,49 @@
 
       if (ev.target.closest('#matrix-price-sync-btn')) {
         if (ctx.openPriceSyncModal) ctx.openPriceSyncModal();
+        return;
+      }
+
+      if (ev.target.closest('#matrix-aa-config-btn')) {
+        const panel = root.querySelector('#matrix-aa-panel');
+        if (panel) panel.hidden = !panel.hidden;
+        return;
+      }
+
+      if (ev.target.closest('#matrix-aa-save-btn')) {
+        const inp = root.querySelector('#matrix-aa-key-input');
+        const keyVal = String((inp && inp.value) || '').trim();
+        if (!keyVal) {
+          if (ctx.showToast) ctx.showToast('Cole a API key gratuita do Artificial Analysis antes de salvar.', 'warn');
+          return;
+        }
+        if (ctx.transport && ctx.transport.updateSettings) {
+          try {
+            await ctx.transport.updateSettings({ benchmarks: { artificialAnalysisApiKey: keyVal } });
+            if (inp) inp.value = '';
+            if (ctx.showToast) ctx.showToast({ title: 'Chave AA salva', body: 'Buscando Intelligence Index do Artificial Analysis...', tone: 'ok' });
+            await _loadModelMatrix(ctx, root, { force: true, forceAa: true });
+          } catch (_) {
+            if (ctx.showToast) ctx.showToast('Erro ao salvar API key do Artificial Analysis.', 'warn');
+          }
+        }
+        return;
+      }
+
+      if (ev.target.closest('#matrix-aa-refresh-btn')) {
+        await _loadModelMatrix(ctx, root, { force: true, forceAa: true });
+        if (ctx.showToast) ctx.showToast({ title: 'Benchmarks atualizados', body: 'Consulta ao Artificial Analysis concluída.', tone: 'ok' });
+        return;
+      }
+
+      if (ev.target.closest('#matrix-aa-clear-btn')) {
+        if (ctx.transport && ctx.transport.updateSettings) {
+          try {
+            await ctx.transport.updateSettings({ benchmarks: { clearArtificialAnalysisApiKey: true } });
+            if (ctx.showToast) ctx.showToast({ title: 'Chave AA removida', body: 'A chave salva foi apagada.', tone: 'ok' });
+            await _loadModelMatrix(ctx, root, { force: true });
+          } catch (_) {}
+        }
         return;
       }
 
@@ -10027,15 +10124,33 @@
 
       <!-- Price Sync Preview Modal -->
       <div id="price-sync-modal" class="p-backdrop" hidden>
-        <div class="p-modal" role="dialog" aria-modal="true" aria-label="Prévia de atualização de preços">
+        <div class="p-modal p-modal-wide" role="dialog" aria-modal="true" aria-label="Prévia de atualização de preços">
           <div class="p-modal-head">
             <div>
-              <h3 class="p-panel-title-sm">Prévia de atualização de preços</h3>
-              <p class="p-section-sub">Revise as alterações encontradas antes de aplicar.</p>
+              <h3 class="p-panel-title-sm">Sincronizar preços por provedor</h3>
+              <p class="p-section-sub">Foco nos modelos disponíveis no Antigravity (entrada, saída e cache por 1M tokens).</p>
             </div>
             <span id="price-sync-count" class="p-pill p-pill-brand">0 alterações</span>
           </div>
-          <div id="price-sync-body" class="p-stack-sm"></div>
+          <div id="price-sync-controls" class="p-stack-sm" style="margin-bottom:8px">
+            <div class="p-row-between" style="flex-wrap:wrap;gap:6px">
+              <div class="p-seg" role="group" aria-label="Escopo de modelos">
+                <button type="button" class="p-seg-btn active is-active" data-ps-scope="antigravity">Disponíveis no Antigravity</button>
+                <button type="button" class="p-seg-btn" data-ps-scope="all">Todos do catálogo</button>
+              </div>
+              <div class="p-row-actions" style="gap:6px">
+                <button type="button" class="p-btn p-btn-xs" id="price-sync-select-visible">Selecionar visíveis</button>
+                <button type="button" class="p-btn p-btn-soft p-btn-xs" id="price-sync-clear-sel">Limpar</button>
+              </div>
+            </div>
+            <div class="p-seg" id="price-sync-providers" role="group" aria-label="Filtrar por provedor">
+              <button type="button" class="p-seg-btn active is-active" data-ps-prov="all">Todos</button>
+              <button type="button" class="p-seg-btn" data-ps-prov="google">Google (Gemini)</button>
+              <button type="button" class="p-seg-btn" data-ps-prov="anthropic">Anthropic (Claude)</button>
+              <button type="button" class="p-seg-btn" data-ps-prov="openai">OpenAI</button>
+            </div>
+          </div>
+          <div id="price-sync-body" class="p-stack-sm" style="max-height:50vh;overflow:auto;padding-right:2px"></div>
           <div class="p-modal-foot">
             <button type="button" class="p-btn p-btn-sm" data-close-overlay="price-sync-modal">Cancelar</button>
             <button type="button" id="price-sync-apply-btn" class="p-btn p-btn-primary p-btn-sm">Confirmar e aplicar</button>
@@ -10220,40 +10335,163 @@
     _open(root, 'quick-cal-backdrop');
   }
 
-  function openPriceSyncModal(ctx, diffData) {
+  const _PS_PROVIDER_LABELS = {
+    google: 'Google (Gemini)',
+    anthropic: 'Anthropic (Claude)',
+    openai: 'OpenAI',
+    other: 'Outros',
+  };
+
+  function _inferPsProvider(item) {
+    const raw = String((item && item.provider) || '').toLowerCase();
+    if (raw === 'google' || raw === 'anthropic' || raw === 'openai') return raw;
+    const mid = String((item && (item.model_id || item.model || item.id)) || '').toLowerCase();
+    if (mid.includes('gemini')) return 'google';
+    if (mid.includes('claude')) return 'anthropic';
+    if (mid.includes('gpt') || /^o[134](-|$)/.test(mid)) return 'openai';
+    return 'other';
+  }
+
+  function _fmtUsdRate(v) {
+    if (v === null || v === undefined || v === '' || Number.isNaN(Number(v))) return '—';
+    const n = Number(v);
+    if (n === 0) return '$0.00';
+    return n < 0.1 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)}`;
+  }
+
+  function _renderPriceSyncList(ctx) {
     const root = ctx.root;
     const core = ns.core;
     if (!root) return;
+    const ps = ctx.state._priceSync || { items: [], selected: {}, scope: 'antigravity', provider: 'all' };
     const body = root.querySelector('#price-sync-body');
     const cnt = root.querySelector('#price-sync-count');
+    const applyBtn = root.querySelector('#price-sync-apply-btn');
+
+    const scopeItems = ps.items.filter((it) => (ps.scope === 'all' ? true : Boolean(it._inAgy)));
+    const provCounts = { all: scopeItems.length, google: 0, anthropic: 0, openai: 0 };
+    scopeItems.forEach((it) => {
+      if (provCounts[it._prov] !== undefined) provCounts[it._prov] += 1;
+    });
+
+    root.querySelectorAll('[data-ps-scope]').forEach((b) => {
+      const act = b.getAttribute('data-ps-scope') === ps.scope;
+      b.classList.toggle('active', act);
+      b.classList.toggle('is-active', act);
+    });
+    root.querySelectorAll('[data-ps-prov]').forEach((b) => {
+      const pk = b.getAttribute('data-ps-prov') || 'all';
+      const act = pk === ps.provider;
+      b.classList.toggle('active', act);
+      b.classList.toggle('is-active', act);
+      const baseLbl = pk === 'all' ? 'Todos' : (_PS_PROVIDER_LABELS[pk] || pk);
+      b.textContent = `${baseLbl} (${provCounts[pk] || 0})`;
+    });
+
+    const visible = scopeItems.filter((it) => (ps.provider === 'all' ? true : it._prov === ps.provider));
+    const selectedIds = Object.keys(ps.selected).filter((k) => ps.selected[k]);
+    ctx.state.pendingPriceUpdates = ps.items.filter((it) => Boolean(ps.selected[it._key]));
+
+    if (cnt) cnt.textContent = `${visible.length} visíveis · ${selectedIds.length} selecionados`;
+    if (applyBtn) {
+      applyBtn.disabled = selectedIds.length === 0;
+      applyBtn.textContent = selectedIds.length > 0 ? `Confirmar e aplicar (${selectedIds.length})` : 'Confirmar e aplicar';
+    }
+
+    if (!body) return;
+    if (!visible.length) {
+      body.innerHTML = ps.scope === 'antigravity'
+        ? '<div class="p-empty">Todos os modelos disponíveis no Antigravity já estão com os preços atualizados. Use "Todos do catálogo" para consultar outros provedores.</div>'
+        : '<div class="p-empty">Nenhuma alteração encontrada para este filtro.</div>';
+      return;
+    }
+
+    body.innerHTML = visible.map((c) => {
+      const oldObj = c.old || {};
+      const newObj = c.new || {};
+      const isUpdate = c.action === 'update' || oldObj.input_per_1m != null;
+      const inVal = newObj.input_per_1m != null ? newObj.input_per_1m : (c.input_per_1m != null ? c.input_per_1m : c.new_input_per_1m);
+      const outVal = newObj.output_per_1m != null ? newObj.output_per_1m : (c.output_per_1m != null ? c.output_per_1m : c.new_output_per_1m);
+      const cacheVal = newObj.cached_per_1m != null ? newObj.cached_per_1m : c.cached_per_1m;
+
+      let priceLine = '';
+      if (isUpdate) {
+        const oldIn = oldObj.input_per_1m != null ? oldObj.input_per_1m : c.old_input_per_1m;
+        const oldOut = oldObj.output_per_1m != null ? oldObj.output_per_1m : c.old_output_per_1m;
+        priceLine =
+          `<div style="text-align:right;font-size:11.5px">` +
+          `<div>In: <span class="p-subtle" style="text-decoration:line-through">${core.esc(_fmtUsdRate(oldIn))}</span> → <strong style="color:var(--ok)">${core.esc(_fmtUsdRate(inVal))}</strong></div>` +
+          `<div>Out: <span class="p-subtle" style="text-decoration:line-through">${core.esc(_fmtUsdRate(oldOut))}</span> → <strong style="color:var(--ok)">${core.esc(_fmtUsdRate(outVal))}</strong></div>` +
+          `</div>`;
+      } else {
+        priceLine =
+          `<div style="text-align:right;font-size:11.5px">` +
+          `<div>In <strong style="color:var(--ok)">${core.esc(_fmtUsdRate(inVal))}</strong> · Out <strong style="color:var(--ok)">${core.esc(_fmtUsdRate(outVal))}</strong></div>` +
+          `<div class="p-subtle" style="font-size:10.5px">Cache ${core.esc(_fmtUsdRate(cacheVal))} / 1M</div>` +
+          `</div>`;
+      }
+
+      const badges = [];
+      badges.push(`<span class="p-pill p-pill-neutral" style="font-size:10px">${core.esc(_PS_PROVIDER_LABELS[c._prov] || 'Outro')}</span>`);
+      if (c._inAgy) {
+        badges.push('<span class="p-pill p-pill-ok" style="font-size:10px">Antigravity</span>');
+      }
+      if (c.intelligence_index != null) {
+        badges.push(`<span class="p-pill p-pill-brand" style="font-size:10px">II ${core.esc(Number(c.intelligence_index).toFixed(1))}</span>`);
+      }
+      if (c.est_cost_per_task_usd != null && Number(c.est_cost_per_task_usd) > 0) {
+        badges.push(`<span class="p-subtle" style="font-size:10.5px">~${core.esc(_fmtUsdRate(c.est_cost_per_task_usd))}/tarefa</span>`);
+      }
+
+      const checked = ps.selected[c._key] ? ' checked' : '';
+      return `
+        <label class="p-sub p-row-between tabular" style="font-size:12px;gap:10px;cursor:pointer;align-items:center">
+          <div style="display:flex;align-items:flex-start;gap:8px;min-width:0;flex:1">
+            <input type="checkbox" data-ps-check="${core.esc(c._key)}"${checked} style="margin-top:3px" />
+            <div style="min-width:0">
+              <div style="font-weight:600;word-break:break-word">${core.esc(c.display_name || c.model || c.model_id || c.id || '')}</div>
+              <div class="p-subtle" style="font-size:11px">${core.esc(c.model_id || c.id || '')}</div>
+              <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;align-items:center">${badges.join('')}</div>
+            </div>
+          </div>
+          ${priceLine}
+        </label>
+      `;
+    }).join('');
+  }
+
+  function openPriceSyncModal(ctx, diffData) {
+    const root = ctx.root;
+    if (!root) return;
     const priceChanges = Array.isArray(diffData && diffData.price_changes) ? diffData.price_changes : [];
     const addedModels = Array.isArray(diffData && diffData.added) ? diffData.added : [];
     const rawList = (priceChanges.length || addedModels.length)
       ? priceChanges.concat(addedModels)
       : ((diffData && (diffData.changes || diffData.updates || diffData.diffs)) || []);
-    const changes = Array.isArray(rawList) ? rawList : [];
-    ctx.state.pendingPriceUpdates = changes;
-    if (cnt) cnt.textContent = `${changes.length} alteraç${changes.length === 1 ? 'ão' : 'ões'}`;
-    if (body) {
-      if (!changes.length) {
-        body.innerHTML = `<div class="p-empty">Sua tabela de preços já está atualizada.</div>`;
-      } else {
-        body.innerHTML = changes.map((c) => {
-          const oldObj = c.old || {};
-          const newObj = c.new || {};
-          const oldIn = oldObj.input_per_1m != null ? oldObj.input_per_1m : c.old_input_per_1m;
-          const newIn = newObj.input_per_1m != null ? newObj.input_per_1m : c.new_input_per_1m;
-          const before = c.before != null ? c.before : (oldIn != null ? `$${oldIn}` : 'Novo');
-          const after = c.after != null ? c.after : (newIn != null ? `$${newIn}` : '—');
-          return `
-            <div class="p-sub p-row-between tabular" style="font-size:12px">
-              <div><strong>${core.esc(c.model || c.model_id || c.id || '')}</strong><div class="p-subtle">${core.esc(c.field || 'Entrada / 1M tokens')}</div></div>
-              <div><span class="p-subtle" style="text-decoration:line-through">${core.esc(before)}</span> → <strong style="color:var(--ok)">${core.esc(after)}</strong></div>
-            </div>
-          `;
-        }).join('');
-      }
-    }
+    const items = (Array.isArray(rawList) ? rawList : []).map((it, idx) => {
+      const key = String(it.model_id || it.model || it.id || `row_${idx}`);
+      const inAgy = it.in_antigravity !== undefined
+        ? Boolean(it.in_antigravity)
+        : (it.action === 'update');
+      return Object.assign({}, it, {
+        _key: key,
+        _prov: _inferPsProvider(it),
+        _inAgy: inAgy,
+      });
+    });
+
+    const selected = {};
+    items.forEach((it) => {
+      if (it._inAgy) selected[it._key] = true;
+    });
+    const hasAgy = items.some((it) => it._inAgy);
+    ctx.state._priceSync = {
+      items,
+      selected,
+      scope: hasAgy ? 'antigravity' : 'all',
+      provider: 'all',
+    };
+    _renderPriceSyncList(ctx);
     _open(root, 'price-sync-modal');
   }
 
@@ -10711,13 +10949,52 @@
         return;
       }
 
+      const psScopeBtn = ev.target.closest('[data-ps-scope]');
+      if (psScopeBtn && ctx.state && ctx.state._priceSync) {
+        ctx.state._priceSync.scope = psScopeBtn.getAttribute('data-ps-scope') || 'antigravity';
+        _renderPriceSyncList(ctx);
+        return;
+      }
+
+      const psProvBtn = ev.target.closest('[data-ps-prov]');
+      if (psProvBtn && ctx.state && ctx.state._priceSync) {
+        ctx.state._priceSync.provider = psProvBtn.getAttribute('data-ps-prov') || 'all';
+        _renderPriceSyncList(ctx);
+        return;
+      }
+
+      if (ev.target.closest('#price-sync-select-visible') && ctx.state && ctx.state._priceSync) {
+        const ps = ctx.state._priceSync;
+        ps.items.forEach((it) => {
+          const inScope = ps.scope === 'all' || Boolean(it._inAgy);
+          const inProv = ps.provider === 'all' || it._prov === ps.provider;
+          if (inScope && inProv) ps.selected[it._key] = true;
+        });
+        _renderPriceSyncList(ctx);
+        return;
+      }
+
+      if (ev.target.closest('#price-sync-clear-sel') && ctx.state && ctx.state._priceSync) {
+        ctx.state._priceSync.selected = {};
+        _renderPriceSyncList(ctx);
+        return;
+      }
+
       if (ev.target.closest('#price-sync-apply-btn') && ctx.transport) {
         const btn = ev.target.closest('#price-sync-apply-btn');
+        const chosen = ((ctx.state && ctx.state.pendingPriceUpdates) || []).map((it) => {
+          const clean = Object.assign({}, it);
+          delete clean._key;
+          delete clean._prov;
+          delete clean._inAgy;
+          return clean;
+        });
+        if (!chosen.length) return;
         btn.disabled = true;
         try {
-          await ctx.transport.applyPriceSync((ctx.state && ctx.state.pendingPriceUpdates) || []);
+          await ctx.transport.applyPriceSync(chosen);
           _close(root, 'price-sync-modal');
-          showToast(ctx, { title: 'Preços sincronizados', body: 'Catálogo atualizado com os novos valores.', tone: 'ok' });
+          showToast(ctx, { title: 'Preços sincronizados', body: `${chosen.length} modelo(s) atualizados no catálogo.`, tone: 'ok' });
           if (ctx.refresh) await ctx.refresh();
         } catch (err) {
           showToast(ctx, { title: 'Falha ao aplicar preços', body: String(err.message || err), tone: 'danger' });
@@ -10737,6 +11014,12 @@
     });
 
     root.addEventListener('change', (ev) => {
+      const psChk = ev.target && ev.target.getAttribute && ev.target.getAttribute('data-ps-check');
+      if (psChk && ctx.state && ctx.state._priceSync) {
+        ctx.state._priceSync.selected[psChk] = Boolean(ev.target.checked);
+        _renderPriceSyncList(ctx);
+        return;
+      }
       const id = ev.target && ev.target.id;
       if (id === 'qcal-window') {
         _updateQcalWindowFields(root);

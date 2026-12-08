@@ -9,12 +9,14 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from core.paths import get_plugin_root, get_user_matrix_path
+from core.paths import get_data_dir, get_plugin_root, get_user_matrix_path
 
 GENAI_PRICES_URL = (
     "https://raw.githubusercontent.com/pydantic/genai-prices/"
     "main/prices/new_data/v2/data_slim.json"
 )
+ARTIFICIAL_ANALYSIS_API_URL = "https://artificialanalysis.ai/api/v2/language/models"
+ARTIFICIAL_ANALYSIS_CACHE_TTL_SEC = 6 * 3600
 _SUPPORTED_PROVIDER_PREFIXES = ("gemini", "claude", "gpt", "o1", "o3", "o4")
 
 _EFFORT_SUFFIX_RE = re.compile(r"-(low|medium|high|xhigh)$", re.IGNORECASE)
@@ -406,6 +408,34 @@ def _normalize_genai_prices_entries(
     return entries
 
 
+def _infer_provider_group(model_id: str, raw_provider: str = "") -> str:
+    low = f"{raw_provider} {model_id}".strip().lower()
+    if "gemini" in low or "google" in low:
+        return "google"
+    if "claude" in low or "anthropic" in low:
+        return "anthropic"
+    if any(tok in low for tok in ("openai", "gpt", "o1", "o3", "o4")):
+        return "openai"
+    return "other"
+
+
+def _estimate_reference_task_cost_usd(
+    input_per_1m: float,
+    output_per_1m: float,
+    cached_per_1m: float | None = None,
+) -> float:
+    """Reference cost per typical coding-agent task (50k cached + 10k cold input + 3k output)."""
+    in_p = max(0.0, float(input_per_1m or 0.0))
+    out_p = max(0.0, float(output_per_1m or 0.0))
+    c_p = float(cached_per_1m) if cached_per_1m is not None else round(in_p * 0.1, 6)
+    return round(
+        (50_000 / 1_000_000.0) * c_p
+        + (10_000 / 1_000_000.0) * in_p
+        + (3_000 / 1_000_000.0) * out_p,
+        4,
+    )
+
+
 def _infer_tier_for_price(input_per_1m: float) -> str:
     if input_per_1m <= 1.75:
         return "T3"
@@ -443,10 +473,14 @@ def fetch_genai_prices_diff(
     )
 
     family_to_ids: dict[str, list[str]] = {}
+    antigravity_families: set[str] = set()
     for mid, entry in matrix_models.items():
         fam = str(entry.get("model_family") or "").strip().lower()
+        st = str(entry.get("status") or "active").strip().lower()
         if fam:
             family_to_ids.setdefault(fam, []).append(mid)
+            if st in ("active", "restricted"):
+                antigravity_families.add(fam)
 
     added: list[dict[str, object]] = []
     price_changes: list[dict[str, object]] = []
@@ -456,6 +490,8 @@ def fetch_genai_prices_diff(
 
     for remote in remote_entries:
         rid = str(remote["id"])
+        raw_prov = str(remote.get("provider") or "")
+        prov_group = _infer_provider_group(rid, raw_prov)
         matched_ids: list[str] = []
         if rid in matrix_models:
             matched_ids = [rid]
@@ -465,6 +501,8 @@ def fetch_genai_prices_diff(
         if matched_ids:
             for mid in matched_ids:
                 existing = matrix_models[mid]
+                ex_status = str(existing.get("status") or "active").strip().lower()
+                in_agy = ex_status in ("active", "restricted")
                 old_prices = {
                     "input_per_1m": round(float(existing.get("input_per_1m", 0.0)), 6),
                     "cached_per_1m": round(float(existing.get("cached_per_1m", 0.0)), 6),
@@ -485,11 +523,19 @@ def fetch_genai_prices_diff(
                             "model_id": mid,
                             "source_model_id": rid,
                             "display_name": str(existing.get("display_name", mid)),
+                            "provider": _infer_provider_group(mid, raw_prov),
+                            "in_antigravity": in_agy,
+                            "matrix_status": ex_status,
                             "old": old_prices,
                             "new": new_prices,
                             "input_per_1m": new_prices["input_per_1m"],
                             "cached_per_1m": new_prices["cached_per_1m"],
                             "output_per_1m": new_prices["output_per_1m"],
+                            "est_cost_per_task_usd": _estimate_reference_task_cost_usd(
+                                new_prices["input_per_1m"],
+                                new_prices["output_per_1m"],
+                                new_prices["cached_per_1m"],
+                            ),
                         }
                     )
         else:
@@ -501,29 +547,56 @@ def fetch_genai_prices_diff(
             match = _EFFORT_SUFFIX_RE.search(rid)
             effort = match.group(1).lower() if match else "medium"
             family = _EFFORT_SUFFIX_RE.sub("", rid) if match else rid
+            in_agy_new = family in antigravity_families
             added.append(
                 {
                     "action": "add",
                     "model_id": rid,
                     "display_name": str(remote["display_name"]),
                     "model_family": family,
+                    "provider": prov_group,
+                    "in_antigravity": in_agy_new,
+                    "matrix_status": "new",
                     "effort": effort,
                     "tier": _infer_tier_for_price(float(remote["input_per_1m"])),
                     "pool": _infer_pool(rid),
                     "input_per_1m": float(remote["input_per_1m"]),
                     "cached_per_1m": float(remote["cached_per_1m"]),
                     "output_per_1m": float(remote["output_per_1m"]),
+                    "est_cost_per_task_usd": _estimate_reference_task_cost_usd(
+                        float(remote["input_per_1m"]),
+                        float(remote["output_per_1m"]),
+                        float(remote["cached_per_1m"]),
+                    ),
                     "context_window": int(remote["context_window"]),
                     "status": "active",
                     "pareto_dominated": False,
                 }
             )
 
+    # Sort Antigravity-relevant items first, then alphabetically
+    price_changes.sort(key=lambda x: (not bool(x.get("in_antigravity")), str(x.get("provider")), str(x.get("model_id"))))
+    added.sort(key=lambda x: (not bool(x.get("in_antigravity")), str(x.get("provider")), str(x.get("model_id"))))
+
+    providers_summary: dict[str, dict[str, int]] = {}
+    for item in price_changes + added:
+        pk = str(item.get("provider") or "other")
+        bucket = providers_summary.setdefault(pk, {"updates": 0, "added": 0, "antigravity": 0})
+        if item.get("action") == "update":
+            bucket["updates"] += 1
+        else:
+            bucket["added"] += 1
+        if item.get("in_antigravity"):
+            bucket["antigravity"] += 1
+
+    antigravity_count = sum(1 for x in (price_changes + added) if x.get("in_antigravity"))
     return {
         "source_url": source_url,
         "added": added,
         "price_changes": price_changes,
         "unchanged_count": unchanged_count,
+        "antigravity_count": antigravity_count,
+        "providers_summary": providers_summary,
     }
 
 
@@ -773,6 +846,238 @@ def reset_user_matrix(user_matrix_path: Path | None = None) -> dict[str, object]
         "removed": removed,
         "health": check_matrix_health(loaded),
     }
+
+
+def _default_aa_cache_path() -> Path:
+    return get_data_dir() / "artificial_analysis_cache.json"
+
+
+def _normalize_aa_key(text: str) -> str:
+    s = str(text or "").strip().lower()
+    s = _VERSION_HYPHEN_RE.sub(".", s)
+    s = re.sub(r"[^a-z0-9.]+", "-", s).strip("-")
+    return s
+
+
+def load_cached_artificial_analysis(cache_path: Path | None = None) -> dict[str, object]:
+    target = cache_path if cache_path is not None else _default_aa_cache_path()
+    if not target.is_file():
+        return {}
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def fetch_artificial_analysis_benchmarks(
+    api_key: str = "",
+    *,
+    force: bool = False,
+    cache_path: Path | None = None,
+    max_pages: int = 6,
+    fetcher: object = None,
+) -> dict[str, object]:
+    """Fetch Artificial Analysis API v2 (Free Tier) Intelligence Index & pricing with 6h local cache."""
+    import time
+    import urllib.error
+
+    target = cache_path if cache_path is not None else _default_aa_cache_path()
+    cached = load_cached_artificial_analysis(target)
+    now_ts = time.time()
+    if not force and cached and isinstance(cached.get("models"), list):
+        age = now_ts - float(cached.get("fetched_at_ts") or 0.0)
+        if age < ARTIFICIAL_ANALYSIS_CACHE_TTL_SEC:
+            return {
+                "ok": True,
+                "cached": True,
+                "intelligence_index_version": cached.get("intelligence_index_version"),
+                "models": cached["models"],
+                "model_count": len(cached["models"]),
+                "fetched_at": cached.get("fetched_at") or "",
+                "error": None,
+            }
+
+    key = str(api_key or "").strip()
+    if not key:
+        if cached and isinstance(cached.get("models"), list):
+            return {
+                "ok": True,
+                "cached": True,
+                "intelligence_index_version": cached.get("intelligence_index_version"),
+                "models": cached["models"],
+                "model_count": len(cached["models"]),
+                "fetched_at": cached.get("fetched_at") or "",
+                "error": None,
+            }
+        return {
+            "ok": False,
+            "cached": False,
+            "intelligence_index_version": None,
+            "models": [],
+            "model_count": 0,
+            "fetched_at": "",
+            "error": "missing_api_key",
+        }
+
+    def _default_get(url: str) -> dict[str, object]:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "x-api-key": key,
+                "Accept": "application/json",
+                "User-Agent": "agy-pulse/1.1",
+            },
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+            return raw if isinstance(raw, dict) else {}
+
+    get_fn = fetcher if callable(fetcher) else _default_get
+    collected: list[dict[str, object]] = []
+    ii_version: object = None
+    last_err: str | None = None
+
+    for page in range(1, max(1, int(max_pages)) + 1):
+        url = f"{ARTIFICIAL_ANALYSIS_API_URL}?page={page}"
+        try:
+            body = get_fn(url)
+        except urllib.error.HTTPError as exc:
+            last_err = f"http_{exc.code}"
+            break
+        except Exception as exc:
+            last_err = str(exc) or "request_failed"
+            break
+        if not isinstance(body, dict):
+            break
+        if ii_version is None and body.get("intelligence_index_version") is not None:
+            ii_version = body.get("intelligence_index_version")
+        rows = body.get("data")
+        if not isinstance(rows, list) or not rows:
+            break
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            evals = row.get("evaluations") if isinstance(row.get("evaluations"), dict) else {}
+            pr = row.get("pricing") if isinstance(row.get("pricing"), dict) else {}
+            creator_obj = row.get("model_creator") if isinstance(row.get("model_creator"), dict) else {}
+            in_p = _extract_price_value(pr.get("price_1m_input_tokens"))
+            out_p = _extract_price_value(pr.get("price_1m_output_tokens"))
+            ii_val = _extract_price_value(evals.get("artificial_analysis_intelligence_index"))
+            coding_val = _extract_price_value(evals.get("artificial_analysis_coding_index"))
+            agentic_val = _extract_price_value(evals.get("artificial_analysis_agentic_index"))
+            direct_task_cost = _extract_price_value(
+                evals.get("cost_per_task_usd") or pr.get("cost_per_task_usd")
+            )
+            est_task = (
+                round(direct_task_cost, 4)
+                if direct_task_cost is not None
+                else (
+                    _estimate_reference_task_cost_usd(in_p or 0.0, out_p or 0.0)
+                    if (in_p is not None or out_p is not None)
+                    else None
+                )
+            )
+            collected.append(
+                {
+                    "slug": str(row.get("slug") or "").strip().lower(),
+                    "name": str(row.get("name") or "").strip(),
+                    "creator": str(creator_obj.get("name") or "").strip(),
+                    "intelligence_index": round(ii_val, 1) if ii_val is not None else None,
+                    "coding_index": round(coding_val, 1) if coding_val is not None else None,
+                    "agentic_index": round(agentic_val, 1) if agentic_val is not None else None,
+                    "price_1m_input_tokens": round(in_p, 4) if in_p is not None else None,
+                    "price_1m_output_tokens": round(out_p, 4) if out_p is not None else None,
+                    "est_cost_per_task_usd": est_task,
+                }
+            )
+        pag = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
+        if not pag.get("has_more"):
+            break
+
+    if not collected:
+        if cached and isinstance(cached.get("models"), list):
+            return {
+                "ok": False,
+                "cached": True,
+                "intelligence_index_version": cached.get("intelligence_index_version"),
+                "models": cached["models"],
+                "model_count": len(cached["models"]),
+                "fetched_at": cached.get("fetched_at") or "",
+                "error": last_err or "empty_response",
+            }
+        return {
+            "ok": False,
+            "cached": False,
+            "intelligence_index_version": ii_version,
+            "models": [],
+            "model_count": 0,
+            "fetched_at": "",
+            "error": last_err or "empty_response",
+        }
+
+    fetched_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cache_payload = {
+        "fetched_at": fetched_iso,
+        "fetched_at_ts": now_ts,
+        "intelligence_index_version": ii_version,
+        "models": collected,
+    }
+    try:
+        _atomic_write_text(
+            target,
+            json.dumps(cache_payload, indent=2, ensure_ascii=False) + "\n",
+            prefix=".aa-cache-",
+        )
+    except OSError:
+        pass
+    return {
+        "ok": True,
+        "cached": False,
+        "intelligence_index_version": ii_version,
+        "models": collected,
+        "model_count": len(collected),
+        "fetched_at": fetched_iso,
+        "error": None,
+    }
+
+
+def match_artificial_analysis_benchmark(
+    model_id: str,
+    display_name: str,
+    aa_models: list[dict[str, object]],
+) -> dict[str, object] | None:
+    """Match a local model_id/display_name against cached Artificial Analysis v2 entries."""
+    if not aa_models:
+        return None
+    mid_norm = _normalize_aa_key(model_id)
+    base_norm = _normalize_aa_key(_EFFORT_SUFFIX_RE.sub("", str(model_id or "").strip().lower()))
+    disp_norm = _normalize_aa_key(display_name)
+    candidates = [k for k in (mid_norm, disp_norm, base_norm) if k]
+    if not candidates:
+        return None
+
+    # Pass 1: exact slug or name match
+    for item in aa_models:
+        slug_k = _normalize_aa_key(str(item.get("slug") or ""))
+        name_k = _normalize_aa_key(str(item.get("name") or ""))
+        for cand in candidates:
+            if cand and (cand == slug_k or cand == name_k):
+                return item
+
+    # Pass 2: prefix/base containment match (longest matching slug wins)
+    best: dict[str, object] | None = None
+    best_len = 0
+    for item in aa_models:
+        slug_k = _normalize_aa_key(str(item.get("slug") or ""))
+        if not slug_k or len(slug_k) < 5:
+            continue
+        if base_norm and (slug_k.startswith(base_norm) or base_norm.startswith(slug_k)):
+            if len(slug_k) > best_len:
+                best = item
+                best_len = len(slug_k)
+    return best
 
 
 def build_refresh_models_prompt() -> str:

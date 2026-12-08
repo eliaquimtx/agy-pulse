@@ -991,15 +991,50 @@ def handle_get_recommendation(
 def handle_preview_price_sync(
     payload: dict[str, object],
     matrix_json_path: Path | None = None,
+    settings_path: Path | None = None,
 ) -> dict[str, object]:
     matrix = pricing.load_matrix(matrix_json_path=matrix_json_path)
     source_url = str(payload.get("source_url") or pricing.GENAI_PRICES_URL).strip()
     raw_payload = payload.get("raw_payload")
-    return pricing.fetch_genai_prices_diff(
+    diff = pricing.fetch_genai_prices_diff(
         matrix,
         source_url=source_url,
         raw_payload=raw_payload if isinstance(raw_payload, (dict, list)) else None,
     )
+    if raw_payload is None:
+        cfg = settings.load_settings(settings_path)
+        aa_key = settings.resolve_artificial_analysis_api_key(cfg)
+        aa_res = pricing.fetch_artificial_analysis_benchmarks(
+            aa_key,
+            force=bool(payload.get("force_aa", False)),
+        )
+        aa_models = aa_res.get("models") if isinstance(aa_res.get("models"), list) else []
+        if aa_models:
+            for group_key in ("price_changes", "added"):
+                items = diff.get(group_key)
+                if not isinstance(items, list):
+                    continue
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    bm = pricing.match_artificial_analysis_benchmark(
+                        str(item.get("model_id") or ""),
+                        str(item.get("display_name") or ""),
+                        aa_models,
+                    )
+                    if bm:
+                        item["intelligence_index"] = bm.get("intelligence_index")
+                        item["coding_index"] = bm.get("coding_index")
+                        if bm.get("est_cost_per_task_usd") is not None:
+                            item["est_cost_per_task_usd"] = bm.get("est_cost_per_task_usd")
+        diff["aa_status"] = {
+            "configured": bool(aa_key),
+            "ok": bool(aa_res.get("ok")),
+            "model_count": int(aa_res.get("model_count") or 0),
+            "intelligence_index_version": aa_res.get("intelligence_index_version"),
+            "error": aa_res.get("error"),
+        }
+    return diff
 
 
 def handle_apply_price_sync(
@@ -2352,7 +2387,13 @@ def get_enriched_model_matrix(
             winners_by_model.setdefault(w_mid, []).append(cat)
             winners_by_category[cat] = str(resolved["recommended_model_id"])
 
-        # 4. Build enriched models list
+        # 4. Build enriched models list (+ optional cached Artificial Analysis benchmarks)
+        aa_key = settings.resolve_artificial_analysis_api_key(cfg)
+        aa_res = pricing.fetch_artificial_analysis_benchmarks(
+            aa_key,
+            force=bool(payload.get("force_aa", False)),
+        )
+        aa_models = aa_res.get("models") if isinstance(aa_res.get("models"), list) else []
         models_raw = matrix.get("models") if isinstance(matrix.get("models"), dict) else {}
         enriched_models: list[dict[str, object]] = []
         for mid, entry in models_raw.items():
@@ -2363,20 +2404,41 @@ def get_enriched_model_matrix(
                 continue
             mid_l = str(mid).lower()
             emp = emp_by_model.get(mid_l, {})
+            in_p = float(entry.get("input_per_1m") or 0.0)
+            c_p = float(entry.get("cached_per_1m") or 0.0)
+            out_p = float(entry.get("output_per_1m") or 0.0)
+            aa_bm = pricing.match_artificial_analysis_benchmark(
+                str(mid),
+                str(entry.get("display_name") or mid),
+                aa_models,
+            )
+            ref_task_usd = pricing._estimate_reference_task_cost_usd(in_p, out_p, c_p)
             enriched_models.append(
                 {
                     "model_id": str(mid),
                     "display_name": str(entry.get("display_name") or mid),
                     "model_family": str(entry.get("model_family") or ""),
+                    "provider": pricing._infer_provider_group(str(mid)),
                     "effort": str(entry.get("effort") or "medium"),
                     "tier": str(entry.get("tier") or "T2"),
                     "pool": str(entry.get("pool") or _infer_pool(str(mid))),
-                    "input_per_1m": float(entry.get("input_per_1m") or 0.0),
-                    "cached_per_1m": float(entry.get("cached_per_1m") or 0.0),
-                    "output_per_1m": float(entry.get("output_per_1m") or 0.0),
+                    "input_per_1m": in_p,
+                    "cached_per_1m": c_p,
+                    "output_per_1m": out_p,
+                    "ref_cost_per_task_usd": (
+                        aa_bm.get("est_cost_per_task_usd")
+                        if (aa_bm and aa_bm.get("est_cost_per_task_usd") is not None)
+                        else ref_task_usd
+                    ),
                     "context_window": int(entry.get("context_window") or 0),
                     "status": status,
                     "pareto_dominated": bool(entry.get("pareto_dominated", False)),
+                    "benchmarks": {
+                        "intelligence_index": aa_bm.get("intelligence_index") if aa_bm else None,
+                        "coding_index": aa_bm.get("coding_index") if aa_bm else None,
+                        "agentic_index": aa_bm.get("agentic_index") if aa_bm else None,
+                        "aa_slug": aa_bm.get("slug") if aa_bm else "",
+                    },
                     "empirical": {
                         "tasks_observed": int(emp.get("tasks_observed") or 0),
                         "first_pass_rate_pct": float(emp.get("first_pass_rate_pct") or 0.0),
@@ -2420,12 +2482,25 @@ def get_enriched_model_matrix(
             }
 
         health = pricing.check_matrix_health(matrix)
+        safe_bench = settings.sanitize_settings_for_ui(cfg).get("benchmarks", {})
         return {
             "source": health["source"],
             "health": health,
             "days": days,
             "models": enriched_models,
             "tiers_comparison": tiers_comparison,
+            "aa_status": {
+                "configured": bool(aa_key),
+                "has_saved_key": bool(safe_bench.get("hasArtificialAnalysisKey")) if isinstance(safe_bench, dict) else False,
+                "key_hint": str(safe_bench.get("artificialAnalysisApiKeyHint") or "") if isinstance(safe_bench, dict) else "",
+                "env_present": bool(safe_bench.get("artificialAnalysisEnvPresent")) if isinstance(safe_bench, dict) else False,
+                "ok": bool(aa_res.get("ok")),
+                "cached": bool(aa_res.get("cached")),
+                "model_count": int(aa_res.get("model_count") or 0),
+                "intelligence_index_version": aa_res.get("intelligence_index_version"),
+                "fetched_at": str(aa_res.get("fetched_at") or ""),
+                "error": aa_res.get("error"),
+            },
             "refresh_prompt": pricing.build_refresh_models_prompt(),
         }
     finally:

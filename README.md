@@ -1,115 +1,222 @@
-# Agy Pulse
+<p align="center">
+  <img src="assets/logo.svg" alt="Agy Pulse" width="84" />
+</p>
 
-Unified local telemetry, two-level context HUD, multi-account quota timeline, and `model-cost-router` plugin for **Google Antigravity**.
+<h1 align="center">Agy Pulse</h1>
 
-## Installation (Windows & macOS)
+<p align="center">
+  <strong>Telemetria local, HUD de contexto em 2 níveis, controle de cota multi-conta e roteamento inteligente de modelos para o Google Antigravity.</strong>
+</p>
+
+<p align="center">
+  <strong>Português (Brasil)</strong> · <a href="README.en.md">English</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/eliaquimtx/agy-pulse/releases"><img src="https://img.shields.io/github/v/release/eliaquimtx/agy-pulse?label=release" alt="Última Release" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-blue" alt="Windows e macOS" />
+  <img src="https://img.shields.io/badge/privacy-100%25%20local-brightgreen" alt="100% Local" />
+</p>
+
+---
+
+## O que é o Agy Pulse?
+
+O **Agy Pulse** é um plugin **100% local** para o **Google Antigravity** que funciona como o painel de controle completo do seu uso de IA.
+
+Ele acompanha automaticamente quanto contexto cada chat está consumindo, prevê quando sua cota de 5 horas ou semanal vai acabar, ajuda você a gerenciar até **3 contas** sem precisar ficar adivinhando qual usar, e recomenda o modelo com melhor custo-benefício para cada tarefa — tudo rodando direto na sua máquina, sem enviar seus prompts, projetos ou histórico para nenhum servidor externo.
+
+---
+
+## O que ele faz
+
+### 1. Três interfaces sincronizadas em tempo real
+- **Painel Lateral (`aux_pane`):** integrado dentro do próprio Antigravity, acompanhando o chat ativo.
+- **Popup HUD Flutuante (`Ctrl+Alt+P`):** janela compacta ou completa sempre à mão para checar cota, contexto e trocar de conta em 1 clique.
+- **Dashboard Global:** painel completo com modo **Simples** (cartões essenciais personalizáveis) e modo **Completo** com 6 abas:
+  - **Hoje:** resumo do dia, autonomia das contas, contexto do chat ativo, tarefas recentes e ações recomendadas.
+  - **Planejar:** simulador de custo/tokens/duração antes de enviar um prompt, fronteira de Pareto entre modelos e histórico de análises.
+  - **Histórico:** evolução de gastos, tokens, cache hit e tarefas concluídas ao longo do tempo.
+  - **Contas:** controle multi-conta, calibração de cota em 1 clique, linha do tempo de ciclos e previsão de autonomia.
+  - **Diagnóstico:** anatomia de desperdício, saúde/drift dos modelos, consultor de chat e hábitos de uso.
+  - **Ajustes:** tema, alertas, sons, notificações do sistema, refinador opcional de IA e atualizações do plugin.
+
+### 2. Monitor de Contexto e Rodapé Inline (Zero Tokens Extras)
+- Mostra em tempo real o nível de ocupação da janela de contexto do chat aberto e avisa antes de atingir a faixa ideal de `/compact`.
+- Opcionalmente exibe um rodapé discreto ao final de cada resposta no chat (`inlineFooterMode`) com resumo de custo, contexto e alertas — sem injetar nada no prompt do modelo (`systemMessage: ""`, **0 tokens extras**).
+
+### 3. Gestão Passiva de Múltiplas Contas e Cota (5h / Semanal)
+- Acompanha até **3 contas** de forma passiva, sem capturar tokens de autenticação nem consultar endpoints privados.
+- **Troca rápida:** alternância de conta ativa em 1 clique no Popup ou Dashboard.
+- **Cota acabou → Trocar conta:** registra o esgotamento da janela atual e muda automaticamente para a próxima conta disponível.
+- **Calibração em 1 clique:** informe sua porcentagem atual de cota (5h ou semanal) quando quiser; resets de janela são detectados e tratados automaticamente.
+- **Autonomia combinada:** estima horas ativas de trabalho por conta e autonomia total combinada.
+
+### 4. Simulador de Prompt & Roteador Inteligente (`model-cost-router`)
+- Estima custo equivalente em USD, tokens, duração e risco de retrabalho **antes** de rodar uma tarefa.
+- Inclui a skill `model-cost-router` integrada para escolher o Tier ideal (`T1` a `T4`) conforme complexidade e orçamento.
+- **Aprendizado local com partida calibrada (Warm-Start):** já vem com priors Bayesianos anonimizados embutidos (`assets/priors.json`) para recomendar bem desde o primeiro dia, adaptando-se automaticamente ao seu perfil conforme você usa o Antigravity.
+- **Refinador LLM opcional:** permite conectar uma API key própria para análises mais profundas de prompts; a chave é protegida nativamente por **Windows DPAPI** ou **macOS Keychain** (e `settings.json` salvo com permissão `0o600` no macOS/Linux).
+
+### 5. Alertas Proativos, Notificações Nativas e Sons CC0
+- Alerta sobre cota baixa, necessidade de `/compact`, uso de modelo acima do necessário (*overkill*), risco de retrabalho, drift de modelo e recomendação de troca de conta.
+- **Notificações nativas do SO:** Windows Toast (`winsound` + WinRT) e macOS (`osascript` + `afplay`), com suporte a horário de **Não Perturbe** (`quietHours`) e deduplicação automática para evitar spam ou som duplicado.
+- **6 sons open-source embutidos** (`assets/sounds/` — Kenney.nl CC0): `soft`, `chime`, `double`, `glass`, `bong` e `urgent` (ou silencioso), sem depender de internet.
+
+### 6. Atualizações Automáticas (OTA) via GitHub Releases
+- Verifica novas versões automaticamente neste repositório (cache de 6h, funciona perfeitamente offline).
+- Quando sai versão nova, exibe um banner discreto no topo e permite atualizar em 1 clique em **Ajustes → Atualizações do plugin**.
+- O atualizador substitui apenas os arquivos do plugin e **nunca** altera nem apaga seu banco de dados (`telemetry.db`), suas configurações (`settings.json`) ou seu `.venv`.
+
+### 7. Privacidade por Design
+- Todos os seus dados ficam **exclusivamente na sua máquina**, em `~/.gemini/antigravity/plugin_data/agy-pulse/`.
+- Nenhuma telemetria pessoal, código, prompt, e-mail ou nome de repositório é enviado para fora.
+
+---
+
+## Pré-requisitos
+
+- **Google Antigravity** instalado
+- **Python 3.12+**
+- **Node.js 18+**
+- **Git**
+
+---
+
+## Instalação Rápida
 
 ### Windows (PowerShell)
 
-Run the PowerShell installer from the repository root (or 1-line clone + install). It creates a plugin-local `.venv` (never touching global Python), installs pinned dependencies from `requirements.txt`, syncs runtime plugin files into a managed real directory at `~/.gemini/config/plugins/agy-pulse` (required on Windows because Antigravity's directory scanner skips top-level NTFS junctions) with a `.venv` NTFS junction back to the repo (no Administrator privileges required), and initializes `~/.gemini/antigravity/plugin_data/agy-pulse/telemetry.db`:
+Abra o PowerShell e rode o comando abaixo (clona o projeto, cria um `.venv` isolado sem mexer no seu Python global, instala o plugin em `~/.gemini/config/plugins/agy-pulse` e inicializa o banco local):
 
 ```powershell
-# 1-line install
 git clone https://github.com/eliaquimtx/agy-pulse.git "$env:USERPROFILE\.agy-pulse-src"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.agy-pulse-src\scripts\install.ps1"
+```
 
-# Preview actions without modifying the filesystem
+Se preferir clonar manualmente e testar antes de instalar:
+
+```powershell
+git clone https://github.com/eliaquimtx/agy-pulse.git
+cd agy-pulse
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -DryRun
-
-# Install from local clone
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
 ```
 
-### macOS / Linux (Bash)
+### macOS / Linux (Terminal / Bash)
 
 ```bash
-# 1-line install
 git clone https://github.com/eliaquimtx/agy-pulse.git "$HOME/.agy-pulse-src" && bash "$HOME/.agy-pulse-src/scripts/install.sh"
+```
 
-# Uninstall (preserves plugin_data/)
+> **Segurança da instalação:** `install.ps1` e `install.sh` **nunca** editam seu `~/.gemini/config/config.json` e **nunca** apagam outros plugins ou skills que você já tenha instalados.
+
+### Ativando no Antigravity
+
+1. Reinicie ou recarregue o **Plugins Manager** no Google Antigravity.
+2. Abra `customization://agy-pulse` para confirmar que o plugin está ativo.
+3. Pronto! O painel lateral, o Popup HUD (`Ctrl+Alt+P`), os hooks de telemetria e as ferramentas MCP já estarão funcionando.
+
+---
+
+## Primeiros Passos (Guia Rápido)
+
+1. **Abrir o HUD flutuante:** pressione `Ctrl+Alt+P` (ou clique em **Popup HUD** no topo do painel).
+2. **Acompanhar sua cota:** na aba **Contas** (ou no Popup), cadastre o apelido das suas contas (ex.: Principal / Backup) e calibre a % atual da janela de 5h ou semanal em 1 clique.
+3. **Simular antes de gastar cota:** abra a aba **Planejar**, cole um prompt que você pretende enviar e veja o custo/tokens estimados e qual modelo entrega melhor retorno.
+4. **Personalizar alertas e sons:** em **Ajustes → Alertas e notificações**, escolha o som (`Duplo`, `Cristal`, `Chime suave`, etc.), configure notificações nativas do Windows/macOS e teste com **Testar notificação do sistema**.
+5. **Manter atualizado:** quando houver nova release, clique em **Atualizar** no banner superior ou em **Ajustes → Atualizações do plugin → Verificar agora**.
+
+---
+
+## Ferramentas MCP Incluídas
+
+No chat do Antigravity, o agente também ganha acesso direto às ferramentas locais do servidor `agy-pulse_telemetry`:
+
+| Ferramenta | O que faz |
+| :--- | :--- |
+| `open_dashboard` | Abre o Dashboard Global interativo direto no Antigravity |
+| `get_usage_summary` | Resumo de uso, gastos equivalentes, tokens e autonomia das contas |
+| `audit_session` | Audita a sessão/chat atual (eficiência, cache hit, alertas) |
+| `get_recommendation` | Recomenda o melhor Tier/modelo para a próxima tarefa |
+| `get_routing_profile` | Mostra o perfil empírico aprendido pelo roteador por categoria |
+| `simulate_prompt_cost` | Simula custo, tokens e modelo recomendado para um prompt |
+| `get_quota_forecast` | Previsão de autonomia (runway) e ritmo de consumo de cota |
+| `get_diagnostics` | Diagnóstico de desperdício, drift de modelos e agendamento de contas |
+| `sync_catalog` | Sincroniza o catálogo local de modelos disponíveis |
+
+---
+
+## Configurações Principais
+
+Todas as preferências ficam em `~/.gemini/antigravity/plugin_data/agy-pulse/settings.json` e podem ser alteradas pela interface em **Ajustes**:
+
+| Configuração | Padrão | Descrição |
+| :--- | :--- | :--- |
+| `themeMode` | `"dark"` | Tema visual (`"dark"` \| `"light"` \| `"system"`). |
+| `uiPrefs.appMode` | `"completo"` | Modo da interface (`"simples"` \| `"completo"`). |
+| `autoLaunchPopup` | `true` | Abre automaticamente o Popup HUD flutuante quando o sidecar inicia. |
+| `popupMode` | `"full"` | Tamanho inicial do Popup HUD (`"compact"` \| `"full"`). |
+| `globalHotkeyEnabled` | `true` | Ativa o atalho global nativo para mostrar/ocultar o Popup HUD. |
+| `globalHotkey` | `"Ctrl+Alt+P"` | Atalho configurável do Popup HUD. |
+| `inlineFooterMode` | `"always"` | Rodapé no chat ao final do turno (`"off"` \| `"alerts_only"` \| `"always"`). |
+| `lambdaProfile` | `"auto"` | Equilíbrio custo vs. qualidade nas recomendações (`"auto"` \| `"economic"` \| `"balanced"` \| `"max_quality"`). |
+| `notifications.soundPreset` | `"double"` | Som dos alertas (`"soft"` \| `"chime"` \| `"double"` \| `"glass"` \| `"bong"` \| `"urgent"` \| `"none"`). |
+| `notifications.osNotificationsEnabled` | `true` | Ativa notificações nativas do Windows / macOS. |
+| `notifications.osSoundEnabled` | `true` | Toca o som CC0 embutido junto com a notificação nativa do SO. |
+
+---
+
+## Desinstalação
+
+A desinstalação remove **apenas** o diretório gerenciado do plugin em `~/.gemini/config/plugins/agy-pulse`. Seu histórico (`telemetry.db`), configurações (`settings.json`) e o código clonado permanecem intactos.
+
+**Windows (PowerShell):**
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.agy-pulse-src\scripts\uninstall.ps1"
+```
+
+**macOS / Linux (Bash):**
+```bash
 bash "$HOME/.agy-pulse-src/scripts/uninstall.sh"
 ```
 
-On macOS, API keys for the optional LLM Refiner are stored natively in **macOS Keychain** (`keychain:agy-pulse-llm-refiner`) with automatic fallback to local obfuscation, and `settings.json` is written with `0o600` permissions.
+---
 
-> **Note:** `install.ps1` and `install.sh` never edit `~/.gemini/config/config.json` and never delete existing plugins or skills.
+<details>
+<summary><strong>Avançado: Integração opcional com <code>agy</code> CLI, Migração, Testes e Release (Mantenedor)</strong></summary>
 
-After installation, reload the Antigravity Plugins Manager and open `customization://agy-pulse` to verify discovery.
+### Bridge opcional do `statusLine` no `agy` CLI
 
-### Uninstallation
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1
-```
-
-`uninstall.ps1` removes **only** the managed plugin installation at `~/.gemini/config/plugins/agy-pulse` (safely unlinking `.venv` first). Your SQLite database and settings in `~/.gemini/antigravity/plugin_data/agy-pulse/` and your source repository are preserved.
-
-## Configuration (Popup, Hotkey & Inline Footer)
-
-All runtime preferences are stored in `~/.gemini/antigravity/plugin_data/agy-pulse/settings.json` and can be toggled from the **Config** tab in the Floating HUD Popup or the **Settings** panel in the Global Dashboard:
-
-| Setting | Values / Default | Description |
-| --- | --- | --- |
-| `autoLaunchPopup` | `true` / `false` (`false`) | Automatically opens the floating WebView2 HUD pill when the sidecar starts. |
-| `globalHotkeyEnabled` | `true` / `false` (`false`) | Registers a native Win32 global hotkey to show/hide the floating popup. |
-| `globalHotkey` | e.g. `"Ctrl+Alt+P"` | Configurable shortcut parsed by `sidecars/hud/hud_popup.py`. |
-| `inlineFooterMode` | `"off"` \| `"alerts_only"` \| `"always"` (`"alerts_only"`) | Controls `user_markdown` feedback injected by `hooks/collect.py` on `Stop` (with `systemMessage: ""`, zero LLM token overhead). |
-| `lambdaProfile` | `"economic"` \| `"balanced"` \| `"max_quality"` (`"balanced"`) | Trade-off weight for model recommendations. |
-
-## Passive 3-Account Workflow
-
-Agy Pulse tracks up to 3 accounts passively without scraping auth tokens or calling `GetUserStatus`:
-
-1. **Account Switcher:** Select the active account chip in the Floating Popup or Global Dashboard whenever you switch Antigravity accounts.
-2. **Quota Exhaustion:** Click **"Cota acabou → Trocar conta"** to log a `quota_exhausted` event on the current account and immediately switch to the next account.
-3. **1-Click Quota Calibration:** Record your current 5h or weekly remaining percentage at any time. Window resets (upward jumps) are ignored automatically so calibration stays accurate.
-4. **Timeline & Autonomy:** The Global Dashboard displays active work hours (with idle-gap merging), per-account 5h/weekly autonomy averages, and combined 3-account autonomy.
-
-## Optional `agy` CLI `statusLine` Bridge
-
-If you also use the `agy` CLI, you can pipe its `statusLine` JSON into `bridge/cli_statusline.py` to record exact `quota.<bucket>.remaining_fraction` snapshots and reconcile account labels by SHA-256 email hash:
+Se você usa o `agy` CLI, pode conectar o JSON do `statusLine` ao `bridge/cli_statusline.py` para registrar snapshots exatos de `quota.<bucket>.remaining_fraction`:
 
 ```json
 {
   "statusLine": {
     "type": "command",
-    "command": "python C:/Users/<you>/.gemini/config/plugins/agy-pulse/bridge/cli_statusline.py"
+    "command": "node ~/.gemini/config/plugins/agy-pulse/scripts/run_python.mjs ~/.gemini/config/plugins/agy-pulse/bridge/cli_statusline.py"
   }
 }
 ```
 
-## Post-Validation Safe Deactivation (Migration)
+### Migração de instalações antigas (`desktop-context` / `model-cost-router` avulso)
 
-Once you have validated that `agy-pulse` is running cleanly (Sidecar `aux_pane`, Global MCP App dashboard, Floating HUD, and hooks):
+Se você já usava versões separadas antes do `agy-pulse`:
+1. Desative o `desktop-context` em `customization://desktop-context` para evitar dois painéis laterais duplicados.
+2. Mova qualquer cópia solta em `~/.gemini/config/skills/model-cost-router` para fora da pasta de skills (ex.: `~/.gemini/archive/model-cost-router`), já que o `agy-pulse` embute a skill oficialmente.
 
-1. **Disable `desktop-context` (do not delete immediately):**
-   - Open `customization://desktop-context` in Antigravity and toggle it **Disabled** so there is no duplicate `aux_pane` context panel.
-2. **Archive loose `model-cost-router` skill:**
-   - `agy-pulse` bundles `model-cost-router` under `skills/model-cost-router/`.
-   - Move (rather than delete) any loose copy at `~/.gemini/config/skills/model-cost-router` to a backup folder outside `~/.gemini/config/skills/` (for example `~/.gemini/archive/model-cost-router`) so Antigravity loads the plugin-bundled skill without ambiguity.
-
-## OTA Updates (GitHub Releases)
-
-Agy Pulse checks `eliaquimtx/agy-pulse` GitHub Releases (6h TTL cache, offline-safe) and displays a non-blocking banner in the header when a newer version is available.
-
-- Open **Ajustes → Atualizações do plugin** (`#ajustes-updates-panel`) to check manually (**Verificar agora**) or apply an update in-place (**Atualizar agora**).
-- The atomic updater replaces only allowlisted runtime files/directories and **never** touches `plugin_data/` or `.venv/`.
-
-## Audio & Native OS Notifications
-
-- Bundled CC0/synthetic WAV presets live in `assets/sounds/` (`soft.wav`, `chime.wav`, `double.wav`, `glass.wav`, `bong.wav`, `urgent.wav`) with zero external network dependencies.
-- Native OS notifications work on **Windows** (Toast / WinRT) and **macOS** (`osascript` + `afplay`), configurable under **Ajustes → Alertas e notificações**.
-
-## Maintainer Release & Distilled Priors Workflow
-
-Before tagging a public release, run the automated release gate (exports anonymized priors from local telemetry with strict anti-PII validation, verifies UI bundle sync, runs `pytest` and `test_sidecar_api.mjs`):
-
-```powershell
-.\.venv\Scripts\python.exe scripts/prepare_release.py --bump 1.1.0
-```
-
-## Testing
+### Testes locais
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
 node tests/test_sidecar_api.mjs
 ```
+
+### Fluxo de Release (Mantenedor)
+
+Antes de publicar uma nova tag, rode o gate automatizado (destila priors anonimizados com gate anti-PII, valida bundle da UI e executa toda a suíte de testes):
+
+```powershell
+.\.venv\Scripts\python.exe scripts/prepare_release.py --bump 1.1.0
+```
+
+</details>

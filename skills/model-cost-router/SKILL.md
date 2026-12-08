@@ -1,102 +1,109 @@
 ---
 name: model-cost-router
-description: Otimiza custo-benefício real de tokens e cota (Cost per Resolved Task) no Antigravity usando 4 Tiers funcionais abstratos desacoplados de nomes de modelos. Use ao criar planos de implementação (writing-plans), executar ou concluir blocos de um plano (Bloco/Block) para emitir o handoff automático, decidir qual modelo/effort usar em cada bloco de tarefa, aplicar hand-off econômico entre planejamento e execução, gerenciar cache de prompt / limites de contexto (/compact vs. Novo Chat), ou quando o usuário pedir para pesquisar modelos recentes, avaliar custo-benefício (Artificial Analysis + comunidade) ou recalibrar/atualizar a matriz de modelos após novos lançamentos ou depreciações.
+description: Optimizes real Cost per Resolved Task and 5h/weekly quota usage in Antigravity using 4 abstract functional Tiers decoupled from model names, backed by live Agy Pulse telemetry (HierTS + Viterbi DP) with static offline fallback. Use when planning implementations, executing or finishing plan blocks to emit automatic handoffs, choosing model/effort per task, managing KV prompt cache and context ceilings (/compact vs. New Chat), or refreshing/recalibrating the model matrix.
 ---
 
-# Model Cost Router — Roteamento Econômico por Tarefa, Cache & Recalibração
+> **Language Rule:** Follow these instructions internally in English, but **always communicate with the user in the language the user writes in**.
 
-## Princípio Central: Custo por Tarefa Resolvida (Pareto Frontier)
+# Model Cost Router — Task Routing, KV-Cache Economics & Matrix Calibration
 
-Nunca escolha modelo olhando apenas para o **preço por token**. Em agentes de código, tokens de raciocínio (`thinking`) contam como output (frequentemente **100×** o preço de input em cache e **5×** o de input frio), e cada erro força um novo turno reenviando todo o histórico (*Small Model Retry Tax*).
+## Core Principle: Cost per Resolved Task (Pareto Frontier)
 
-$$\text{Custo Real} = \frac{\sum (\text{Turnos} \times \text{Contexto} + \text{Thinking} + \text{Retries})}{\text{Tarefas Verificadas de 1ª}}$$
+Never choose a model by raw **price per token** alone. In coding agents, reasoning tokens (`thinking`) are billed as output (often **100x** cached input and **5x** cold input), and every failure forces a retry turn that resends the entire conversation history (*Small Model Retry Tax*).
 
-Um modelo mais inteligente em esforço `low` que acerta na 1ª tentativa frequentemente custa **menos** (em dinheiro e em % da janela de cota) do que um modelo menor em `medium`/`high` que entra em loop de correção — e **nunca** use uma combinação Pareto-dominada listada em `references/model-matrix.md`.
+$$\text{Real Cost} = \frac{\sum (\text{Turns} \times \text{Context} + \text{Thinking} + \text{Retries})}{\text{First-Pass Verified Tasks}}$$
+
+A stronger model at `low` effort that succeeds on the first pass frequently costs **less** (in dollars and in `% 5h quota`) than a smaller model at `medium`/`high` stuck in a fix loop. **Never** select a Pareto-dominated or sunset configuration from the active matrix.
 
 ---
 
-## Camada Estável: Os 4 Tiers Funcionais Abstratos
+## Mandatory Online-First Protocol (`agy-pulse_telemetry`)
 
-As regras abaixo **nunca** mencionam nomes de modelos específicos. Para mapear cada Tier ao modelo + effort vigente hoje:
-1. **Camada 1 (Evidência Real do Projeto — preferencial quando disponível):** ao iniciar `writing-plans`, `brainstorming` ou escolha de bloco, chame a tool MCP `agy-pulse_get_routing_profile(project_name=...)` para obter recomendações empíricas do Bandit por arquétipo, maturidade (`learning`/`partial`/`reliable`) e estimativa de `% da cota 5h` por turno;
-2. **Camada 2 (Prior / Fallback):** leia **`references/model-matrix.md`** sempre que a maturidade empírica for `learning` ou o MCP estiver indisponível.
+Whenever selecting a model/tier, sizing context blocks, checking quota risk, or emitting a handoff block:
 
-| Tier | Papel Funcional | Quando usar |
+1. **Online-First (Primary):** Call the `agy-pulse_telemetry` MCP server **before** picking models or sizing blocks:
+   - Multi-step / project planning or block sizing: `get_planning_context(project_name=..., steps=...)`
+   - Single-turn model selection: `get_recommendation(...)` or `get_routing_profile(project_name=...)`
+   - Quota & prompt cost checks: `get_quota_forecast()`, `simulate_prompt_cost(...)`, `get_usage_summary()`, `audit_session()`, `get_diagnostics()`
+   - Matrix inspection & OTA-safe updates: `get_model_matrix()`, `update_model_matrix(...)`
+2. **Respect Live Telemetry:** Never silently override the live plugin recommendation (`HierTS` + `Viterbi DP`) with static `references/model-matrix.md` when `agy-pulse_telemetry` is online. If the user asks to compare against the benchmark prior, show both (`Live Bandit` vs. `Matrix Prior`).
+3. **Explicit Offline Fallback:** If `agy-pulse_telemetry` is unavailable or returns an error, emit one brief line:
+   `[agy-pulse offline — static fallback]`
+   and fall back to `references/model-matrix.md` plus static KV-cache and `140k–150k` context heuristics.
+
+---
+
+## Stable Layer: The 4 Abstract Functional Tiers
+
+These rules **never** hardcode model names. Resolve each Tier to the active `model + effort` via `agy-pulse_telemetry` first (or `references/model-matrix.md` on offline fallback):
+
+| Tier | Functional Role | When to Use |
 | :---: | :--- | :--- |
-| **`T1`** | **Arquiteto & Revisor** | Design Docs, Planos de Implementação cirúrgicos (`writing-plans`), auditoria de segurança/RLS, deadlocks algorítmicos e code review final do diff da branch. Usado **1× por fase**. Inclui rota **`T1-Escalação`** para segurança crítica ou deadlock após falha de `T1` padrão. |
-| **`T2`** | **Engenheiro Cirúrgico** | Migrations SQL + rollbacks + triggers/RLS, auth/tokens S2S, máquinas de estado, integração multi-arquivo e debugging não-trivial. Zona onde **modelo forte em `low`/`medium`** vence modelo menor com retries. |
-| **`T3`** | **Executor de Volume** | CRUD previsível com interface travada no plano, componentes React/UI bem especificados, testes unitários repetitivos, geração de minutas/copy/presets/fixtures. Zona de máxima velocidade e mínimo gasto de cota. |
-| **`T4`** | **Auxiliar / Subagente** | Pesquisas read-only, leitura de documentação, inspeção de logs, automação de browser e verificações isoladas (`flash` / `flash_lite`). |
+| **`T1`** | **Architect & Reviewer** | Design Docs, surgical Implementation Plans (`writing-plans`), security/RLS audits, algorithmic deadlocks, and final branch diff review. Used **1x per phase**. Includes **`T1-Escalation`** for critical security or deadlocks after standard `T1` fails. |
+| **`T2`** | **Surgical Engineer** | SQL migrations + rollbacks + triggers/RLS, auth/S2S tokens, state machines, multi-file integration, and non-trivial debugging. Zone where a **strong model at `low`/`medium`** beats a smaller model with retries. |
+| **`T3`** | **Volume Executor** | Predictable CRUD with locked interfaces, well-specified UI components, repetitive unit tests, copy/presets/fixtures. Maximum speed and minimum quota burn. |
+| **`T4`** | **Helper / Subagent** | Read-only codebase research, documentation reading, log inspection, browser automation, and isolated checks (`flash` / `flash_lite`). |
 
 ---
 
-## Economia de Prompt Cache, Contexto & Handoff (`/compact` vs. Novo Chat)
+## KV Prompt Cache, Context Ceilings & Handoff (`/compact` vs. New Chat)
 
-### O que quebra o KV Prompt Cache (100% cache miss)
-1. **Trocar de modelo** no meio da conversa.
-2. **Trocar o `thinking_level`** (`low` ↔ `medium` ↔ `high`) **mesmo mantendo o mesmo modelo**.
-3. **Executar `/compact`** (reescreve o prefixo do histórico em resumo, invalidando o cache + custo de sumarização).
-4. **Ociosidade acima do TTL** do provedor.
+### What Breaks KV Prompt Cache (100% Cache Miss)
+1. **Switching models** mid-conversation.
+2. **Switching `thinking_level`** (`low` <-> `medium` <-> `high`) **even on the same model**.
+3. **Running `/compact`** (rewrites the history prefix into a summary, invalidating cache + paying summarization cost).
+4. **Idle timeout** past the provider's cache TTL.
 
-### Regras Operacionais de Cache & Janela de Contexto
+### Operational Cache & Context Rules
 
-1. **Imutabilidade dentro do bloco (Anti-Switching-Penalty):**
-   - Agrupe tarefas contíguas do mesmo Tier em blocos (ex.: `Bloco 1 [T2]` → `Bloco 2 [T3]` → `Bloco 3 [T1]`).
-   - **Nunca** alterne modelo nem `thinking_level` entre tarefas curtas no meio de um mesmo chat quente.
-   - **Break-even de troca para baixo no mesmo chat** (`T2` → `T3` sem compactar): só compensa se o bloco restante gerar output+thinking relevante (\(\gtrsim 0{,}18 \times C\), na prática **> 6–8 turnos** de volume) **sem** risco de retries extras. Para blocos curtos (< 5–6 turnos), **mantenha o modelo atual no cache**.
-   - **Nunca suba de Tier em chat inchado** (`T3` → `T2`/`T1` com contexto grande): você pagaria *cold prefill* caro em cima de logs sujos do executor. Abra **Novo Chat**.
+1. **Block Immutability (Anti-Switching-Penalty):**
+   - Group contiguous tasks into blocks using `get_planning_context` (Viterbi DP) so you never break KV cache for tiny theoretical savings (e.g., `Block A [T2]` -> `Block B [T3]` -> `Final Review [T1]`).
+   - **Never** flip models or `thinking_level` between short tasks inside a warm chat.
+   - **Downshift break-even in the same chat** (`T2` -> `T3` without compacting): only pays off if the remaining block generates substantial output+thinking (~`> 6–8` heavy volume turns) with low retry risk. For short blocks (`< 5–6` turns), **keep the current model warm in cache**.
+   - **Never upshift in a bloated chat** (`T3` -> `T2`/`T1` with large context): you pay expensive cold prefill on noisy executor logs. Open a **New Chat**.
 
-2. **Limites práticos da janela de contexto (Cache vs. *Context Rot*):**
-   - **Zona Verde (`< 120k–150k tokens` ou 1 bloco médio de ~10–20 tool calls):** **mantenha o chat quente no cache. NÃO dê `/compact` cedo** (compactar antes da hora desperdiça o desconto de cache de 90%–95% e gera regressão comportamental nos ~5 turnos seguintes).
-   - **Zona Amarela (`150k–180k tokens` ou ~25–35 turnos pesados):** finalize a tarefa atômica atual e prepare handoff limpo.
-   - **Zona Vermelha (`> 180k–220k tokens` ou sinais de *context rot* — esquecer regras, repetir erros simples):** **pare de esticar o chat**; custo cresce em \(C^{2.5}\) e a taxa de retries dispara.
-   - **Monitoramento visual de contexto (opcional, 0 tokens por refresh):**
-     - **Antigravity CLI (`agy`):** nativo via `/context` e `/usage`.
-     - **Antigravity 2.0 Desktop (App):** plugin sidecar comunitário **`Context Usage`** ([dimitr-io/antigravity-desktop-context](https://github.com/dimitr-io/antigravity-desktop-context)) — exibe o breakdown exato de tokens na barra lateral direita lendo apenas o banco local (sem patch no Electron, sem CDP e sem OAuth):
-       - **Windows (PowerShell):** `git clone https://github.com/dimitr-io/antigravity-desktop-context.git "$HOME\.gemini\config\plugins\desktop-context"`
-       - **macOS / Linux:** `git clone https://github.com/dimitr-io/antigravity-desktop-context.git ~/.gemini/config/plugins/desktop-context`
-       - Requer Python 3 no `PATH`. Após clonar, reinicie o Antigravity 2.0 e ative **Context Usage** em **Customizations → Installed**. Para acompanhar a cota oficial de 5h/semanal, use **Settings → Quotas**.
+2. **Empirical Safe Context Ceilings (Cache vs. *Context Rot*):**
+   - **Primary:** Use the target model's **empirical safe context ceiling** from `get_planning_context` (`context_rot_ceilings`) and monitor live context/quota via Agy Pulse's built-in **HUD / Side Panel / Dashboard** (or `/context` and `/usage` in `agy` CLI).
+   - **Static Fallback (when offline or no empirical curve yet):**
+     - **Green Zone (`< 120k–150k tokens`):** keep the chat warm in cache. **Do NOT `/compact` early** (premature compaction destroys the 90%–95% cache discount and causes behavioral drift).
+     - **Yellow Zone (`140k–180k tokens`):** finish the current atomic task and prepare a clean handoff.
+     - **Red Zone (`> 180k–220k tokens` or visible *context rot* — forgetting rules, repeating simple mistakes):** stop stretching the chat; open a **New Chat**.
 
-3. **Novo Chat com Arquivo de Plano > `/compact` em fronteiras:**
-   - **Fronteira de fase, bloco independente ou mudança de repositório** (ex.: `T1` Design/Plano → `T2` Execução; ou Repo A → Repo B): **SEMPRE abra Novo Chat** com um mini-prompt copiável apontando para Design Doc + Plano + Bloco alvo + Tier. Custa ~\$0,02–\$0,04 de *cold prefill*, tem **zero *context rot***, zero perda silenciosa por resumo e **penalidade zero** ao trocar de modelo/effort.
-   - **Quando usar `/compact`:** apenas no **meio de um mesmo bloco inseparável** que bateu na zona amarela/vermelha antes de terminar.
-   - **Regra dos 2 `/compact`:** nunca encadeie mais de **2 `/compact`** no mesmo chat — no 3º o resumo cumulativo já degradou detalhes críticos; migre para **Novo Chat**.
+3. **New Chat + Plan File > `/compact` at Boundaries:**
+   - At any **phase boundary, independent block, or repo switch**, **always open a New Chat** with a copy-pasteable handoff block pointing to Design Doc + Plan + target Block + Tier. Zero *context rot*, zero summary loss, zero model-switch penalty.
+   - Use **`/compact`** only mid-block when an indivisible task hits Yellow/Red before completion.
+   - **2-`/compact` Rule:** Never chain more than **2 `/compact`** calls in the same chat; migrate to a **New Chat** before a 3rd.
 
-4. **Emissão Automática de Codeblock de Handoff (obrigatório em toda troca de modelo/chat):**
-   - **Regra de 1 Feature = 1 Worktree + 1 Branch + 1 PR:** Novo Chat **não** significa novo worktree nem nova branch. Todos os blocos sequenciais de uma mesma feature no mesmo repositório devem continuar no **mesmo worktree** e empilhar commits na **mesma branch** (gerando 1 única PR no final). Só use worktree separado para features rodando **em paralelo** simultaneamente.
-   - Sempre que você **finalizar um plano**, **concluir um Bloco** cujo próximo passo pede troca de Tier/modelo ou Novo Chat, **atingir a Zona Amarela/Vermelha (`150k+`)**, ou **acionar o Circuit Breaker de 2 falhas**, emita **automaticamente** ao final da resposta:
-     1. Uma linha indicando o **Modelo + Effort** recomendado (mapeado na hora via `references/model-matrix.md`); e
-     2. Um **bloco de código `text` copiável** (6–10 linhas) pronto para colar no Novo Chat contendo obrigatoriamente:
-        - **Worktree (caminho absoluto exato)** e **Branch** da feature — deixando explícito se o agente deve **criar a branch** (1º bloco) ou **continuar na mesma worktree/branch** (blocos seguintes, nunca criar branch/PR paralela para a mesma feature; se o Antigravity auto-abrir outro worktree novo, operar no caminho do worktree indicado ou avisar em 1 linha caso o sandbox bloqueie acesso fora do workspace);
-        - Bloco e Tasks alvo + repositório;
-        - Caminhos absolutos do **Design Doc** e do **Plano** (com intervalo de linhas do bloco, se aplicável);
-        - **Estado já pronto:** commits/SHAs recentes ou pré-requisitos já validados;
-        - **Guardrails/skills obrigatórios** daquele bloco (ex.: migration + rollback, boundary tests).
+4. **Automatic Copy-Pasteable Handoff Block (Mandatory on Every Model/Chat Switch):**
+   - **1 Feature = 1 Worktree + 1 Branch + 1 PR:** A New Chat does **not** mean a new worktree or branch. All sequential blocks of the same feature in the same repo continue in the **same worktree** and stack commits on the **same branch** (1 single PR). Only create a separate worktree for features running **in parallel**.
+   - Whenever you **finish a plan**, **complete a Block** whose next step needs a Tier/model switch or New Chat, **hit Yellow/Red context**, or **trigger the 2-Failure Circuit Breaker**, automatically emit at the end of your reply:
+     1. One line naming the recommended **Model + Effort** (from `agy-pulse_telemetry`, or `references/model-matrix.md` on offline fallback); and
+     2. A copy-pasteable **`text` codeblock** (6–10 lines) ready to paste into a New Chat containing:
+        - Exact **Worktree absolute path** and **Branch** (explicitly stating whether to create the branch or continue in the same worktree/branch);
+        - Target Block, Tasks, and repository;
+        - Absolute paths to the **Design Doc** and **Plan** (with line range or stage file);
+        - **Base state:** latest commit SHA and verified test status;
+        - **Mandatory guardrails/skills** for that block.
 
-5. **Circuit Breaker de 2 Falhas (Anti-Retry-Tax):**
-   - Se um executor em `T3` falhar **2 vezes seguidas** no mesmo erro de tipo, teste ou SQL, **pare imediatamente**, recomende escalar aquele bloco para `T2` em chat limpo (ou `T1` se for falha de design) e já entregue o **codeblock `text` de handoff** com o erro exato e os arquivos tocados.
+5. **2-Failure Circuit Breaker (Anti-Retry-Tax):**
+   - If a `T3` executor fails **2 consecutive times** on the same type, test, or SQL error, **stop immediately**, recommend escalating that block to `T2` in a clean chat (or `T1` if it is a design flaw), and emit the **`text` handoff block** with the exact error and touched files.
 
-6. **Verificação de Obsolescência (TTL de 30 dias):**
-   - Sempre que ler `references/model-matrix.md`, confira `last_verified`.
-   - Se passaram mais de `ttl_days` (30 dias) ou se um modelo listado entrou em sunset, avise em **1 linha** e ofereça rodar `references/refresh-models-protocol.md`.
+6. **30-Day TTL Obsolescence Check:**
+   - Check `last_verified` (from `get_model_matrix()` or `references/model-matrix.md`).
+   - If more than `ttl_days` (30 days) have elapsed or a listed model entered sunset, warn in **1 line** and offer to run `references/refresh-models-protocol.md`.
 
 ---
 
-## Regra Estrita Anti-Intrusão (Dia a Dia vs. Modos Pesados)
+## Strict Anti-Intrusion Rule (Everyday Flow vs. Heavy Modes)
 
-- **Padrão do dia a dia (sempre):** `brainstorming` → `writing-plans` (com Blocos por Tier) → **Execução Nativa por Blocos** (1 bloco relevante = 1 chat limpo) → revisão final `T1`.
-- **Modos pesados são 100% OPT-IN do usuário:** **NUNCA** invoque nem fique empurrando automaticamente **EGM (`egm`)**, **`subagent-driven-development`**, **`/swarm`**, **`/teamwork`** ou **`/boost`** no dia a dia.
-- Só consulte **`references/heavy-modes-playbook.md`** quando o **usuário pedir explicitamente** um desses modos (ou perguntar qual ferramenta pesada vale a pena usar em uma demanda grande).
+- **Everyday default (always):** Native execution by Blocks (1 relevant block = 1 clean chat) -> final `T1` review.
+- **Heavy modes are 100% user OPT-IN:** **NEVER** invoke or push **EGM (`egm`)**, **`subagent-driven-development`**, **`/swarm`**, **`/teamwork`**, or **`/boost`** automatically in everyday work.
+- Consult **`references/heavy-modes-playbook.md`** **only** when the user explicitly requests one of those modes or asks which heavy mode is worth using.
 
 ---
 
-## Sub-Skill Interna: Pesquisar Modelos Recentes & Recalibrar Matriz
+## Internal Sub-Skill: Research Recent Models & Recalibrate Matrix
 
-Acione este fluxo sempre que o usuário pedir:
-- *"pesquisa modelos recentes"* / *"saiu modelo novo da Google/Anthropic/OpenAI"*
-- *"atualiza/recalibra a matriz de modelos"* / *"reavalia custo-benefício dos modelos"*
-- ou quando o usuário aceitar o aviso de TTL expirado (> 30 dias).
+Trigger when the user asks to research new models, re-evaluate model cost-effectiveness, refresh/recalibrate the matrix, or accepts a 30-day TTL warning.
 
-**Procedimento obrigatório:** Leia e execute integralmente **`references/refresh-models-protocol.md`**, atualizando em lockstep `references/model-matrix.md` e `references/model-matrix.json` após aprovação do resumo comparativo pelo usuário.
-
-> **Telemetria ao vivo (`agy-pulse`):** Quando disponíveis via MCP, consulte `agy-pulse_get_usage_summary` e `agy-pulse_get_recommendation` para enriquecer o roteamento de Tiers com dados reais de custo, cache hit e cota ativa.
+**Mandatory procedure:** Read and follow **`references/refresh-models-protocol.md`** in full, cross-checking live telemetry via `agy-pulse_telemetry:get_model_matrix()` and persisting the approved update via `agy-pulse_telemetry:update_model_matrix(...)`.

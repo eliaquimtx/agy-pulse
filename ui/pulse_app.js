@@ -8286,6 +8286,21 @@
       '      </div>' +
       '    </details>' +
       '  </section>' +
+      '  <section class="p-panel p-stack-lg" id="ajustes-updates-panel" data-module-id="ajustes_updates">' +
+      '    <div class="p-panel-head">' +
+      '      <div><h2 class="p-panel-title">Atualizações do plugin</h2><p class="p-section-sub">Verifica novas versões no GitHub Releases mantendo seus dados locais intactos.</p></div>' +
+      '      <span class="p-pill p-pill-neutral" id="upd-status-badge">Não verificado</span>' +
+      '    </div>' +
+      '    <div class="p-grid-2">' +
+      '      <div class="p-sub p-row-between" style="font-size:12px"><span class="p-muted">Versão instalada</span><strong class="tabular" id="upd-current-version">—</strong></div>' +
+      '      <div class="p-sub p-row-between" style="font-size:12px"><span class="p-muted">Última versão</span><strong class="tabular" id="upd-latest-version">—</strong></div>' +
+      '    </div>' +
+      '    <div class="p-sub" id="upd-release-notes" hidden style="font-size:12px;white-space:pre-wrap;max-height:140px;overflow:auto"></div>' +
+      '    <div class="p-row-actions">' +
+      '      <button type="button" class="p-btn p-btn-sm" id="upd-check-btn">Verificar agora</button>' +
+      '      <button type="button" class="p-btn p-btn-primary p-btn-sm" id="upd-apply-btn" hidden>Atualizar agora</button>' +
+      '    </div>' +
+      '  </section>' +
       '  <section class="p-panel p-stack" id="ajustes-advanced-slot" style="border-style:dashed;border-color:var(--border-strong)">' +
       '    <div class="p-row-between">' +
       '      <div class="p-row" style="gap:10px"><h2 class="p-panel-title">Modo Avançado (Laboratório)</h2><span class="p-pill p-pill-neutral">Espaço reservado · Em breve</span></div>' +
@@ -9165,6 +9180,101 @@
         _fetchRefinerModels(root, ctx, { listOnly: false, buttonEl: testRefiner });
       });
     }
+
+    function _renderUpdatePanel(upd) {
+      var data = upd || (ctx.state && ctx.state.updateStatus) || {};
+      var curEl = root.querySelector('#upd-current-version');
+      var latEl = root.querySelector('#upd-latest-version');
+      var badge = root.querySelector('#upd-status-badge');
+      var notesEl = root.querySelector('#upd-release-notes');
+      var applyBtn = root.querySelector('#upd-apply-btn');
+      if (curEl) curEl.textContent = data.current_version ? ('v' + data.current_version) : '—';
+      if (latEl) latEl.textContent = data.latest_version ? ('v' + data.latest_version) : '—';
+      var avail = Boolean(data.update_available || data.updateAvailable);
+      if (badge) {
+        if (data.error === 'offline') {
+          badge.textContent = 'Offline';
+          badge.className = 'p-pill p-pill-warn';
+        } else if (avail) {
+          badge.textContent = 'Atualização disponível';
+          badge.className = 'p-pill p-pill-brand';
+        } else if (data.current_version) {
+          badge.textContent = 'Atualizado';
+          badge.className = 'p-pill p-pill-ok';
+        }
+      }
+      if (notesEl) {
+        var notes = String(data.release_notes || '').trim();
+        notesEl.textContent = notes;
+        notesEl.hidden = !notes;
+      }
+      if (applyBtn) {
+        applyBtn.hidden = !avail;
+      }
+    }
+    root._renderUpdatePanel = _renderUpdatePanel;
+
+    var updCheckBtn = root.querySelector('#upd-check-btn');
+    if (updCheckBtn) {
+      updCheckBtn.addEventListener('click', function () {
+        updCheckBtn.disabled = true;
+        var origLabel = updCheckBtn.textContent;
+        updCheckBtn.textContent = 'Verificando...';
+        var doPost = (ctx.transport && typeof ctx.transport.post === 'function')
+          ? function (u, b) { return ctx.transport.post(u, b); }
+          : function (u, b) {
+            return fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) }).then(function (r) { return r.json(); });
+          };
+        doPost('/api/update/check', { force: true }).then(function (res) {
+          if (res && typeof res === 'object') {
+            ctx.state.updateStatus = res;
+            _renderUpdatePanel(res);
+            if (ctx.refreshUpdateBanner) ctx.refreshUpdateBanner(res);
+            if (ctx.showToast) {
+              if (res.error === 'offline') {
+                ctx.showToast('Sem conexão para verificar atualizações.', 'warn');
+              } else if (res.update_available) {
+                ctx.showToast('Nova versão v' + res.latest_version + ' disponível.', 'ok');
+              } else {
+                ctx.showToast('Plugin já está na última versão.', 'ok');
+              }
+            }
+          }
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast('Falha ao verificar atualizações.', 'warn');
+        }).finally(function () {
+          updCheckBtn.disabled = false;
+          updCheckBtn.textContent = origLabel;
+        });
+      });
+    }
+
+    var updApplyBtn = root.querySelector('#upd-apply-btn');
+    if (updApplyBtn) {
+      updApplyBtn.addEventListener('click', function () {
+        updApplyBtn.disabled = true;
+        var origLabel = updApplyBtn.textContent;
+        updApplyBtn.textContent = 'Atualizando...';
+        var zipUrl = (ctx.state && ctx.state.updateStatus && ctx.state.updateStatus.zip_url) || '';
+        var doPost = (ctx.transport && typeof ctx.transport.post === 'function')
+          ? function (u, b) { return ctx.transport.post(u, b); }
+          : function (u, b) {
+            return fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) }).then(function (r) { return r.json(); });
+          };
+        doPost('/api/update/apply', { zip_url: zipUrl }).then(function (res) {
+          if (res && res.ok) {
+            if (ctx.showToast) ctx.showToast('Atualizado para v' + (res.new_version || '') + '. Reiniciando...', 'ok');
+            return doPost('/api/plugin/restart', { hard: true }).catch(function () {});
+          }
+          if (ctx.showToast) ctx.showToast('Falha na atualização: ' + String((res && res.error) || 'erro desconhecido'), 'warn');
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast('Erro ao aplicar atualização.', 'warn');
+        }).finally(function () {
+          updApplyBtn.disabled = false;
+          updApplyBtn.textContent = origLabel;
+        });
+      });
+    }
   }
 
   function render(ctx, globalState) {
@@ -9264,6 +9374,10 @@
           return '<div class="p-sub p-row-between" style="padding:10px 13px;font-size:12px"><div><strong>' + core.esc(copy.humanizeTier(t.key)) + '</strong> <span class="p-subtle">· ' + core.esc(t.key) + '</span></div><span class="p-muted">' + core.esc(t.models) + '</span></div>';
         }).join('')
         : '<div class="p-muted" style="font-size:12px">Catálogo padrão ativo.</div>';
+    }
+
+    if (typeof root._renderUpdatePanel === 'function' && ctx.state && ctx.state.updateStatus) {
+      root._renderUpdatePanel(ctx.state.updateStatus);
     }
   }
 
@@ -11322,6 +11436,13 @@
       '      <button type="button" class="p-btn p-btn-primary p-btn-sm" id="hdr-hud-btn">Popup HUD</button>' +
       '    </div>' +
       '  </header>' +
+      '  <div class="p-sub p-row-between" id="hdr-update-banner" hidden style="margin:0 0 10px;padding:8px 12px;border-color:var(--brand);font-size:12px">' +
+      '    <span id="hdr-update-banner-text">Nova versão disponível.</span>' +
+      '    <div class="p-row-actions">' +
+      '      <button type="button" class="p-btn p-btn-primary p-btn-xs" id="hdr-update-open-btn">Atualizar</button>' +
+      '      <button type="button" class="p-btn p-btn-xs" id="hdr-update-dismiss-btn" aria-label="Dispensar aviso">Dispensar</button>' +
+      '    </div>' +
+      '  </div>' +
       '  <div class="p-nav-wrap">' +
       '    <nav class="p-nav" id="app-nav" role="tablist" aria-label="Seções principais">' +
       '      <div class="p-nav-indicator" id="app-nav-indicator"></div>' +
@@ -11978,6 +12099,55 @@
       });
     } else {
       refresh();
+    }
+
+    function refreshUpdateBanner(upd) {
+      if (upd && typeof upd === 'object') {
+        ctx.state.updateStatus = upd;
+      }
+      var cur = ctx.state.updateStatus || {};
+      var banner = rootEl.querySelector('#hdr-update-banner');
+      var textEl = rootEl.querySelector('#hdr-update-banner-text');
+      if (!banner) return;
+      var avail = Boolean(cur.update_available || cur.updateAvailable);
+      if (!avail || ctx.state._updateBannerDismissed) {
+        banner.hidden = true;
+        return;
+      }
+      if (textEl) {
+        textEl.textContent = 'Nova versão v' + String(cur.latest_version || '') + ' disponível (atual: v' + String(cur.current_version || '') + ').';
+      }
+      banner.hidden = false;
+    }
+    ctx.refreshUpdateBanner = refreshUpdateBanner;
+
+    var updOpenBtn = rootEl.querySelector('#hdr-update-open-btn');
+    if (updOpenBtn) {
+      updOpenBtn.addEventListener('click', function () {
+        if (appMode !== 'completo') {
+          setAppMode('completo');
+        }
+        switchTab('ajustes');
+        var panel = rootEl.querySelector('#ajustes-updates-panel');
+        if (panel && typeof panel.scrollIntoView === 'function') {
+          panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      });
+    }
+    var updDismissBtn = rootEl.querySelector('#hdr-update-dismiss-btn');
+    if (updDismissBtn) {
+      updDismissBtn.addEventListener('click', function () {
+        ctx.state._updateBannerDismissed = true;
+        refreshUpdateBanner();
+      });
+    }
+
+    if (transport.mode === 'http' && typeof transport.get === 'function') {
+      transport.get('/api/update/status').then(function (res) {
+        if (res && typeof res === 'object') {
+          refreshUpdateBanner(res);
+        }
+      }).catch(function () {});
     }
 
     return ctx;

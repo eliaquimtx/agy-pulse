@@ -162,6 +162,13 @@
       '      <button type="button" class="p-btn p-btn-primary p-btn-sm" id="hdr-hud-btn">Popup HUD</button>' +
       '    </div>' +
       '  </header>' +
+      '  <div class="p-sub p-row-between" id="hdr-update-banner" hidden style="margin:0 0 10px;padding:8px 12px;border-color:var(--brand);font-size:12px">' +
+      '    <span id="hdr-update-banner-text">Nova versão disponível.</span>' +
+      '    <div class="p-row-actions">' +
+      '      <button type="button" class="p-btn p-btn-primary p-btn-xs" id="hdr-update-open-btn">Atualizar</button>' +
+      '      <button type="button" class="p-btn p-btn-xs" id="hdr-update-dismiss-btn" aria-label="Dispensar aviso">Dispensar</button>' +
+      '    </div>' +
+      '  </div>' +
       '  <div class="p-nav-wrap">' +
       '    <nav class="p-nav" id="app-nav" role="tablist" aria-label="Seções principais">' +
       '      <div class="p-nav-indicator" id="app-nav-indicator"></div>' +
@@ -818,6 +825,55 @@
       });
     } else {
       refresh();
+    }
+
+    function refreshUpdateBanner(upd) {
+      if (upd && typeof upd === 'object') {
+        ctx.state.updateStatus = upd;
+      }
+      var cur = ctx.state.updateStatus || {};
+      var banner = rootEl.querySelector('#hdr-update-banner');
+      var textEl = rootEl.querySelector('#hdr-update-banner-text');
+      if (!banner) return;
+      var avail = Boolean(cur.update_available || cur.updateAvailable);
+      if (!avail || ctx.state._updateBannerDismissed) {
+        banner.hidden = true;
+        return;
+      }
+      if (textEl) {
+        textEl.textContent = 'Nova versão v' + String(cur.latest_version || '') + ' disponível (atual: v' + String(cur.current_version || '') + ').';
+      }
+      banner.hidden = false;
+    }
+    ctx.refreshUpdateBanner = refreshUpdateBanner;
+
+    var updOpenBtn = rootEl.querySelector('#hdr-update-open-btn');
+    if (updOpenBtn) {
+      updOpenBtn.addEventListener('click', function () {
+        if (appMode !== 'completo') {
+          setAppMode('completo');
+        }
+        switchTab('ajustes');
+        var panel = rootEl.querySelector('#ajustes-updates-panel');
+        if (panel && typeof panel.scrollIntoView === 'function') {
+          panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      });
+    }
+    var updDismissBtn = rootEl.querySelector('#hdr-update-dismiss-btn');
+    if (updDismissBtn) {
+      updDismissBtn.addEventListener('click', function () {
+        ctx.state._updateBannerDismissed = true;
+        refreshUpdateBanner();
+      });
+    }
+
+    if (transport.mode === 'http' && typeof transport.get === 'function') {
+      transport.get('/api/update/status').then(function (res) {
+        if (res && typeof res === 'object') {
+          refreshUpdateBanner(res);
+        }
+      }).catch(function () {});
     }
 
     return ctx;

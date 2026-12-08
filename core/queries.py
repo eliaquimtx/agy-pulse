@@ -11,7 +11,7 @@ _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
-from core import accounts, bandit, db, insights, intent, notifications, predictor, pricing, quota, settings, taxonomy, transcript
+from core import accounts, bandit, db, insights, intent, notifications, predictor, pricing, quota, settings, taxonomy, transcript, updater
 
 
 def _infer_pool(model_id: str) -> str:
@@ -2480,6 +2480,13 @@ def _dispatch_query(cmd: str, payload: dict[str, object]) -> object:
         return get_account_schedule(payload)
     if cmd == "snooze-chat":
         return handle_snooze_chat(payload)
+    if cmd == "update-status":
+        return updater.get_update_status(force=bool(payload.get("force", False)))
+    if cmd == "update-check":
+        return updater.get_update_status(force=True)
+    if cmd == "update-apply":
+        zip_url = str(payload.get("zip_url") or payload.get("zipUrl") or "").strip() or None
+        return updater.apply_release_update(zip_url=zip_url)
     raise ValueError(f"Unknown command: {cmd}")
 
 

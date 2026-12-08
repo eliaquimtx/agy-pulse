@@ -660,6 +660,15 @@ export async function startLoopbackServer(options = {}) {
     async snoozeChat(body) {
       return runQuery('snooze-chat', body || {}, envOverrides);
     },
+    async updateStatus(body) {
+      return runQuery('update-status', body || {}, envOverrides);
+    },
+    async updateCheck(body) {
+      return runQuery('update-check', body || {}, envOverrides);
+    },
+    async updateApply(body) {
+      return runQuery('update-apply', body || {}, envOverrides);
+    },
     async testOsNotification(body) {
       const py = await findSystemPython();
       const payload = JSON.stringify({
@@ -969,6 +978,21 @@ export async function startLoopbackServer(options = {}) {
         broadcastSync('chat_snooze');
         return;
       }
+      if (method === 'GET' && pathname === '/api/update/status') {
+        const force = parsed.searchParams.get('force') === 'true' || parsed.searchParams.get('force') === '1';
+        sendJson(res, 200, await handlers.updateStatus({ force }));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/update/check') {
+        sendJson(res, 200, await handlers.updateCheck(await readJsonBody(req)));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/update/apply') {
+        const out = await handlers.updateApply(await readJsonBody(req));
+        sendJson(res, 200, out);
+        broadcastSync('update_apply');
+        return;
+      }
 
       sendJson(res, 404, { error: 'not_found', path: pathname });
     } catch (err) {
@@ -1169,6 +1193,9 @@ if (isMain) {
   app.api('/api/diagnostics', async (data) => loopback.handlers.diagnostics(data || {}), 'GET');
   app.api('/api/scheduler', async (data) => loopback.handlers.scheduler(data || {}), 'GET');
   app.api('/api/chat/snooze', mutateAndBroadcast(loopback.handlers.snoozeChat, 'chat_snooze'), 'POST');
+  app.api('/api/update/status', async (data) => loopback.handlers.updateStatus(data || {}), 'GET');
+  app.api('/api/update/check', async (data) => loopback.handlers.updateCheck(data || {}), 'POST');
+  app.api('/api/update/apply', mutateAndBroadcast(loopback.handlers.updateApply, 'update_apply'), 'POST');
 
   app.run();
   refreshCatalog();

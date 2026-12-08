@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from core import paths, pricing
+from core import db, decision_engine, paths, pricing, queries, taxonomy
 
 
 def test_user_matrix_precedence_and_corrupt_fallback(tmp_path: Path, monkeypatch) -> None:
@@ -61,3 +61,205 @@ def test_validate_model_matrix_rejects_sunset_or_dominated_primary() -> None:
     bad2["tiers"]["T1"]["primary"] = "gemini-4-argon-high"  # sunset
     ok2, errs2, _ = pricing.validate_model_matrix(bad2)
     assert not ok2 and any("active" in e for e in errs2)
+
+
+def test_viterbi_cold_start_and_hierts_winner_alignment(tmp_path: Path) -> None:
+    db_path = tmp_path / "telemetry.db"
+    db.init_db(db_path)
+    matrix = pricing.load_matrix()
+    conn = db.connect(db_path)
+    try:
+        steps = [
+            {"step_category": "backend_logic"},
+            {"step_category": "backend_logic"},
+            {"step_category": "test_verify"},
+        ]
+        res = decision_engine.optimize_checklist_models(
+            conn,
+            matrix,
+            steps,
+            current_model_id="",
+            context_tokens=20_000,
+            hierts_winners={"backend_logic": "gemini-4-neon-medium"},
+        )
+        assert res["reason"] == "viterbi_cold_start_optimal"
+        assert res["should_switch_now"] is False
+        assert len(res["optimal_sequence"]) == 3
+        assert res["recommended_model_id"] == res["optimal_sequence"][0]
+        assert "gemini-4-neon-medium" in res["optimal_sequence"]
+    finally:
+        conn.close()
+
+
+def test_resolve_single_model_unwraps_composite_orchestrator_arm() -> None:
+    matrix = pricing.load_matrix()
+    rec = {
+        "mode": "bandit",
+        "maturity": "mature",
+        "recommended_model_id": "orch:gemini-4-neon-high+gemini-4-hydrogen-low",
+        "recommended_tier": "T1",
+        "recommended_pool": "gemini",
+        "confidence": 0.88,
+        "rankings": [
+            {
+                "model_id": "orch:gemini-4-neon-high+gemini-4-hydrogen-low",
+                "score": 0.95,
+                "tier": "T1",
+                "pool": "gemini",
+                "n_obs": 20,
+            },
+            {
+                "model_id": "gemini-4-neon-medium",
+                "score": 0.87,
+                "tier": "T2",
+                "pool": "gemini",
+                "n_obs": 18,
+            },
+        ],
+    }
+    resolved = queries.resolve_single_model_from_hierts(rec, matrix)
+    assert resolved["recommended_model_id"] == "gemini-4-neon-medium"
+    orch = resolved.get("orchestrator_alternative")
+    assert isinstance(orch, dict)
+    assert orch["arm_id"] == "orch:gemini-4-neon-high+gemini-4-hydrogen-low"
+    assert orch["planner_model_id"] == "gemini-4-neon-high"
+    assert orch["executor_model_id"] == "gemini-4-hydrogen-low"
+
+
+def test_get_planning_context_returns_unified_routing_viterbi_and_filtered_adjustments(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "telemetry.db"
+    cfg_path = tmp_path / "settings.json"
+    db.init_db(db_path)
+    conn = db.connect(db_path)
+    try:
+        conn.execute(
+            "INSERT OR IGNORE INTO sessions (conversation_id, project_name, is_subagent) VALUES ('c1', 'demo', 0)"
+        )
+        adjs_1 = json.dumps(
+            {
+                "adjustments": [
+                    {"type": "user_correction", "cause": "instruction", "count": 2, "hint": "Specify exact file"},
+                    {"type": "tool_error_edit", "cause": "model", "count": 1, "hint": "Target mismatch"},
+                    {"type": "rate_limit_retry", "cause": "infra", "count": 3, "hint": "429 retry"},
+                ]
+            }
+        )
+        conn.execute(
+            """
+            INSERT INTO tasks (
+                conversation_id, task_seq, project_name, model_id, task_archetype, task_category,
+                input_tokens, output_tokens, context_after_tokens,
+                usd_equivalent, quota_pct_delta, tool_error_count,
+                extra_json, edited_files_json, started_at
+            ) VALUES (
+                'c1', 1, 'demo', 'gemini-4-neon-low', 'code_edit', 'backend_logic',
+                15000, 2000, 30000, 0.05, 0.4, 1,
+                ?, '["core/queries.py"]', datetime('now')
+            )
+            """,
+            (adjs_1,),
+        )
+        # Malformed edited_files_json row must not crash
+        conn.execute(
+            """
+            INSERT INTO tasks (
+                conversation_id, task_seq, project_name, model_id, task_archetype, task_category,
+                input_tokens, output_tokens, context_after_tokens,
+                usd_equivalent, quota_pct_delta, tool_error_count,
+                extra_json, edited_files_json, started_at
+            ) VALUES (
+                'c1', 2, 'demo', 'gemini-4-hydrogen-low', 'code_edit', 'test_verify',
+                8000, 1000, 15000, 0.01, 0.1, 0,
+                '{}', '{bad json', datetime('now')
+            )
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    res = queries.get_planning_context(
+        {
+            "project_name": "demo",
+            "steps": [
+                {"title": "Design", "step_category": "plan_design"},
+                {"title": "Implement", "step_category": "backend_logic"},
+                {"title": "Test", "step_category": "test_verify"},
+            ],
+        },
+        db_path=db_path,
+        settings_path=cfg_path,
+    )
+    assert res["engine"] == "unified_hierts_viterbi"
+    routing = res["routing_by_category"]
+    for cat in taxonomy.CANONICAL_CATEGORIES:
+        assert cat in routing
+    assert len(res["viterbi_plan"]["optimal_sequence"]) == 3
+    adj = res["adjustment_insights"]
+    assert all(x["cause"] == "instruction" for x in adj["instruction_guardrails"])
+    assert len(adj["instruction_guardrails"]) >= 1
+    assert all(x["cause"] == "model" for x in adj["model_warnings"])
+    assert len(adj["model_warnings"]) >= 1
+    assert adj["non_prompt_counts"].get("infra", 0) >= 3
+    assert "repo_friction_hotspots" in res
+    assert "context_rot_ceilings" in res
+    assert "quota_headroom" in res
+    assert "matrix_health" in res
+
+    # Unknown project falls back to global_fallback
+    res_unknown = queries.get_planning_context(
+        {"project_name": "nonexistent"},
+        db_path=db_path,
+        settings_path=cfg_path,
+    )
+    assert res_unknown["adjustment_insights"]["scope"] == "global_fallback"
+
+
+def test_get_enriched_model_matrix_merges_telemetry_and_tiers_comparison(tmp_path: Path) -> None:
+    db_path = tmp_path / "telemetry.db"
+    cfg_path = tmp_path / "settings.json"
+    db.init_db(db_path)
+    conn = db.connect(db_path)
+    try:
+        conn.execute(
+            "INSERT OR IGNORE INTO sessions (conversation_id, project_name, is_subagent) VALUES ('c1', 'demo', 0)"
+        )
+        for seq, (mid, err) in enumerate((("gemini-4-neon-low", 0), ("gemini-4-hydrogen-low", 1)), start=1):
+            conn.execute(
+                """
+                INSERT INTO tasks (
+                    conversation_id, task_seq, project_name, model_id, task_archetype, task_category,
+                    input_tokens, output_tokens, context_after_tokens,
+                    usd_equivalent, quota_pct_delta, tool_error_count, started_at
+                ) VALUES (
+                    'c1', ?, 'demo', ?, 'code_edit', 'backend_logic',
+                    10000, 1500, 25000, 0.04, 0.25, ?, datetime('now')
+                )
+                """,
+                (seq, mid, err),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    res = queries.get_enriched_model_matrix({}, db_path=db_path, settings_path=cfg_path)
+    assert "models" in res and len(res["models"]) > 0
+    by_id = {m["model_id"]: m for m in res["models"]}
+    assert "gemini-4-neon-low" in by_id
+    emp = by_id["gemini-4-neon-low"]["empirical"]
+    assert emp["tasks_observed"] == 1
+    assert emp["first_pass_rate_pct"] == 100.0
+    for key in (
+        "tasks_observed",
+        "first_pass_rate_pct",
+        "avg_quota_5h_pct",
+        "avg_cost_usd",
+        "empirical_safe_ceiling_tokens",
+        "bandit_winning_categories",
+    ):
+        assert key in emp
+    for tier_k in ("T1", "T2", "T3", "T4"):
+        assert tier_k in res["tiers_comparison"]
+    assert "update_model_matrix" in str(res["refresh_prompt"])

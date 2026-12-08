@@ -106,6 +106,7 @@ def _candidate_models_for_dp(
     matrix: dict[str, object],
     current_model_id: str,
     pool_preference: str,
+    extra_models: list[str] | None = None,
 ) -> list[str]:
     tiers = matrix.get("tiers") if isinstance(matrix, dict) else {}
     models: list[str] = []
@@ -119,6 +120,12 @@ def _candidate_models_for_dp(
                     if spec.priced and (pool_preference != "gemini_first" or spec.pool != "claude_gpt"):
                         if primary not in models:
                             models.append(primary)
+    for extra in (extra_models or []):
+        em = str(extra or "").strip()
+        if em and em not in models:
+            spec = pricing.resolve_model(em, matrix)
+            if spec.priced and (pool_preference != "gemini_first" or spec.pool != "claude_gpt"):
+                models.append(em)
     cur = str(current_model_id or "").strip()
     if cur and cur not in models:
         models.insert(0, cur)
@@ -136,13 +143,20 @@ def optimize_checklist_models(
     pool_preference: str = "gemini_first",
     lambda_profile: str = "balanced",
     warm_models: set[str] | None = None,
+    hierts_winners: dict[str, str] | None = None,
 ) -> dict[str, object]:
     """Exact Bellman/Viterbi DP O(K * |M|^2) over remaining checklist steps.
 
     Accounts for per-step execution quota cost, KV-cache miss switch cost,
     dual-cache discount (0.15x), tier-reliability mismatch penalty, and hysteresis margin.
     """
+    cold_start = not str(current_model_id or "").strip()
     cur_mid = str(current_model_id or "").strip() or "gemini-4-neon-low"
+    winners_map = {
+        str(k).strip().lower(): str(v).strip()
+        for k, v in (hierts_winners or {}).items()
+        if str(k).strip() and str(v).strip()
+    }
     if not steps:
         return {
             "optimal_sequence": [],
@@ -150,17 +164,23 @@ def optimize_checklist_models(
             "optimal_cost_pct": 0.0,
             "net_savings_pct": 0.0,
             "should_switch_now": False,
-            "recommended_model_id": cur_mid,
+            "recommended_model_id": "" if cold_start else cur_mid,
             "reason": "no_remaining_steps",
         }
 
     active_acc_row = conn.execute("SELECT id FROM accounts WHERE is_active = 1 LIMIT 1").fetchone()
     account_id = str(active_acc_row["id"]) if active_acc_row else "acc-1"
 
-    candidates = _candidate_models_for_dp(matrix, cur_mid, pool_preference)
+    candidates = _candidate_models_for_dp(
+        matrix,
+        "" if cold_start else cur_mid,
+        pool_preference,
+        extra_models=list(winners_map.values()),
+    )
     specs = {m: pricing.resolve_model(m, matrix) for m in candidates}
     warm_set = set(warm_models or set())
-    warm_set.add(cur_mid)
+    if not cold_start:
+        warm_set.add(cur_mid)
 
     def _step_cost(mid: str, step_cat: str, ctx: int) -> float:
         spec = specs[mid]
@@ -171,14 +191,16 @@ def optimize_checklist_models(
         out_usd = (3_000 / 1_000_000.0) * float(spec.output_per_1m) * turns_per_step
         base_pct = _usd_to_quota_pct(conn, account_id, spec.pool, cached_usd + delta_usd + out_usd, mid)
 
+        is_hierts_winner = winners_map.get(step_cat) == mid
         req_tier = _STEP_REQUIRED_TIER.get(step_cat, "T2")
         m_rank = _TIER_RANK.get(spec.tier, 3)
         req_rank = _TIER_RANK.get(req_tier, 3)
         mismatch_penalty = 0.0
-        if m_rank < req_rank:
+        if not is_hierts_winner and m_rank < req_rank:
             # Penalize underpowered model heavily so DP avoids unsafe downgrades
             mismatch_penalty = 3.5 * (req_rank - m_rank)
-        return base_pct + mismatch_penalty
+        tie_breaker = -0.05 if is_hierts_winner else 0.0
+        return base_pct + mismatch_penalty + tie_breaker
 
     def _switch_cost(prev_mid: str, next_mid: str, ctx: int) -> float:
         if prev_mid == next_mid:
@@ -193,10 +215,14 @@ def optimize_checklist_models(
     k_len = len(steps)
     step_cats = [str(s.get("step_category") or "backend_logic").strip().lower() for s in steps]
 
-    # Cost of staying on current_model_id for all K steps
-    stay_cost = sum(
-        _step_cost(cur_mid, step_cats[k], context_tokens + k * avg_delta_ctx)
-        for k in range(k_len)
+    # Cost of staying on current_model_id for all K steps (0.0 on cold start)
+    stay_cost = (
+        0.0
+        if cold_start
+        else sum(
+            _step_cost(cur_mid, step_cats[k], context_tokens + k * avg_delta_ctx)
+            for k in range(k_len)
+        )
     )
 
     # DP tables: dp[k][m] = min cost to complete steps 0..k ending on model m
@@ -207,8 +233,9 @@ def optimize_checklist_models(
     dp0: dict[str, float] = {}
     back0: dict[str, str] = {}
     for m in candidates:
-        dp0[m] = _switch_cost(cur_mid, m, ctx0) + _step_cost(m, step_cats[0], ctx0)
-        back0[m] = cur_mid
+        sw0 = 0.0 if cold_start else _switch_cost(cur_mid, m, ctx0)
+        dp0[m] = sw0 + _step_cost(m, step_cats[0], ctx0)
+        back0[m] = "" if cold_start else cur_mid
     dp.append(dp0)
     back.append(back0)
 
@@ -240,6 +267,17 @@ def optimize_checklist_models(
         cur_m = back[k][cur_m]
 
     first_rec = seq[0]
+    if cold_start:
+        return {
+            "optimal_sequence": seq,
+            "stay_cost_pct": 0.0,
+            "optimal_cost_pct": round(max(0.0, opt_cost), 4),
+            "net_savings_pct": 0.0,
+            "should_switch_now": False,
+            "recommended_model_id": first_rec,
+            "reason": "viterbi_cold_start_optimal",
+        }
+
     first_switch_cost = _switch_cost(cur_mid, first_rec, ctx0)
     net_savings = max(0.0, stay_cost - opt_cost)
     hysteresis_margin = max(0.4, 0.15 * first_switch_cost)

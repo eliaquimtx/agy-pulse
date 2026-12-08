@@ -39,6 +39,17 @@ def get_notification_state_path(settings_path: Path | None = None) -> Path:
     return get_data_dir() / "notification_state.json"
 
 
+def get_user_matrix_path() -> Path:
+    override = os.environ.get("AGY_PULSE_USER_MATRIX")
+    if override:
+        return Path(override).expanduser()
+    return get_data_dir() / "model-matrix.user.json"
+
+
+def get_user_matrix_md_path() -> Path:
+    return get_user_matrix_path().with_suffix(".md")
+
+
 def get_sync_stamp(
     db_path: Path | None = None,
     settings_path: Path | None = None,
@@ -54,6 +65,7 @@ def get_sync_stamp(
         resolved_settings,
         advisory_path,
         notif_path,
+        get_user_matrix_path(),
     ]
     parts: list[str] = []
     for p in watched:

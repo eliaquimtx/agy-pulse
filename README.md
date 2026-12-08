@@ -35,7 +35,7 @@ Ele acompanha automaticamente quanto contexto cada chat está consumindo, prevê
 - **Popup HUD Flutuante (`Ctrl+Alt+P`):** janela compacta ou completa sempre à mão para checar cota, contexto e trocar de conta em 1 clique.
 - **Dashboard Global:** painel completo com modo **Simples** (cartões essenciais personalizáveis) e modo **Completo** com 6 abas:
   - **Hoje:** resumo do dia, autonomia das contas, contexto do chat ativo, tarefas recentes e ações recomendadas.
-  - **Planejar:** simulador de custo/tokens/duração antes de enviar um prompt, fronteira de Pareto entre modelos e histórico de análises.
+  - **Planejar:** simulador de custo/tokens/duração antes de enviar um prompt, fronteira de Pareto, **Matriz de Modelos** enriquecida (catálogo + dados reais com atualização por IA segura para OTA) e histórico de análises.
   - **Histórico:** evolução de gastos, tokens, cache hit e tarefas concluídas ao longo do tempo.
   - **Contas:** controle multi-conta, calibração de cota em 1 clique, linha do tempo de ciclos e previsão de autonomia.
   - **Diagnóstico:** anatomia de desperdício, saúde/drift dos modelos, consultor de chat e hábitos de uso.
@@ -52,9 +52,10 @@ Ele acompanha automaticamente quanto contexto cada chat está consumindo, prevê
 - **Calibração em 1 clique:** informe sua porcentagem atual de cota (5h ou semanal) quando quiser; resets de janela são detectados e tratados automaticamente.
 - **Autonomia combinada:** estima horas ativas de trabalho por conta e autonomia total combinada.
 
-### 4. Simulador de Prompt & Roteador Inteligente (`model-cost-router`)
+### 4. Simulador de Prompt, Matriz de Modelos & Suíte Integrada de Skills
 - Estima custo equivalente em USD, tokens, duração e risco de retrabalho **antes** de rodar uma tarefa.
-- Inclui a skill `model-cost-router` integrada para escolher o Tier ideal (`T1` a `T4`) conforme complexidade e orçamento.
+- **Matriz de Modelos Enriquecida (`Planejar → Matriz de Modelos`):** combina preços e priors de benchmark com sua telemetria real local (taxa de acerto de 1ª, `% cota 5h / turno`, teto empírico de contexto e amostras) e suporta atualização guiada por IA segura para OTA (`user_override`).
+- **Suíte Integrada de 3 Skills:** embute `model-cost-router`, `brainstorming` e `writing-plans` (redigidas em inglês com resposta no idioma do usuário), conectadas ao roteamento unificado `HierTS + Viterbi DP` com fallback offline seguro.
 - **Aprendizado local com partida calibrada (Warm-Start):** já vem com priors Bayesianos anonimizados embutidos (`assets/priors.json`) para recomendar bem desde o primeiro dia, adaptando-se automaticamente ao seu perfil conforme você usa o Antigravity.
 - **Refinador LLM opcional:** permite conectar uma API key própria para análises mais profundas de prompts; a chave é protegida nativamente por **Windows DPAPI** ou **macOS Keychain** (e `settings.json` salvo com permissão `0o600` no macOS/Linux).
 
@@ -139,6 +140,9 @@ No chat do Antigravity, o agente também ganha acesso direto às ferramentas loc
 | `audit_session` | Audita a sessão/chat atual (eficiência, cache hit, alertas) |
 | `get_recommendation` | Recomenda o melhor Tier/modelo para a próxima tarefa |
 | `get_routing_profile` | Mostra o perfil empírico aprendido pelo roteador por categoria |
+| `get_planning_context` | Retorna contexto fechado de planejamento (HierTS + Viterbi DP, tetos empíricos, hotspots e guardrails) |
+| `get_model_matrix` | Retorna a Matriz de Modelos enriquecida (priors + telemetria local real e origem ativa) |
+| `update_model_matrix` | Valida e persiste atualizações da Matriz de Modelos em override seguro para OTA |
 | `simulate_prompt_cost` | Simula custo, tokens e modelo recomendado para um prompt |
 | `get_quota_forecast` | Previsão de autonomia (runway) e ritmo de consumo de cota |
 | `get_diagnostics` | Diagnóstico de desperdício, drift de modelos e agendamento de contas |
@@ -183,7 +187,7 @@ bash "$HOME/.agy-pulse-src/scripts/uninstall.sh"
 ---
 
 <details>
-<summary><strong>Avançado: Integração opcional com <code>agy</code> CLI, Migração, Testes e Release (Mantenedor)</strong></summary>
+<summary><strong>Avançado: Integração opcional com <code>agy</code> CLI, Testes e Release (Mantenedor)</strong></summary>
 
 ### Bridge opcional do `statusLine` no `agy` CLI
 
@@ -197,12 +201,6 @@ Se você usa o `agy` CLI, pode conectar o JSON do `statusLine` ao `bridge/cli_st
   }
 }
 ```
-
-### Migração de instalações antigas (`desktop-context` / `model-cost-router` avulso)
-
-Se você já usava versões separadas antes do `agy-pulse`:
-1. Desative o `desktop-context` em `customization://desktop-context` para evitar dois painéis laterais duplicados.
-2. Mova qualquer cópia solta em `~/.gemini/config/skills/model-cost-router` para fora da pasta de skills (ex.: `~/.gemini/archive/model-cost-router`), já que o `agy-pulse` embute a skill oficialmente.
 
 ### Testes locais
 

@@ -35,7 +35,7 @@ It tracks live context window occupancy per chat, forecasts when your 5-hour or 
 - **Floating HUD Popup (`Ctrl+Alt+P`):** compact or full floating window always one shortcut away for quick quota checks and 1-click account switches.
 - **Global Dashboard:** full web/MCP app interface with **Simple** mode (customizable essential cards) and **Complete** mode across 6 tabs:
   - **Today:** daily KPIs, account runway, active chat context, recent tasks, and recommended next actions.
-  - **Plan:** prompt cost/token/duration simulator, model Pareto frontier, and analysis history.
+  - **Plan:** prompt cost/token/duration simulator, model Pareto frontier, enriched **Model Matrix** (benchmarks + real local telemetry with OTA-safe AI refresh), and analysis history.
   - **History:** spending trends, token usage, cache hit rates, and completed task explorer.
   - **Accounts:** multi-account switcher, 1-click quota calibration, cycle timeline, and autonomy forecasts.
   - **Diagnostics:** waste anatomy, model health/drift detection, chat consultant, and usage habits.
@@ -52,9 +52,10 @@ It tracks live context window occupancy per chat, forecasts when your 5-hour or 
 - **1-Click Calibration:** record your current 5h or weekly percentage anytime; window resets are detected automatically.
 - **Combined Autonomy:** computes active work hours per account and total combined runway across accounts.
 
-### 4. Prompt Simulator & Smart Model Router (`model-cost-router`)
+### 4. Prompt Simulator, Enriched Model Matrix & Integrated Skill Suite
 - Estimates USD-equivalent cost, token usage, duration, and rework risk **before** running a task.
-- Bundles the `model-cost-router` skill to pick the optimal tier (`T1`–`T4`) for every task.
+- **Enriched Model Matrix (`Plan → Model Matrix`):** combines benchmark priors and pricing with your real local telemetry (first-pass rate, `% 5h quota / turn`, empirical safe context ceilings, and sample counts) with OTA-safe AI refresh (`user_override`).
+- **Integrated 3-Skill Suite:** bundles `model-cost-router`, `brainstorming`, and `writing-plans` (authored in English while communicating in the user's language), wired to unified `HierTS + Viterbi DP` routing with explicit offline fallback.
 - **Warm-Start Local Learning:** ships with anonymized, damped Bayesian priors (`assets/priors.json`) so recommendations are calibrated from day one and continuously personalize locally as you work.
 - **Optional LLM Refiner:** plug in your own API key for deeper prompt analysis; credentials are protected natively via **Windows DPAPI** or **macOS Keychain** (with `0o600` permissions on `settings.json` on POSIX).
 
@@ -139,6 +140,9 @@ The local `agy-pulse_telemetry` MCP server exposes the following tools directly 
 | `audit_session` | Audits the current session (efficiency, cache hit rate, advisories) |
 | `get_recommendation` | Recommends the best model tier for an upcoming task |
 | `get_routing_profile` | Returns the empirically learned routing profile per category |
+| `get_planning_context` | Returns closed-loop planning context (HierTS + Viterbi DP, empirical ceilings, hotspots, and guardrails) |
+| `get_model_matrix` | Returns the Enriched Model Matrix (priors + real local telemetry and active source) |
+| `update_model_matrix` | Validates and persists Model Matrix updates to an OTA-safe user override |
 | `simulate_prompt_cost` | Simulates cost, tokens, and recommended model for a draft prompt |
 | `get_quota_forecast` | Quota runway and consumption pacing forecast |
 | `get_diagnostics` | Waste anatomy, model drift detection, and account rotation schedule |
@@ -183,7 +187,7 @@ bash "$HOME/.agy-pulse-src/scripts/uninstall.sh"
 ---
 
 <details>
-<summary><strong>Advanced: Optional <code>agy</code> CLI Bridge, Migration, Testing & Maintainer Release Workflow</strong></summary>
+<summary><strong>Advanced: Optional <code>agy</code> CLI Bridge, Testing & Maintainer Release Workflow</strong></summary>
 
 ### Optional `agy` CLI `statusLine` Bridge
 
@@ -197,11 +201,6 @@ If you also use the `agy` CLI, pipe its `statusLine` JSON into `bridge/cli_statu
   }
 }
 ```
-
-### Migrating from legacy `desktop-context` or loose `model-cost-router`
-
-1. Disable `desktop-context` at `customization://desktop-context` to avoid duplicate `aux_pane` context panels.
-2. Move any loose copy at `~/.gemini/config/skills/model-cost-router` outside `~/.gemini/config/skills/` (e.g., `~/.gemini/archive/model-cost-router`) so Antigravity loads the plugin-bundled skill cleanly.
 
 ### Running Tests
 

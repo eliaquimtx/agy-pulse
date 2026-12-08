@@ -819,6 +819,11 @@ def _classify_tool_error_class(ev: dict[str, object], content: str) -> tuple[int
     return 1, "tool_error"
 
 
+_CODE_EXTENSIONS = frozenset(
+    {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".cs", ".cpp", ".c", ".h", ".rb", ".php"}
+)
+
+
 def _initial_tool_event_record(
     *,
     conversation_id: str,
@@ -840,17 +845,23 @@ def _initial_tool_event_record(
 
     execution_mode = "raw"
     optimizer_id = ""
+    cmd_line = ""
     if mcp_server:
         optimizer_id = mcp_server
         execution_mode = "optimized"
     elif bare_tool_name(canonical_tool) == "run_command":
-        cmd = str(_unquote_arg(unwrapped_args.get("CommandLine") or unwrapped_args.get("command") or "") or "").strip()
-        if _RTK_BYPASS_RE.search(cmd):
+        cmd_line = str(_unquote_arg(unwrapped_args.get("CommandLine") or unwrapped_args.get("command") or "") or "").strip()
+        if _RTK_BYPASS_RE.search(cmd_line):
             execution_mode = "bypass"
             optimizer_id = "rtk"
-        elif _RTK_EXPLICIT_RE.search(cmd):
+        elif _RTK_EXPLICIT_RE.search(cmd_line):
             execution_mode = "optimized"
             optimizer_id = "rtk"
+
+    budget_tokens = 0
+    raw_budget = unwrapped_args.get("tokens") or unwrapped_args.get("max_tokens")
+    if isinstance(raw_budget, (int, float)):
+        budget_tokens = int(raw_budget)
 
     return {
         "conversation_id": conversation_id,
@@ -880,10 +891,20 @@ def _initial_tool_event_record(
         "missed_optimizer_id": "",
         "is_error": 0,
         "error_class": "",
+        "rtk_command_id": None,
+        "_raw_target_path": target_raw,
+        "_cmd_line": cmd_line,
+        "_budget_tokens": budget_tokens,
     }
 
 
-def _apply_result_to_tool_event(rec: dict[str, object], ev: dict[str, object]) -> dict[str, object]:
+def _apply_result_to_tool_event(
+    rec: dict[str, object],
+    ev: dict[str, object],
+    *,
+    healthy_optimizers: set[str] | None = None,
+    rtk_dir: Path | None = None,
+) -> dict[str, object]:
     content = str(ev.get("content") or "")
     raw_bytes = len(content.encode("utf-8"))
     truncated_bytes = 0
@@ -913,6 +934,10 @@ def _apply_result_to_tool_event(rec: dict[str, object], ev: dict[str, object]) -
     est_raw_tokens = est_result_tokens
     saved_tokens = 0
     savings_conf = str(rec.get("savings_confidence") or "none")
+    avoidable_raw_tokens = int(rec.get("avoidable_raw_tokens") or 0)
+    missed_optimizer_id = str(rec.get("missed_optimizer_id") or "")
+    rtk_command_id = rec.get("rtk_command_id")
+    healthy = healthy_optimizers or set()
 
     if bare == "read_file":
         m_range = _READ_RANGE_RE.search(content)
@@ -931,11 +956,51 @@ def _apply_result_to_tool_event(rec: dict[str, object], ev: dict[str, object]) -
                 saved_tokens = max(0, est_raw_tokens - est_result_tokens)
             else:
                 exec_mode = "raw"
+                target_ext = str(rec.get("target_ext") or "").lower()
+                if tot_lines >= 300 and target_ext in _CODE_EXTENSIONS and "serena" in healthy:
+                    missed_optimizer_id = "serena"
+                    avoidable_raw_tokens = max(0, int(est_result_tokens * 0.7))
     elif bare == "run_command":
         if _HOOK_REWRITE_MARKER in content:
             exec_mode = "hook_rewritten"
             if not opt_id:
                 opt_id = "hook_unknown"
+        if exec_mode in ("hook_rewritten", "optimized") and (rtk_dir is not None or "rtk" in healthy):
+            from core import rtk_adapter
+
+            cmd_line = str(rec.get("_cmd_line") or "")
+            match = rtk_adapter.correlate_command(
+                str(rec.get("ts") or ""),
+                str(rec.get("project_name") or ""),
+                cmd_line,
+                rtk_dir=rtk_dir,
+            )
+            if match is not None:
+                opt_id = "rtk"
+                rtk_command_id = int(match["id"])
+                saved_tokens = int(match["saved_tokens"])
+                savings_conf = "exact"
+                est_raw_tokens = int(match["input_tokens"])
+                est_result_tokens = int(match["output_tokens"])
+    elif opt_id == "serena" and not is_err:
+        raw_path = str(rec.get("_raw_target_path") or "")
+        if raw_path:
+            try:
+                p = Path(raw_path)
+                if p.exists() and p.is_file():
+                    f_bytes = p.stat().st_size
+                    est_raw_tokens = max(est_result_tokens, f_bytes // 4)
+                    saved_tokens = max(0, est_raw_tokens - est_result_tokens)
+                    if saved_tokens > 0:
+                        savings_conf = "estimated"
+            except OSError:
+                pass
+    elif opt_id in ("local-docs", "qmd") and not is_err:
+        budget = int(rec.get("_budget_tokens") or 1500)
+        est_raw_tokens = max(est_result_tokens, budget * 3)
+        saved_tokens = max(0, est_raw_tokens - est_result_tokens)
+        if saved_tokens > 0:
+            savings_conf = "estimated"
 
     rec["optimizer_id"] = opt_id
     rec["execution_mode"] = exec_mode
@@ -947,8 +1012,11 @@ def _apply_result_to_tool_event(rec: dict[str, object], ev: dict[str, object]) -
     rec["estimated_raw_tokens"] = est_raw_tokens
     rec["saved_tokens"] = saved_tokens
     rec["savings_confidence"] = savings_conf
+    rec["avoidable_raw_tokens"] = avoidable_raw_tokens
+    rec["missed_optimizer_id"] = missed_optimizer_id
     rec["is_error"] = is_err
     rec["error_class"] = err_class
+    rec["rtk_command_id"] = rtk_command_id
     return rec
 
 
@@ -971,8 +1039,8 @@ def _upsert_tool_event(conn: sqlite3.Connection, rec: dict[str, object]) -> None
             target_path, target_ext, file_total_lines, lines_shown,
             result_bytes, truncated_bytes, estimated_result_tokens, estimated_raw_tokens,
             saved_tokens, savings_confidence, avoidable_raw_tokens, missed_optimizer_id,
-            is_error, error_class
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            is_error, error_class, rtk_command_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(conversation_id, step_index, call_index) DO UPDATE SET
             optimizer_id = excluded.optimizer_id,
             execution_mode = excluded.execution_mode,
@@ -984,8 +1052,11 @@ def _upsert_tool_event(conn: sqlite3.Connection, rec: dict[str, object]) -> None
             estimated_raw_tokens = excluded.estimated_raw_tokens,
             saved_tokens = excluded.saved_tokens,
             savings_confidence = excluded.savings_confidence,
+            avoidable_raw_tokens = excluded.avoidable_raw_tokens,
+            missed_optimizer_id = excluded.missed_optimizer_id,
             is_error = excluded.is_error,
-            error_class = excluded.error_class
+            error_class = excluded.error_class,
+            rtk_command_id = excluded.rtk_command_id
         WHERE tool_events.result_bytes = 0
         """,
         (
@@ -1016,6 +1087,7 @@ def _upsert_tool_event(conn: sqlite3.Connection, rec: dict[str, object]) -> None
             rec["missed_optimizer_id"],
             rec["is_error"],
             rec["error_class"],
+            rec.get("rtk_command_id"),
         ),
     )
 
@@ -1025,6 +1097,9 @@ def _pair_orphan_tool_result(
     conversation_id: str,
     res_step_idx: int,
     ev: dict[str, object],
+    *,
+    healthy_optimizers: set[str] | None = None,
+    rtk_dir: Path | None = None,
 ) -> None:
     if res_step_idx <= 0:
         return
@@ -1043,7 +1118,7 @@ def _pair_orphan_tool_result(
     if row is None:
         return
     rec = dict(row)
-    _apply_result_to_tool_event(rec, ev)
+    _apply_result_to_tool_event(rec, ev, healthy_optimizers=healthy_optimizers, rtk_dir=rtk_dir)
     _upsert_tool_event(conn, rec)
 _TIER_RANK: dict[str, int] = {"T4": 1, "T3": 2, "T2": 3, "T1": 4}
 _QUICK_CORRECTION_SEC = 45.0
@@ -1398,6 +1473,9 @@ def ingest_delta(
     account_id: str,
     project_name: str,
     finalize_task: bool = False,
+    *,
+    healthy_optimizers: set[str] | None = None,
+    rtk_dir: Path | None = None,
 ) -> dict[str, object]:
     now = _utc_now_iso()
 
@@ -1637,10 +1715,19 @@ def ingest_delta(
                             matched_rec = pending_tool_events.get(pending_tool_seq_idx)
                         pending_tool_seq_idx += 1
                     if matched_rec is not None:
-                        _apply_result_to_tool_event(matched_rec, ev)
+                        _apply_result_to_tool_event(
+                            matched_rec, ev, healthy_optimizers=healthy_optimizers, rtk_dir=rtk_dir
+                        )
                         _upsert_tool_event(conn, matched_rec)
                     else:
-                        _pair_orphan_tool_result(conn, conversation_id, step_index, ev)
+                        _pair_orphan_tool_result(
+                            conn,
+                            conversation_id,
+                            step_index,
+                            ev,
+                            healthy_optimizers=healthy_optimizers,
+                            rtk_dir=rtk_dir,
+                        )
 
                 if saw_test_cmd or _TEST_CMD_RE.search(content_str):
                     if ev.get("is_error") or _FAIL_TEXT_RE.search(content_str):

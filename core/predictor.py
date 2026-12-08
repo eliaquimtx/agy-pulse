@@ -19,7 +19,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from core import accounts, bandit, db, decision_engine, doom_loop, intent, pricing, quota, taxonomy
+from core import accounts, bandit, db, decision_engine, doom_loop, intent, pricing, priors, quota, taxonomy
 
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S+", re.MULTILINE)
 _HIGH_SCOPE_RE = re.compile(
@@ -1022,7 +1022,19 @@ def _category_historical_stats(
     except sqlite3.OperationalError:
         rows = []
 
+    shipped_cat = (priors.load_shipped_priors().get("category_priors") or {}).get(category)
     if not rows:
+        if isinstance(shipped_cat, dict):
+            return {
+                "count": 0,
+                "repo_count": 0,
+                "usd_p50": _safe_float(shipped_cat.get("p50_cost_usd")),
+                "usd_p85": _safe_float(shipped_cat.get("p90_cost_usd")),
+                "steps_p50": 3.0,
+                "steps_p85": 6.0,
+                "dur_p50": _safe_float(shipped_cat.get("p50_duration_sec")),
+                "from_shipped_prior": True,
+            }
         return {"count": 0, "usd_p50": 0.0, "usd_p85": 0.0, "steps_p50": 0.0, "steps_p85": 0.0, "dur_p50": 0.0}
 
     usds = [_safe_float(r["total_usd"]) for r in rows]
@@ -1049,14 +1061,27 @@ def _category_historical_stats(
                 "dur_p50": 0.6 * _percentile(r_durs, 50) + 0.4 * _percentile(durs, 50),
             }
 
+    usd_p50 = _percentile(usds, 50)
+    usd_p85 = _percentile(usds, 85)
+    steps_p50 = _percentile(steps, 50)
+    steps_p85 = _percentile(steps, 85)
+    dur_p50 = _percentile(durs, 50)
+
+    if len(rows) < 5 and isinstance(shipped_cat, dict):
+        w_local = len(rows) / 5.0
+        w_prior = 1.0 - w_local
+        usd_p50 = w_local * usd_p50 + w_prior * _safe_float(shipped_cat.get("p50_cost_usd"), usd_p50)
+        usd_p85 = w_local * usd_p85 + w_prior * _safe_float(shipped_cat.get("p90_cost_usd"), usd_p85)
+        dur_p50 = w_local * dur_p50 + w_prior * _safe_float(shipped_cat.get("p50_duration_sec"), dur_p50)
+
     return {
         "count": len(rows),
         "repo_count": 0,
-        "usd_p50": _percentile(usds, 50),
-        "usd_p85": _percentile(usds, 85),
-        "steps_p50": _percentile(steps, 50),
-        "steps_p85": _percentile(steps, 85),
-        "dur_p50": _percentile(durs, 50),
+        "usd_p50": usd_p50,
+        "usd_p85": usd_p85,
+        "steps_p50": steps_p50,
+        "steps_p85": steps_p85,
+        "dur_p50": dur_p50,
     }
 
 

@@ -6,7 +6,7 @@ import random
 import sqlite3
 from datetime import datetime, timezone
 
-from core import orchestration, pricing, quota, taxonomy
+from core import orchestration, pricing, priors, quota, taxonomy
 
 LAMBDA_PROFILES: dict[str, float] = {
     "auto": 0.42,
@@ -1115,17 +1115,18 @@ def _load_arms_for_query(
         """,
         (archetype,),
     ).fetchall()
-    if not agg_rows:
-        return []
-
-    bucket_rows = conn.execute(
-        """
-        SELECT tier, model_id, alpha, beta, ewma_cost_usd, ewma_duration_sec, sample_count
-        FROM bandit_state
-        WHERE task_archetype = ? AND context_bucket = ?
-        """,
-        (archetype, bucket),
-    ).fetchall()
+    bucket_rows = (
+        conn.execute(
+            """
+            SELECT tier, model_id, alpha, beta, ewma_cost_usd, ewma_duration_sec, sample_count
+            FROM bandit_state
+            WHERE task_archetype = ? AND context_bucket = ?
+            """,
+            (archetype, bucket),
+        ).fetchall()
+        if agg_rows
+        else []
+    )
     by_model_bucket = {
         (str(r["tier"]), str(r["model_id"])): dict(r) for r in bucket_rows
     }
@@ -1155,6 +1156,59 @@ def _load_arms_for_query(
             )
             item["context_bucket"] = bucket
         blended.append(item)
+
+    # Blend shipped warm-start priors when local observations are below _COLD_START_MIN_SAMPLES
+    shipped_arms = priors.load_shipped_priors().get("bandit_arms") or []
+    if shipped_arms:
+        shipped_by_model: dict[str, dict[str, object]] = {}
+        for sa in shipped_arms:
+            if str(sa.get("archetype") or "") != archetype:
+                continue
+            mid = str(sa.get("model_id") or "")
+            if not mid:
+                continue
+            sa_bucket = str(sa.get("context_bucket") or "all")
+            if sa_bucket == bucket or mid not in shipped_by_model:
+                shipped_by_model[mid] = sa
+
+        local_by_model = {str(item["model_id"]): item for item in blended}
+        for mid, sa in shipped_by_model.items():
+            sa_alpha = max(1.0, float(sa.get("alpha") or 1.0))
+            sa_beta = max(1.0, float(sa.get("beta") or 1.0))
+            sa_cost = max(0.0, float(sa.get("avg_cost_usd") or 0.0))
+            sa_dur = max(0.0, float(sa.get("avg_duration_sec") or 0.0))
+            sa_weight = max(0.0, float(sa.get("weight") or (sa_alpha + sa_beta - 2.0)))
+            local_item = local_by_model.get(mid)
+            if local_item is None:
+                blended.append(
+                    {
+                        "task_archetype": archetype,
+                        "context_bucket": str(sa.get("context_bucket") or bucket),
+                        "tier": str(sa.get("tier") or ""),
+                        "model_id": mid,
+                        "alpha": sa_alpha,
+                        "beta": sa_beta,
+                        "ewma_cost_usd": sa_cost,
+                        "ewma_duration_sec": sa_dur,
+                        "sample_count": 0,
+                        "is_shipped_prior": True,
+                    }
+                )
+            else:
+                local_n = int(local_item.get("sample_count") or 0)
+                if local_n < _COLD_START_MIN_SAMPLES:
+                    scale = max(0.0, 1.0 - (local_n / float(_COLD_START_MIN_SAMPLES)))
+                    local_item["alpha"] = float(local_item.get("alpha") or 1.0) + (sa_alpha - 1.0) * scale
+                    local_item["beta"] = float(local_item.get("beta") or 1.0) + (sa_beta - 1.0) * scale
+                    eff_w = sa_weight * scale
+                    if local_n + eff_w > 0:
+                        local_item["ewma_cost_usd"] = (
+                            float(local_item.get("ewma_cost_usd") or 0.0) * local_n + sa_cost * eff_w
+                        ) / (local_n + eff_w)
+                        local_item["ewma_duration_sec"] = (
+                            float(local_item.get("ewma_duration_sec") or 0.0) * local_n + sa_dur * eff_w
+                        ) / (local_n + eff_w)
+
     return blended
 
 
@@ -1549,7 +1603,57 @@ def _load_hierarchy_arms(
         """,
         (scope_level, scope_key, context_bucket),
     ).fetchall()
-    return {str(r["model_id"]): dict(r) for r in rows}
+    result = {str(r["model_id"]): dict(r) for r in rows}
+    shipped_h = priors.load_shipped_priors().get("hierarchy_arms") or []
+    for sa in shipped_h:
+        if (
+            str(sa.get("level") or "") != scope_level
+            or str(sa.get("key") or "") != scope_key
+            or str(sa.get("context_bucket") or "all") != context_bucket
+        ):
+            continue
+        mid = str(sa.get("model_id") or "")
+        if not mid:
+            continue
+        sa_alpha = max(1.0, float(sa.get("alpha") or 1.0))
+        sa_beta = max(1.0, float(sa.get("beta") or 1.0))
+        sa_cost = max(0.0, float(sa.get("avg_cost_usd") or 0.0))
+        sa_quota = max(0.0, float(sa.get("avg_quota_pct") or 0.0))
+        sa_weight = max(0.0, float(sa.get("weight") or (sa_alpha + sa_beta - 2.0)))
+        local_item = result.get(mid)
+        if local_item is None:
+            result[mid] = {
+                "scope_level": scope_level,
+                "scope_key": scope_key,
+                "context_bucket": context_bucket,
+                "tier": str(sa.get("tier") or ""),
+                "model_id": mid,
+                "alpha": sa_alpha,
+                "beta": sa_beta,
+                "n_samples": 0,
+                "n_direct_votes": 0,
+                "n_inherited_votes": 0,
+                "ewma_cost_usd": sa_cost,
+                "ewma_quota_5h_pct": sa_quota,
+                "avg_steps_per_unit": 0.0,
+                "avg_turns_per_unit": 0.0,
+                "is_shipped_prior": True,
+            }
+        else:
+            local_n = int(local_item.get("n_samples") or 0)
+            if local_n < _COLD_START_MIN_SAMPLES:
+                scale = max(0.0, 1.0 - (local_n / float(_COLD_START_MIN_SAMPLES)))
+                local_item["alpha"] = float(local_item.get("alpha") or 1.0) + (sa_alpha - 1.0) * scale
+                local_item["beta"] = float(local_item.get("beta") or 1.0) + (sa_beta - 1.0) * scale
+                eff_w = sa_weight * scale
+                if local_n + eff_w > 0:
+                    local_item["ewma_cost_usd"] = (
+                        float(local_item.get("ewma_cost_usd") or 0.0) * local_n + sa_cost * eff_w
+                    ) / (local_n + eff_w)
+                    local_item["ewma_quota_5h_pct"] = (
+                        float(local_item.get("ewma_quota_5h_pct") or 0.0) * local_n + sa_quota * eff_w
+                    ) / (local_n + eff_w)
+    return result
 
 
 def _active_bwk_state_by_pool(

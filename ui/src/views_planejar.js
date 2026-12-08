@@ -580,7 +580,16 @@
         aaPill.textContent = `AA${ver}: ${aaStatus.model_count} modelos`;
         aaPill.className = 'p-pill p-pill-ok';
       } else if (aaStatus.configured) {
-        aaPill.textContent = aaStatus.error ? `Chave salva (${aaStatus.error})` : 'Chave configurada';
+        const errCode = String(aaStatus.error || '');
+        if (errCode === 'http_429') {
+          const ra = Number(aaStatus.retry_after_sec || 0);
+          const waitTxt = ra >= 3600 ? `~${Math.ceil(ra / 3600)}h` : (ra >= 60 ? `~${Math.ceil(ra / 60)}min` : 'em breve');
+          aaPill.textContent = `Limite diário AA (aguarde ${waitTxt})`;
+        } else if (errCode === 'http_401' || errCode === 'http_403') {
+          aaPill.textContent = 'Chave AA inválida ou sem permissão';
+        } else {
+          aaPill.textContent = errCode ? `Chave salva (${errCode})` : 'Chave configurada';
+        }
         aaPill.className = 'p-pill p-pill-warn';
       } else {
         aaPill.textContent = 'Opcional (API gratuita)';

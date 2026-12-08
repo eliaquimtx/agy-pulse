@@ -471,7 +471,8 @@
     body.innerHTML = visible.map((c) => {
       const oldObj = c.old || {};
       const newObj = c.new || {};
-      const isUpdate = c.action === 'update' || oldObj.input_per_1m != null;
+      const isUnchanged = c.action === 'unchanged';
+      const isUpdate = !isUnchanged && (c.action === 'update' || oldObj.input_per_1m != null);
       const inVal = newObj.input_per_1m != null ? newObj.input_per_1m : (c.input_per_1m != null ? c.input_per_1m : c.new_input_per_1m);
       const outVal = newObj.output_per_1m != null ? newObj.output_per_1m : (c.output_per_1m != null ? c.output_per_1m : c.new_output_per_1m);
       const cacheVal = newObj.cached_per_1m != null ? newObj.cached_per_1m : c.cached_per_1m;
@@ -484,6 +485,12 @@
           `<div style="text-align:right;font-size:11.5px">` +
           `<div>In: <span class="p-subtle" style="text-decoration:line-through">${core.esc(_fmtUsdRate(oldIn))}</span> → <strong style="color:var(--ok)">${core.esc(_fmtUsdRate(inVal))}</strong></div>` +
           `<div>Out: <span class="p-subtle" style="text-decoration:line-through">${core.esc(_fmtUsdRate(oldOut))}</span> → <strong style="color:var(--ok)">${core.esc(_fmtUsdRate(outVal))}</strong></div>` +
+          `</div>`;
+      } else if (isUnchanged) {
+        priceLine =
+          `<div style="text-align:right;font-size:11.5px">` +
+          `<div>In <strong>${core.esc(_fmtUsdRate(inVal))}</strong> · Out <strong>${core.esc(_fmtUsdRate(outVal))}</strong></div>` +
+          `<div class="p-subtle" style="font-size:10.5px">Cache ${core.esc(_fmtUsdRate(cacheVal))} / 1M</div>` +
           `</div>`;
       } else {
         priceLine =
@@ -498,11 +505,30 @@
       if (c._inAgy) {
         badges.push('<span class="p-pill p-pill-ok" style="font-size:10px">Antigravity</span>');
       }
+      if (isUnchanged) {
+        badges.push('<span class="p-pill p-pill-info" style="font-size:10px">Preço atualizado</span>');
+      }
       if (c.intelligence_index != null) {
         badges.push(`<span class="p-pill p-pill-brand" style="font-size:10px">II ${core.esc(Number(c.intelligence_index).toFixed(1))}</span>`);
       }
       if (c.est_cost_per_task_usd != null && Number(c.est_cost_per_task_usd) > 0) {
         badges.push(`<span class="p-subtle" style="font-size:10.5px">~${core.esc(_fmtUsdRate(c.est_cost_per_task_usd))}/tarefa</span>`);
+      }
+
+      if (isUnchanged) {
+        return `
+          <div class="p-sub p-row-between tabular" style="font-size:12px;gap:10px;align-items:center;opacity:0.86">
+            <div style="display:flex;align-items:flex-start;gap:8px;min-width:0;flex:1">
+              <span style="width:8px;height:8px;border-radius:50%;background:var(--ok);display:inline-block;margin:5px 3px 0;flex-shrink:0" aria-hidden="true"></span>
+              <div style="min-width:0">
+                <div style="font-weight:600;word-break:break-word">${core.esc(c.display_name || c.model || c.model_id || c.id || '')}</div>
+                <div class="p-subtle" style="font-size:11px">${core.esc(c.model_id || c.id || '')}</div>
+                <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;align-items:center">${badges.join('')}</div>
+              </div>
+            </div>
+            ${priceLine}
+          </div>
+        `;
       }
 
       const checked = ps.selected[c._key] ? ' checked' : '';
@@ -526,15 +552,16 @@
     const root = ctx.root;
     if (!root) return;
     const priceChanges = Array.isArray(diffData && diffData.price_changes) ? diffData.price_changes : [];
+    const upToDateAgy = Array.isArray(diffData && diffData.antigravity_up_to_date) ? diffData.antigravity_up_to_date : [];
     const addedModels = Array.isArray(diffData && diffData.added) ? diffData.added : [];
-    const rawList = (priceChanges.length || addedModels.length)
-      ? priceChanges.concat(addedModels)
+    const rawList = (priceChanges.length || upToDateAgy.length || addedModels.length)
+      ? priceChanges.concat(upToDateAgy, addedModels)
       : ((diffData && (diffData.changes || diffData.updates || diffData.diffs)) || []);
     const items = (Array.isArray(rawList) ? rawList : []).map((it, idx) => {
       const key = String(it.model_id || it.model || it.id || `row_${idx}`);
       const inAgy = it.in_antigravity !== undefined
         ? Boolean(it.in_antigravity)
-        : (it.action === 'update');
+        : (it.action === 'update' || it.action === 'unchanged');
       return Object.assign({}, it, {
         _key: key,
         _prov: _inferPsProvider(it),
@@ -544,7 +571,7 @@
 
     const selected = {};
     items.forEach((it) => {
-      if (it._inAgy) selected[it._key] = true;
+      if (it._inAgy && it.action !== 'unchanged') selected[it._key] = true;
     });
     const hasAgy = items.some((it) => it._inAgy);
     ctx.state._priceSync = {
@@ -1028,6 +1055,7 @@
       if (ev.target.closest('#price-sync-select-visible') && ctx.state && ctx.state._priceSync) {
         const ps = ctx.state._priceSync;
         ps.items.forEach((it) => {
+          if (it.action === 'unchanged') return;
           const inScope = ps.scope === 'all' || Boolean(it._inAgy);
           const inProv = ps.provider === 'all' || it._prov === ps.provider;
           if (inScope && inProv) ps.selected[it._key] = true;

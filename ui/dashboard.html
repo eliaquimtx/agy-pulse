@@ -556,7 +556,9 @@ body {
 /* Compact segmented switch */
 .p-seg {
   display: inline-flex;
-  gap: 2px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
   padding: 3px;
   border-radius: 11px;
   background: var(--surface-2);
@@ -564,13 +566,17 @@ body {
 }
 
 .p-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   border: 0;
   background: transparent;
   color: var(--ink-2);
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
-  padding: 5px 10px;
+  padding: 6px 11px;
   border-radius: 8px;
   cursor: pointer;
   white-space: nowrap;
@@ -6168,7 +6174,16 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
         aaPill.textContent = `AA${ver}: ${aaStatus.model_count} modelos`;
         aaPill.className = 'p-pill p-pill-ok';
       } else if (aaStatus.configured) {
-        aaPill.textContent = aaStatus.error ? `Chave salva (${aaStatus.error})` : 'Chave configurada';
+        const errCode = String(aaStatus.error || '');
+        if (errCode === 'http_429') {
+          const ra = Number(aaStatus.retry_after_sec || 0);
+          const waitTxt = ra >= 3600 ? `~${Math.ceil(ra / 3600)}h` : (ra >= 60 ? `~${Math.ceil(ra / 60)}min` : 'em breve');
+          aaPill.textContent = `Limite diário AA (aguarde ${waitTxt})`;
+        } else if (errCode === 'http_401' || errCode === 'http_403') {
+          aaPill.textContent = 'Chave AA inválida ou sem permissão';
+        } else {
+          aaPill.textContent = errCode ? `Chave salva (${errCode})` : 'Chave configurada';
+        }
         aaPill.className = 'p-pill p-pill-warn';
       } else {
         aaPill.textContent = 'Opcional (API gratuita)';
@@ -10933,6 +10948,21 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
       '      </div>' +
       '    </details>' +
       '  </section>' +
+      '  <section class="p-panel p-stack" id="ajustes-aa-panel" data-module-id="ajustes_benchmarks_aa">' +
+      '    <div class="p-panel-head">' +
+      '      <div><h2 class="p-panel-title">Benchmarks externos · Artificial Analysis API v2</h2><p class="p-section-sub">Opcional (tier gratuito em artificialanalysis.ai). Preenche o Intelligence Index e Coding Index na Matriz de Modelos e no Sincronizador de Preços.</p></div>' +
+      '      <span class="p-pill p-pill-neutral" id="set-aa-status-badge">Não configurada</span>' +
+      '    </div>' +
+      '    <div class="p-row-nowrap" style="gap:6px">' +
+      '      <input type="password" class="p-input" id="set-aa-apikey" style="flex:1" autocomplete="off" spellcheck="false" placeholder="Cole sua API key gratuita do Artificial Analysis (ou use ARTIFICIAL_ANALYSIS_API_KEY)" aria-label="API Key do Artificial Analysis" />' +
+      '      <button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-aa-save-btn">Salvar chave</button>' +
+      '      <button type="button" class="p-btn p-btn-soft p-btn-sm" id="set-aa-clear-btn" hidden>Remover</button>' +
+      '    </div>' +
+      '    <div class="p-row-between" style="flex-wrap:wrap;gap:6px">' +
+      '      <span id="set-aa-hint" class="p-subtle" style="font-size:11.5px">Salva criptografada localmente (DPAPI/Keychain) com cache de 6h para respeitar o limite diário da API.</span>' +
+      '      <button type="button" class="p-link-btn" id="set-aa-open-matrix-btn" style="font-size:11.5px">Abrir Matriz de Modelos</button>' +
+      '    </div>' +
+      '  </section>' +
       '  <section class="p-panel p-stack-lg" id="ajustes-updates-panel" data-module-id="ajustes_updates">' +
       '    <div class="p-panel-head">' +
       '      <div><h2 class="p-panel-title">Atualizações do plugin</h2><p class="p-section-sub">Verifica novas versões no GitHub Releases mantendo seus dados locais intactos.</p></div>' +
@@ -11951,6 +11981,61 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
       });
     }
 
+    var aaSaveBtn = root.querySelector('#set-aa-save-btn');
+    if (aaSaveBtn) {
+      aaSaveBtn.addEventListener('click', function () {
+        var inp = root.querySelector('#set-aa-apikey');
+        var val = String((inp && inp.value) || '').trim();
+        if (!val) {
+          if (ctx.showToast) ctx.showToast('Cole a API key gratuita do Artificial Analysis antes de salvar.', 'warn');
+          return;
+        }
+        if (!ctx.transport || !ctx.transport.updateSettings) return;
+        aaSaveBtn.disabled = true;
+        ctx.transport.updateSettings({ benchmarks: { artificialAnalysisApiKey: val } }).then(function () {
+          if (inp) inp.value = '';
+          if (ctx.state) {
+            ctx.state._modelMatrixDirty = true;
+            ctx.state._modelMatrixRenderSig = '';
+          }
+          if (ctx.showToast) ctx.showToast({ title: 'Chave AA salva', body: 'Sincronizada com a Matriz de Modelos.', tone: 'ok' });
+          if (ctx.refresh) ctx.refresh();
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast('Erro ao salvar API key do Artificial Analysis.', 'warn');
+        }).finally(function () {
+          aaSaveBtn.disabled = false;
+        });
+      });
+    }
+
+    var aaClearBtn = root.querySelector('#set-aa-clear-btn');
+    if (aaClearBtn) {
+      aaClearBtn.addEventListener('click', function () {
+        if (!ctx.transport || !ctx.transport.updateSettings) return;
+        aaClearBtn.disabled = true;
+        ctx.transport.updateSettings({ benchmarks: { clearArtificialAnalysisApiKey: true } }).then(function () {
+          if (ctx.state) {
+            ctx.state._modelMatrixDirty = true;
+            ctx.state._modelMatrixRenderSig = '';
+          }
+          if (ctx.showToast) ctx.showToast({ title: 'Chave AA removida', body: 'A chave salva foi apagada.', tone: 'ok' });
+          if (ctx.refresh) ctx.refresh();
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast('Erro ao remover chave AA.', 'warn');
+        }).finally(function () {
+          aaClearBtn.disabled = false;
+        });
+      });
+    }
+
+    var aaOpenMatrixBtn = root.querySelector('#set-aa-open-matrix-btn');
+    if (aaOpenMatrixBtn) {
+      aaOpenMatrixBtn.addEventListener('click', function () {
+        if (ctx.openTab) ctx.openTab('planejar', 'matrix');
+        else if (ctx.switchTab) ctx.switchTab('planejar', 'matrix');
+      });
+    }
+
     var updApplyBtn = root.querySelector('#upd-apply-btn');
     if (updApplyBtn) {
       updApplyBtn.addEventListener('click', function () {
@@ -12084,6 +12169,27 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
           return '<div class="p-sub p-row-between" style="padding:10px 13px;font-size:12px"><div><strong>' + core.esc(copy.humanizeTier(t.key)) + '</strong> <span class="p-subtle">· ' + core.esc(t.key) + '</span></div><span class="p-muted">' + core.esc(t.models) + '</span></div>';
         }).join('')
         : '<div class="p-muted" style="font-size:12px">Catálogo padrão ativo.</div>';
+    }
+
+    var bmCfg = s.benchmarks || {};
+    var aaBadge = root.querySelector('#set-aa-status-badge');
+    var aaClear = root.querySelector('#set-aa-clear-btn');
+    if (aaBadge) {
+      var hasSaved = Boolean(bmCfg.hasArtificialAnalysisKey || bmCfg.hasArtificialAnalysisApiKey);
+      var hasEnv = Boolean(bmCfg.artificialAnalysisEnvPresent || bmCfg.envArtificialAnalysisApiKeyPresent);
+      if (hasSaved) {
+        aaBadge.textContent = 'Chave salva';
+        aaBadge.className = 'p-pill p-pill-ok';
+      } else if (hasEnv) {
+        aaBadge.textContent = 'Via variável de ambiente';
+        aaBadge.className = 'p-pill p-pill-info';
+      } else {
+        aaBadge.textContent = 'Não configurada';
+        aaBadge.className = 'p-pill p-pill-neutral';
+      }
+    }
+    if (aaClear) {
+      aaClear.hidden = !Boolean(bmCfg.hasArtificialAnalysisKey || bmCfg.hasArtificialAnalysisApiKey);
     }
 
     if (typeof root._renderUpdatePanel === 'function') {
@@ -12580,7 +12686,8 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
     body.innerHTML = visible.map((c) => {
       const oldObj = c.old || {};
       const newObj = c.new || {};
-      const isUpdate = c.action === 'update' || oldObj.input_per_1m != null;
+      const isUnchanged = c.action === 'unchanged';
+      const isUpdate = !isUnchanged && (c.action === 'update' || oldObj.input_per_1m != null);
       const inVal = newObj.input_per_1m != null ? newObj.input_per_1m : (c.input_per_1m != null ? c.input_per_1m : c.new_input_per_1m);
       const outVal = newObj.output_per_1m != null ? newObj.output_per_1m : (c.output_per_1m != null ? c.output_per_1m : c.new_output_per_1m);
       const cacheVal = newObj.cached_per_1m != null ? newObj.cached_per_1m : c.cached_per_1m;
@@ -12593,6 +12700,12 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
           `<div style="text-align:right;font-size:11.5px">` +
           `<div>In: <span class="p-subtle" style="text-decoration:line-through">${core.esc(_fmtUsdRate(oldIn))}</span> → <strong style="color:var(--ok)">${core.esc(_fmtUsdRate(inVal))}</strong></div>` +
           `<div>Out: <span class="p-subtle" style="text-decoration:line-through">${core.esc(_fmtUsdRate(oldOut))}</span> → <strong style="color:var(--ok)">${core.esc(_fmtUsdRate(outVal))}</strong></div>` +
+          `</div>`;
+      } else if (isUnchanged) {
+        priceLine =
+          `<div style="text-align:right;font-size:11.5px">` +
+          `<div>In <strong>${core.esc(_fmtUsdRate(inVal))}</strong> · Out <strong>${core.esc(_fmtUsdRate(outVal))}</strong></div>` +
+          `<div class="p-subtle" style="font-size:10.5px">Cache ${core.esc(_fmtUsdRate(cacheVal))} / 1M</div>` +
           `</div>`;
       } else {
         priceLine =
@@ -12607,11 +12720,30 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
       if (c._inAgy) {
         badges.push('<span class="p-pill p-pill-ok" style="font-size:10px">Antigravity</span>');
       }
+      if (isUnchanged) {
+        badges.push('<span class="p-pill p-pill-info" style="font-size:10px">Preço atualizado</span>');
+      }
       if (c.intelligence_index != null) {
         badges.push(`<span class="p-pill p-pill-brand" style="font-size:10px">II ${core.esc(Number(c.intelligence_index).toFixed(1))}</span>`);
       }
       if (c.est_cost_per_task_usd != null && Number(c.est_cost_per_task_usd) > 0) {
         badges.push(`<span class="p-subtle" style="font-size:10.5px">~${core.esc(_fmtUsdRate(c.est_cost_per_task_usd))}/tarefa</span>`);
+      }
+
+      if (isUnchanged) {
+        return `
+          <div class="p-sub p-row-between tabular" style="font-size:12px;gap:10px;align-items:center;opacity:0.86">
+            <div style="display:flex;align-items:flex-start;gap:8px;min-width:0;flex:1">
+              <span style="width:8px;height:8px;border-radius:50%;background:var(--ok);display:inline-block;margin:5px 3px 0;flex-shrink:0" aria-hidden="true"></span>
+              <div style="min-width:0">
+                <div style="font-weight:600;word-break:break-word">${core.esc(c.display_name || c.model || c.model_id || c.id || '')}</div>
+                <div class="p-subtle" style="font-size:11px">${core.esc(c.model_id || c.id || '')}</div>
+                <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;align-items:center">${badges.join('')}</div>
+              </div>
+            </div>
+            ${priceLine}
+          </div>
+        `;
       }
 
       const checked = ps.selected[c._key] ? ' checked' : '';
@@ -12635,15 +12767,16 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
     const root = ctx.root;
     if (!root) return;
     const priceChanges = Array.isArray(diffData && diffData.price_changes) ? diffData.price_changes : [];
+    const upToDateAgy = Array.isArray(diffData && diffData.antigravity_up_to_date) ? diffData.antigravity_up_to_date : [];
     const addedModels = Array.isArray(diffData && diffData.added) ? diffData.added : [];
-    const rawList = (priceChanges.length || addedModels.length)
-      ? priceChanges.concat(addedModels)
+    const rawList = (priceChanges.length || upToDateAgy.length || addedModels.length)
+      ? priceChanges.concat(upToDateAgy, addedModels)
       : ((diffData && (diffData.changes || diffData.updates || diffData.diffs)) || []);
     const items = (Array.isArray(rawList) ? rawList : []).map((it, idx) => {
       const key = String(it.model_id || it.model || it.id || `row_${idx}`);
       const inAgy = it.in_antigravity !== undefined
         ? Boolean(it.in_antigravity)
-        : (it.action === 'update');
+        : (it.action === 'update' || it.action === 'unchanged');
       return Object.assign({}, it, {
         _key: key,
         _prov: _inferPsProvider(it),
@@ -12653,7 +12786,7 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
 
     const selected = {};
     items.forEach((it) => {
-      if (it._inAgy) selected[it._key] = true;
+      if (it._inAgy && it.action !== 'unchanged') selected[it._key] = true;
     });
     const hasAgy = items.some((it) => it._inAgy);
     ctx.state._priceSync = {
@@ -13137,6 +13270,7 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
       if (ev.target.closest('#price-sync-select-visible') && ctx.state && ctx.state._priceSync) {
         const ps = ctx.state._priceSync;
         ps.items.forEach((it) => {
+          if (it.action === 'unchanged') return;
           const inScope = ps.scope === 'all' || Boolean(it._inAgy);
           const inProv = ps.provider === 'all' || it._prov === ps.provider;
           if (inScope && inProv) ps.selected[it._key] = true;

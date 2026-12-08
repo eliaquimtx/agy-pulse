@@ -150,6 +150,21 @@
       '      </div>' +
       '    </details>' +
       '  </section>' +
+      '  <section class="p-panel p-stack" id="ajustes-aa-panel" data-module-id="ajustes_benchmarks_aa">' +
+      '    <div class="p-panel-head">' +
+      '      <div><h2 class="p-panel-title">Benchmarks externos · Artificial Analysis API v2</h2><p class="p-section-sub">Opcional (tier gratuito em artificialanalysis.ai). Preenche o Intelligence Index e Coding Index na Matriz de Modelos e no Sincronizador de Preços.</p></div>' +
+      '      <span class="p-pill p-pill-neutral" id="set-aa-status-badge">Não configurada</span>' +
+      '    </div>' +
+      '    <div class="p-row-nowrap" style="gap:6px">' +
+      '      <input type="password" class="p-input" id="set-aa-apikey" style="flex:1" autocomplete="off" spellcheck="false" placeholder="Cole sua API key gratuita do Artificial Analysis (ou use ARTIFICIAL_ANALYSIS_API_KEY)" aria-label="API Key do Artificial Analysis" />' +
+      '      <button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-aa-save-btn">Salvar chave</button>' +
+      '      <button type="button" class="p-btn p-btn-soft p-btn-sm" id="set-aa-clear-btn" hidden>Remover</button>' +
+      '    </div>' +
+      '    <div class="p-row-between" style="flex-wrap:wrap;gap:6px">' +
+      '      <span id="set-aa-hint" class="p-subtle" style="font-size:11.5px">Salva criptografada localmente (DPAPI/Keychain) com cache de 6h para respeitar o limite diário da API.</span>' +
+      '      <button type="button" class="p-link-btn" id="set-aa-open-matrix-btn" style="font-size:11.5px">Abrir Matriz de Modelos</button>' +
+      '    </div>' +
+      '  </section>' +
       '  <section class="p-panel p-stack-lg" id="ajustes-updates-panel" data-module-id="ajustes_updates">' +
       '    <div class="p-panel-head">' +
       '      <div><h2 class="p-panel-title">Atualizações do plugin</h2><p class="p-section-sub">Verifica novas versões no GitHub Releases mantendo seus dados locais intactos.</p></div>' +
@@ -1168,6 +1183,61 @@
       });
     }
 
+    var aaSaveBtn = root.querySelector('#set-aa-save-btn');
+    if (aaSaveBtn) {
+      aaSaveBtn.addEventListener('click', function () {
+        var inp = root.querySelector('#set-aa-apikey');
+        var val = String((inp && inp.value) || '').trim();
+        if (!val) {
+          if (ctx.showToast) ctx.showToast('Cole a API key gratuita do Artificial Analysis antes de salvar.', 'warn');
+          return;
+        }
+        if (!ctx.transport || !ctx.transport.updateSettings) return;
+        aaSaveBtn.disabled = true;
+        ctx.transport.updateSettings({ benchmarks: { artificialAnalysisApiKey: val } }).then(function () {
+          if (inp) inp.value = '';
+          if (ctx.state) {
+            ctx.state._modelMatrixDirty = true;
+            ctx.state._modelMatrixRenderSig = '';
+          }
+          if (ctx.showToast) ctx.showToast({ title: 'Chave AA salva', body: 'Sincronizada com a Matriz de Modelos.', tone: 'ok' });
+          if (ctx.refresh) ctx.refresh();
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast('Erro ao salvar API key do Artificial Analysis.', 'warn');
+        }).finally(function () {
+          aaSaveBtn.disabled = false;
+        });
+      });
+    }
+
+    var aaClearBtn = root.querySelector('#set-aa-clear-btn');
+    if (aaClearBtn) {
+      aaClearBtn.addEventListener('click', function () {
+        if (!ctx.transport || !ctx.transport.updateSettings) return;
+        aaClearBtn.disabled = true;
+        ctx.transport.updateSettings({ benchmarks: { clearArtificialAnalysisApiKey: true } }).then(function () {
+          if (ctx.state) {
+            ctx.state._modelMatrixDirty = true;
+            ctx.state._modelMatrixRenderSig = '';
+          }
+          if (ctx.showToast) ctx.showToast({ title: 'Chave AA removida', body: 'A chave salva foi apagada.', tone: 'ok' });
+          if (ctx.refresh) ctx.refresh();
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast('Erro ao remover chave AA.', 'warn');
+        }).finally(function () {
+          aaClearBtn.disabled = false;
+        });
+      });
+    }
+
+    var aaOpenMatrixBtn = root.querySelector('#set-aa-open-matrix-btn');
+    if (aaOpenMatrixBtn) {
+      aaOpenMatrixBtn.addEventListener('click', function () {
+        if (ctx.openTab) ctx.openTab('planejar', 'matrix');
+        else if (ctx.switchTab) ctx.switchTab('planejar', 'matrix');
+      });
+    }
+
     var updApplyBtn = root.querySelector('#upd-apply-btn');
     if (updApplyBtn) {
       updApplyBtn.addEventListener('click', function () {
@@ -1301,6 +1371,27 @@
           return '<div class="p-sub p-row-between" style="padding:10px 13px;font-size:12px"><div><strong>' + core.esc(copy.humanizeTier(t.key)) + '</strong> <span class="p-subtle">· ' + core.esc(t.key) + '</span></div><span class="p-muted">' + core.esc(t.models) + '</span></div>';
         }).join('')
         : '<div class="p-muted" style="font-size:12px">Catálogo padrão ativo.</div>';
+    }
+
+    var bmCfg = s.benchmarks || {};
+    var aaBadge = root.querySelector('#set-aa-status-badge');
+    var aaClear = root.querySelector('#set-aa-clear-btn');
+    if (aaBadge) {
+      var hasSaved = Boolean(bmCfg.hasArtificialAnalysisKey || bmCfg.hasArtificialAnalysisApiKey);
+      var hasEnv = Boolean(bmCfg.artificialAnalysisEnvPresent || bmCfg.envArtificialAnalysisApiKeyPresent);
+      if (hasSaved) {
+        aaBadge.textContent = 'Chave salva';
+        aaBadge.className = 'p-pill p-pill-ok';
+      } else if (hasEnv) {
+        aaBadge.textContent = 'Via variável de ambiente';
+        aaBadge.className = 'p-pill p-pill-info';
+      } else {
+        aaBadge.textContent = 'Não configurada';
+        aaBadge.className = 'p-pill p-pill-neutral';
+      }
+    }
+    if (aaClear) {
+      aaClear.hidden = !Boolean(bmCfg.hasArtificialAnalysisKey || bmCfg.hasArtificialAnalysisApiKey);
     }
 
     if (typeof root._renderUpdatePanel === 'function') {

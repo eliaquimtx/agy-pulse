@@ -190,6 +190,8 @@ DEFAULT_NOTIFICATION_SETTINGS: dict[str, object] = {
     "soundEnabled": False,
     "soundPreset": "double",
     "soundVolume": 0.55,
+    "osNotificationsEnabled": True,
+    "osSoundEnabled": True,
     "quietHoursEnabled": False,
     "quietHoursStart": "22:00",
     "quietHoursEnd": "08:00",

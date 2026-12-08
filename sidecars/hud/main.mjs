@@ -660,6 +660,32 @@ export async function startLoopbackServer(options = {}) {
     async snoozeChat(body) {
       return runQuery('snooze-chat', body || {}, envOverrides);
     },
+    async testOsNotification(body) {
+      const py = await findSystemPython();
+      const payload = JSON.stringify({
+        title: String(body?.title || 'Agy Pulse'),
+        body: String(body?.body || 'Notificação nativa de teste do sistema operacional.'),
+        sound_preset: String(body?.soundPreset || body?.sound_preset || 'double'),
+        sound_volume: Number(body?.soundVolume ?? body?.sound_volume ?? 0.55),
+        play_sound: body?.playSound !== false && body?.play_sound !== false,
+      });
+      const code = [
+        'import json, sys',
+        'from core.os_notify import send_os_notification',
+        'p = json.loads(sys.argv[1])',
+        'res = send_os_notification(p["title"], p["body"], sound_preset=p["sound_preset"], sound_volume=p["sound_volume"], play_sound=p["play_sound"])',
+        'print(json.dumps(res))',
+      ].join('; ');
+      const out = await runCommand(py.cmd, [...py.pre, '-c', code, payload], {
+        cwd: PLUGIN_ROOT,
+        env: { ...process.env, ...envOverrides },
+      });
+      try {
+        return JSON.parse(out.trim() || '{}');
+      } catch {
+        return { ok: false, error: 'invalid_json', raw: out.trim() };
+      }
+    },
   };
 
   const server = http.createServer(async (req, res) => {
@@ -884,6 +910,11 @@ export async function startLoopbackServer(options = {}) {
         const out = await handlers.notificationAction(await readJsonBody(req));
         sendJson(res, 200, out);
         broadcastSync('notifications');
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/notifications/test-os') {
+        const out = await handlers.testOsNotification(await readJsonBody(req));
+        sendJson(res, 200, out);
         return;
       }
       if (method === 'GET' && pathname === '/api/predict/overview') {
@@ -1128,6 +1159,7 @@ if (isMain) {
   app.api('/api/quota/resolve-anomaly', mutateAndBroadcast(loopback.handlers.resolveQuotaAnomaly, 'quota_anomaly'), 'POST');
   app.api('/api/tasks/feedback', mutateAndBroadcast(loopback.handlers.taskFeedback, 'task_feedback'), 'POST');
   app.api('/api/notifications/action', mutateAndBroadcast(loopback.handlers.notificationAction, 'notifications'), 'POST');
+  app.api('/api/notifications/test-os', async (data) => loopback.handlers.testOsNotification(data || {}), 'POST');
   app.api('/api/predict/overview', async (data) => loopback.handlers.predictOverview(data || {}), 'GET');
   app.api('/api/predict/simulate', async (data) => loopback.handlers.predictSimulate(data || {}), 'POST');
   app.api('/api/predict/test-refiner', async (data) => loopback.handlers.predictTestRefiner(data || {}), 'POST');

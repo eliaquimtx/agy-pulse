@@ -10229,6 +10229,12 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
       '          <span class="p-muted">Som e Não Perturbe (22:00–08:00)</span>' +
       '          <select class="p-select" id="set-soundPreset"><option value="soft">Chime suave · 50%</option><option value="double">Duplo · 55%</option><option value="chime">Sino · 50%</option><option value="glass">Cristal · 50%</option><option value="bong">Bong · 50%</option><option value="urgent">Urgente · 60%</option><option value="none">Silencioso</option></select>' +
       '        </div>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Notificações nativas do sistema (Windows / macOS)</span><input type="checkbox" id="set-notif-os-enabled" checked></label>' +
+      '        <label class="p-setting-row" style="font-size:12px"><span>Som nas notificações do sistema</span><input type="checkbox" id="set-notif-os-sound" checked></label>' +
+      '        <div class="p-setting-row" style="font-size:12px;padding-top:4px">' +
+      '          <span class="p-muted">Valide a entrega nativa do SO</span>' +
+      '          <button type="button" class="p-btn p-btn-xs" id="set-test-os-notif">Testar notificação do sistema</button>' +
+      '        </div>' +
       '      </div>' +
       '    </div>' +
       '  </section>' +
@@ -10861,6 +10867,8 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
         soundEnabled: soundPreset !== 'none',
         soundPreset: soundPreset,
         soundVolume: soundPreset === 'urgent' ? 0.6 : (soundPreset === 'double' ? 0.55 : 0.5),
+        osNotificationsEnabled: Boolean((root.querySelector('#set-notif-os-enabled') || {}).checked),
+        osSoundEnabled: Boolean((root.querySelector('#set-notif-os-sound') || {}).checked),
         categories: Object.assign({}, curNotif.categories || {}, {
           quotaLow: Boolean((root.querySelector('#set-notif-quota') || {}).checked),
           contextCompact: Boolean((root.querySelector('#set-notif-ctx') || {}).checked),
@@ -10935,7 +10943,7 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
       });
     };
     markDirty('_generalDirty', ['#set-themeMode', '#set-lambdaProfile', '#set-autoLaunchPopup', '#set-globalHotkey', '#set-inlineFooterMode']);
-    markDirty('_alertsDirty', ['#set-notif-quota', '#set-notif-ctx', '#set-notif-overkill', '#set-notif-anomaly', '#set-notif-stale', '#set-pred-runway', '#set-pred-surplus', '#set-pred-compact', '#set-pred-rework', '#set-pred-drift', '#set-pred-rotation', '#set-soundPreset']);
+    markDirty('_alertsDirty', ['#set-notif-quota', '#set-notif-ctx', '#set-notif-overkill', '#set-notif-anomaly', '#set-notif-stale', '#set-pred-runway', '#set-pred-surplus', '#set-pred-compact', '#set-pred-rework', '#set-pred-drift', '#set-pred-rotation', '#set-soundPreset', '#set-notif-os-enabled', '#set-notif-os-sound']);
     markDirty('_refinerDirty', ['#set-refiner-provider', '#set-refiner-model', '#set-refiner-effort', '#set-refiner-endpoint', '#set-refiner-apikey', '#set-refiner-apikey-env']);
 
     var provSel = root.querySelector('#set-refiner-provider');
@@ -11131,6 +11139,31 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
       });
     }
 
+    var testOsNotif = root.querySelector('#set-test-os-notif');
+    if (testOsNotif) {
+      testOsNotif.addEventListener('click', function () {
+        var preset = (root.querySelector('#set-soundPreset') || {}).value || 'double';
+        var vol = preset === 'urgent' ? 0.6 : (preset === 'double' ? 0.55 : 0.5);
+        var playSound = Boolean((root.querySelector('#set-notif-os-sound') || {}).checked) && preset !== 'none';
+        var apiPost = ctx.apiPost || function (u, b) {
+          return fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) }).then(function (r) { return r.json(); });
+        };
+        apiPost('/api/notifications/test-os', {
+          title: 'Agy Pulse',
+          body: 'Notificação nativa de teste do sistema operacional.',
+          soundPreset: preset,
+          soundVolume: vol,
+          playSound: playSound
+        }).then(function (res) {
+          if (ctx.showToast) {
+            ctx.showToast(res && res.ok ? 'Notificação nativa enviada.' : 'Não foi possível enviar notificação nativa.', res && res.ok ? 'ok' : 'warn');
+          }
+        }).catch(function () {
+          if (ctx.showToast) ctx.showToast('Falha ao testar notificação nativa.', 'warn');
+        });
+      });
+    }
+
     var listRefinerBtn = root.querySelector('#set-list-refiner-models');
     if (listRefinerBtn) {
       listRefinerBtn.addEventListener('click', function () {
@@ -11167,6 +11200,8 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
 
     if (!root._alertsDirty) {
       setVal('set-soundPreset', nCfg.soundPreset || 'soft');
+      setChk('set-notif-os-enabled', nCfg.osNotificationsEnabled !== false);
+      setChk('set-notif-os-sound', nCfg.osSoundEnabled !== false);
       var cats = nCfg.categories || {};
       setChk('set-notif-quota', cats.quotaLow !== false);
       setChk('set-notif-ctx', cats.contextCompact !== false);

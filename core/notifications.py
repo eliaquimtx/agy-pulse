@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from core.os_notify import dispatch_new_os_notifications
 from core.paths import get_notification_state_path
 from core.settings import DEFAULT_NOTIFICATION_SETTINGS, load_settings
 
@@ -50,6 +51,7 @@ def load_notification_state(settings_path: Path | None = None) -> dict[str, Any]
         "read": [],
         "custom": [],
         "history": [],
+        "os_notified_ids": [],
     }
     if not path.exists():
         return default_state
@@ -62,6 +64,7 @@ def load_notification_state(settings_path: Path | None = None) -> dict[str, Any]
             "read": [str(x) for x in raw.get("read", []) if x][-200:],
             "custom": [x for x in raw.get("custom", []) if isinstance(x, dict)][-20:],
             "history": [x for x in raw.get("history", []) if isinstance(x, dict)][-150:],
+            "os_notified_ids": [str(x) for x in raw.get("os_notified_ids", []) if x][-200:],
         }
     except (OSError, json.JSONDecodeError):
         return default_state
@@ -78,6 +81,7 @@ def save_notification_state(
         "read": [str(x) for x in state.get("read", []) if x][-200:],
         "custom": [x for x in state.get("custom", []) if isinstance(x, dict)][-20:],
         "history": [x for x in state.get("history", []) if isinstance(x, dict)][-150:],
+        "os_notified_ids": [str(x) for x in state.get("os_notified_ids", []) if x][-200:],
         "updatedAt": _now_utc_iso(),
     }
     fd, tmp_name = tempfile.mkstemp(prefix=".notif-", suffix=".tmp", dir=str(path.parent))
@@ -932,7 +936,13 @@ def build_notifications(
             history.append(rec)
             by_hist_id[iid] = rec
             history_changed = True
-    if history_changed:
+    os_dispatched = dispatch_new_os_notifications(
+        items,
+        {"notifications": notif_cfg},
+        persisted,
+        quiet_active=quiet_active,
+    )
+    if history_changed or os_dispatched:
         persisted["history"] = history[-150:]
         try:
             save_notification_state(persisted, settings_path=settings_path)

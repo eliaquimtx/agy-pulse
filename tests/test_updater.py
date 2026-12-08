@@ -171,3 +171,42 @@ def test_apply_update_rejects_zip_slip_and_invalid_archive(tmp_path: Path) -> No
     )
     assert res_missing["ok"] is False
     assert "plugin.json" in str(res_missing.get("error", "")).lower()
+
+
+def test_apply_update_rejects_untrusted_scheme_and_host(tmp_path: Path) -> None:
+    plugin_root = tmp_path / "plugin"
+    plugin_root.mkdir()
+    (plugin_root / "plugin.json").write_text(
+        json.dumps({"name": "agy-pulse", "version": "1.0.0", "repository": "eliaquimtx/agy-pulse"}),
+        encoding="utf-8",
+    )
+
+    res_file = updater.apply_release_update(zip_url="file:///etc/passwd", plugin_root=plugin_root)
+    assert res_file["ok"] is False
+    assert "scheme" in str(res_file.get("error", "")).lower()
+
+    res_host = updater.apply_release_update(zip_url="https://evil.example.com/release.zip", plugin_root=plugin_root)
+    assert res_host["ok"] is False
+    assert "host" in str(res_host.get("error", "")).lower()
+
+
+def test_offline_error_uses_short_negative_cache(tmp_path: Path) -> None:
+    plugin_root = tmp_path / "plugin"
+    plugin_root.mkdir()
+    (plugin_root / "plugin.json").write_text(
+        json.dumps({"name": "agy-pulse", "version": "1.0.0", "repository": "eliaquimtx/agy-pulse"}),
+        encoding="utf-8",
+    )
+    state_path = tmp_path / "update_state.json"
+    calls = 0
+
+    def failing_fetcher(url: str, headers: dict[str, str], timeout: float) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        raise OSError("offline")
+
+    first = updater.get_update_status(force=False, plugin_root=plugin_root, state_path=state_path, fetcher=failing_fetcher)
+    second = updater.get_update_status(force=False, plugin_root=plugin_root, state_path=state_path, fetcher=failing_fetcher)
+    assert first["ok"] is False and first["cached"] is False
+    assert second["ok"] is False and second["cached"] is True
+    assert calls == 1

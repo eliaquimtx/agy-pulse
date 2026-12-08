@@ -19,13 +19,13 @@ def _seed_temp_db(db_path: Path) -> None:
         conn.execute(
             """
             INSERT INTO accounts (id, label, color_token, is_active, created_at)
-            VALUES ('acc-eliaquim', 'eliaquim@gmail.com', 'blue', 1, '2026-12-01T00:00:00Z')
+            VALUES ('acc-alice', 'alice@example.com', 'blue', 1, '2026-12-01T00:00:00Z')
             """
         )
         conn.execute(
             """
             INSERT INTO sessions (conversation_id, account_id, repo_name, is_subagent, last_active_at)
-            VALUES ('conv-1', 'acc-eliaquim', 'secret-corp', 0, '2026-12-01T10:02:00Z')
+            VALUES ('conv-1', 'acc-alice', 'secret-corp', 0, '2026-12-01T10:02:00Z')
             """
         )
         for i in range(15):
@@ -39,7 +39,7 @@ def _seed_temp_db(db_path: Path) -> None:
                     usd_equivalent, subagent_usd_equivalent,
                     quota_pct_delta, inference_calls, duration_sec
                 ) VALUES (
-                    'conv-1', ?, 'acc-eliaquim', 'secret-corp',
+                    'conv-1', ?, 'acc-alice', 'secret-corp',
                     'code_edit', 'backend_logic', 'T2', 'gemini-4-neon-low',
                     'my secret password for secret-corp', '2026-12-01T10:00:00Z', '2026-12-01T10:02:00Z',
                     4000, 1200, 2000,
@@ -87,7 +87,7 @@ def test_export_priors_strips_all_pii_and_damps_weights(tmp_path: Path) -> None:
 
     assert out_path.exists()
     raw = out_path.read_text(encoding="utf-8")
-    for forbidden in ("secret-corp", "password", "eliaquim", "acc-eliaquim", "C:\\Users\\"):
+    for forbidden in ("secret-corp", "password", "alice@example.com", "acc-alice", "C:\\Users\\"):
         assert forbidden.lower() not in raw.lower()
 
     assert priors.validate_priors_payload(payload) == []

@@ -196,9 +196,15 @@ def dispatch_new_os_notifications(
         nid = str(item.get("id") or "").strip()
         if not nid or nid in seen_set:
             continue
-        # Only dispatch toast-eligible or warn/critical active items
-        is_toast = bool(item.get("toast", False))
-        if not is_toast:
+        if item.get("suppress_toast") or item.get("read") or item.get("dismissed"):
+            continue
+        # Dispatch items explicitly marked toast=True, or active warning/critical items (unless toast=False)
+        toast_flag = item.get("toast")
+        severity = str(item.get("severity") or "").strip().lower()
+        is_eligible = (toast_flag is True) or (
+            toast_flag is not False and severity in ("warning", "warn", "critical", "error")
+        )
+        if not is_eligible:
             continue
         title = str(item.get("title") or "Agy Pulse")
         body = str(item.get("body") or item.get("message") or "")

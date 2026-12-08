@@ -127,3 +127,27 @@ def test_dispatch_deduplicates_and_respects_quiet_hours_and_toggle(monkeypatch: 
     dispatched_2 = os_notify.dispatch_new_os_notifications(notifications, cfg, state, quiet_active=False)
     assert dispatched_2 == []
     assert len(sent) == 2
+
+
+def test_dispatch_handles_real_build_notifications_without_toast_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[str] = []
+
+    def fake_send(title: str, body: str, **kwargs):  # type: ignore[no-untyped-def]
+        sent.append(title)
+        return {"ok": True}
+
+    monkeypatch.setattr(os_notify, "send_os_notification", fake_send)
+
+    notifications = [
+        {"id": "w-1", "title": "Quota warning", "body": "20% left", "severity": "warning", "read": False},
+        {"id": "c-1", "title": "Quota critical", "body": "0% left", "severity": "critical", "read": False},
+        {"id": "i-1", "title": "Info card", "body": "FYI", "severity": "info", "read": False},
+        {"id": "r-1", "title": "Already read", "body": "Done", "severity": "critical", "read": True},
+        {"id": "s-1", "title": "Suppressed", "body": "Throttled", "severity": "warning", "suppress_toast": True},
+    ]
+    cfg = {"notifications": {"osNotificationsEnabled": True, "osSoundEnabled": True}}
+    state: dict[str, object] = {}
+
+    dispatched = os_notify.dispatch_new_os_notifications(notifications, cfg, state, quiet_active=False)
+    assert dispatched == ["w-1", "c-1"]
+    assert sent == ["Quota warning", "Quota critical"]

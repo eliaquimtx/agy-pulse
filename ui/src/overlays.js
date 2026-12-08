@@ -449,7 +449,12 @@
     stack.appendChild(toast);
 
     const soundCfg = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
-    if (item.playSound && !(ctx.state && ctx.state.notifications && ctx.state.notifications.quiet_active)) {
+    const osSoundHandlesAudio = soundCfg.osNotificationsEnabled !== false && soundCfg.osSoundEnabled !== false;
+    if (
+      item.playSound
+      && !osSoundHandlesAudio
+      && !(ctx.state && ctx.state.notifications && ctx.state.notifications.quiet_active)
+    ) {
       core.playNotificationSound(soundCfg.soundPreset || 'soft', soundCfg.soundVolume);
     }
     const defaultDuration = hasAction ? 6500 : 4200;

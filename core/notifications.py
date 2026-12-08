@@ -936,12 +936,18 @@ def build_notifications(
             history.append(rec)
             by_hist_id[iid] = rec
             history_changed = True
-    os_dispatched = dispatch_new_os_notifications(
-        items,
-        {"notifications": notif_cfg},
-        persisted,
-        quiet_active=quiet_active,
-    )
+    os_dispatched: list[str] = []
+    if (
+        enabled
+        and not os.environ.get("PYTEST_CURRENT_TEST")
+        and os.environ.get("AGY_PULSE_DISABLE_OS_NOTIFY") != "1"
+    ):
+        os_dispatched = dispatch_new_os_notifications(
+            items,
+            {"notifications": notif_cfg},
+            persisted,
+            quiet_active=quiet_active,
+        )
     if history_changed or os_dispatched:
         persisted["history"] = history[-150:]
         try:

@@ -9148,9 +9148,11 @@
         var preset = (root.querySelector('#set-soundPreset') || {}).value || 'double';
         var vol = preset === 'urgent' ? 0.6 : (preset === 'double' ? 0.55 : 0.5);
         var playSound = Boolean((root.querySelector('#set-notif-os-sound') || {}).checked) && preset !== 'none';
-        var apiPost = ctx.apiPost || function (u, b) {
-          return fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) }).then(function (r) { return r.json(); });
-        };
+        var apiPost = (ctx.transport && typeof ctx.transport.post === 'function')
+          ? function (u, b) { return ctx.transport.post(u, b); }
+          : (ctx.apiPost || function (u, b) {
+            return fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) }).then(function (r) { return r.json(); });
+          });
         apiPost('/api/notifications/test-os', {
           title: 'Agy Pulse',
           body: 'Notificação nativa de teste do sistema operacional.',
@@ -9846,7 +9848,12 @@
     stack.appendChild(toast);
 
     const soundCfg = (ctx.state && ctx.state.settings && ctx.state.settings.notifications) || {};
-    if (item.playSound && !(ctx.state && ctx.state.notifications && ctx.state.notifications.quiet_active)) {
+    const osSoundHandlesAudio = soundCfg.osNotificationsEnabled !== false && soundCfg.osSoundEnabled !== false;
+    if (
+      item.playSound
+      && !osSoundHandlesAudio
+      && !(ctx.state && ctx.state.notifications && ctx.state.notifications.quiet_active)
+    ) {
       core.playNotificationSound(soundCfg.soundPreset || 'soft', soundCfg.soundVolume);
     }
     const defaultDuration = hasAction ? 6500 : 4200;

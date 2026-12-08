@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     tag = f"v{version}"
 
     print("\n[prepare_release] All gates passed. Next steps to publish:")
-    print(f"  git add -A && git commit -m \"chore(release): prepare {tag}\"")
+    print(f"  git add plugin.json assets/priors.json && git commit -m \"chore(release): prepare {tag}\"")
     print(f"  git tag {tag}")
     print(f"  git push origin HEAD --tags")
     print(f"  gh release create {tag} --repo {repo} --title \"Agy Pulse {tag}\" --generate-notes")

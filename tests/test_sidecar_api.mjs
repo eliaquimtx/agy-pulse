@@ -220,5 +220,15 @@ test('sidecar loopback API serves global state and persists mutations', async (t
   const snoozeData = await snoozeRes.json();
   assert.equal(snoozeData.ok, true);
 
+  // 13. Verify bundled CC0 audio serving and path allowlist
+  const wavRes = await fetch(`${srv.url}/assets/sounds/double.wav`);
+  assert.equal(wavRes.status, 200, 'GET /assets/sounds/double.wav should return 200');
+  assert.ok(String(wavRes.headers.get('content-type') || '').includes('audio/wav'));
+  const wavBuf = await wavRes.arrayBuffer();
+  assert.ok(wavBuf.byteLength > 1000, 'double.wav should return non-empty WAV payload');
+
+  const badWavRes = await fetch(`${srv.url}/assets/sounds/nonexistent.wav`);
+  assert.equal(badWavRes.status, 404, 'non-allowlisted sound must return 404');
+
   sseAc.abort();
 });

@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import shutil
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from datetime import datetime, timezone
@@ -16,8 +18,18 @@ from typing import Any, Callable
 from core import paths
 
 CACHE_TTL_SECONDS = 6 * 3600
+ERROR_CACHE_TTL_SECONDS = 900
 REQUEST_TIMEOUT_SECONDS = 4.0
 DEFAULT_REPO = "eliaquimtx/agy-pulse"
+ALLOWED_DOWNLOAD_HOSTS = frozenset(
+    {
+        "api.github.com",
+        "github.com",
+        "codeload.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    }
+)
 
 ALLOWLIST_FILES = frozenset(
     {
@@ -85,7 +97,16 @@ def _default_fetcher(url: str, headers: dict[str, str], timeout: float) -> dict[
         return parsed
 
 
+def _validate_download_url(url: str, *, require_github_host: bool = True) -> None:
+    parsed = urllib.parse.urlparse(str(url or "").strip())
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError(f"unsupported_download_scheme: {parsed.scheme or 'missing'}")
+    if require_github_host and parsed.hostname.lower() not in ALLOWED_DOWNLOAD_HOSTS:
+        raise ValueError(f"untrusted_download_host: {parsed.hostname}")
+
+
 def _default_downloader(url: str, headers: dict[str, str], timeout: float) -> bytes:
+    _validate_download_url(url, require_github_host=True)
     req = urllib.request.Request(url, headers=headers, method="GET")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
@@ -126,9 +147,12 @@ def get_update_status(
     cached = _load_state(spath)
     if not force and cached:
         checked_at = float(cached.get("checked_at_ts") or 0.0)
-        if now_ts - checked_at < CACHE_TTL_SECONDS and cached.get("repo") == repo:
+        ttl = CACHE_TTL_SECONDS if bool(cached.get("ok", True)) else ERROR_CACHE_TTL_SECONDS
+        if now_ts - checked_at < ttl and cached.get("repo") == repo:
             latest = str(cached.get("latest_version") or current_version)
-            update_available = parse_semver(latest) > parse_semver(current_version)
+            update_available = bool(cached.get("ok", True)) and (
+                parse_semver(latest) > parse_semver(current_version)
+            )
             return {
                 "ok": bool(cached.get("ok", True)),
                 "cached": True,
@@ -155,7 +179,7 @@ def get_update_status(
     try:
         release = fetch_fn(url, headers, REQUEST_TIMEOUT_SECONDS)
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
-        return {
+        err_result: dict[str, Any] = {
             "ok": False,
             "cached": False,
             "repo": repo,
@@ -169,6 +193,8 @@ def get_update_status(
             "checked_at": checked_iso,
             "error": "offline",
         }
+        _save_state(spath, {**err_result, "checked_at_ts": now_ts})
+        return err_result
 
     tag_name = str(release.get("tag_name") or "").strip()
     latest_version = tag_name.lstrip("vV") if tag_name else current_version
@@ -238,6 +264,11 @@ def apply_release_update(
         target_url = str(status.get("zip_url") or "").strip()
         if not target_url:
             return {"ok": False, "error": "missing_zip_url"}
+
+    try:
+        _validate_download_url(target_url, require_github_host=(downloader is None))
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
 
     headers = {
         "Accept": "application/vnd.github+json",
@@ -315,6 +346,11 @@ def apply_release_update(
                     return {"ok": False, "error": f"unsafe_destination: {dest}"}
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(staged, dest)
+                if os.name != "nt" and rel_parts[0] == "scripts" and dest.suffix in (".sh", ".mjs"):
+                    try:
+                        os.chmod(dest, 0o755)
+                    except OSError:
+                        pass
                 updated_count += 1
 
     return {

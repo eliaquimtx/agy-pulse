@@ -55,6 +55,6 @@ ln -sfn "$VENV_DIR" "$TARGET_DIR/.venv"
 date -u +"%Y-%m-%dT%H:%M:%SZ" > "$MARKER_FILE"
 
 echo "[agy-pulse] Initializing local telemetry database..."
-"$VENV_PY" -c "import sys; sys.path.insert(0, '$REPO_ROOT'); from core.db import init_db; init_db()"
+"$VENV_PY" -c "import sys; sys.path.insert(0, sys.argv[1]); from core.db import init_db; init_db()" "$REPO_ROOT"
 
 echo "[agy-pulse] Install complete. Restart Antigravity to load the plugin."

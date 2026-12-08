@@ -62,13 +62,11 @@ def test_tracked_files_contain_no_personal_paths_emails_or_tokens() -> None:
         encoding="utf-8",
     )
     forbidden_literals = (
-        "C:\\Users\\eliaq",
-        "C:/Users/eliaq",
-        "/Users/eliaq",
-        "rafaela",
         "@gmail.com",
     )
     forbidden_patterns = (
+        ("win_user_path", re.compile(r"[A-Za-z]:[\\/]Users[\\/](?!<|user\b|username\b|youruser\b|example\b)[A-Za-z0-9._-]+", re.I)),
+        ("mac_user_path", re.compile(r"/Users/(?!<|user\b|username\b|youruser\b|example\b)[A-Za-z0-9._-]+")),
         ("dpapi_blob", re.compile(r"dpapi:[A-Za-z0-9+/=]{16,}")),
         ("google_api_key", re.compile(r"AIza[0-9A-Za-z_-]{20,}")),
         ("oauth_token", re.compile(r"AQ\.A[0-9A-Za-z_-]{16,}")),

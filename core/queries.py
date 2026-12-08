@@ -11,7 +11,7 @@ _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
-from core import accounts, bandit, db, insights, intent, notifications, predictor, pricing, quota, settings, taxonomy, transcript, updater
+from core import accounts, bandit, db, insights, intent, notifications, os_notify, predictor, pricing, quota, settings, taxonomy, transcript, updater
 
 
 def _infer_pool(model_id: str) -> str:
@@ -2487,6 +2487,14 @@ def _dispatch_query(cmd: str, payload: dict[str, object]) -> object:
     if cmd == "update-apply":
         zip_url = str(payload.get("zip_url") or payload.get("zipUrl") or "").strip() or None
         return updater.apply_release_update(zip_url=zip_url)
+    if cmd == "test-os-notify":
+        return os_notify.send_os_notification(
+            str(payload.get("title") or "Agy Pulse"),
+            str(payload.get("body") or "Notificação nativa de teste do sistema operacional."),
+            sound_preset=str(payload.get("soundPreset") or payload.get("sound_preset") or "double"),
+            sound_volume=float(payload.get("soundVolume") if payload.get("soundVolume") is not None else payload.get("sound_volume", 0.55)),
+            play_sound=(payload.get("playSound") is not False and payload.get("play_sound") is not False),
+        )
     raise ValueError(f"Unknown command: {cmd}")
 
 

@@ -304,10 +304,10 @@ class TestAccountsAndQuota(unittest.TestCase):
 
             # 6. Renaming an account via handle_upsert_account preserves color_token & plan_tier
             res = queries.handle_upsert_account(
-                {"account_id": "acc-1", "label": "Eliaquim Pro"},
+                {"account_id": "acc-1", "label": "Primary Pro"},
                 db_path=db_path,
             )
-            self.assertEqual(res["account"]["label"], "Eliaquim Pro")
+            self.assertEqual(res["account"]["label"], "Primary Pro")
             self.assertTrue(bool(res["account"]["color_token"]))
             self.assertTrue(bool(res["account"]["plan_tier"]))
 

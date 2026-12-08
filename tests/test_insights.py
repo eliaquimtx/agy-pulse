@@ -5,8 +5,8 @@ def test_insights_detects_overkill_context_runway_and_idle_pool():
     state = {
         "active_account_id": "acc-1",
         "accounts": [
-            {"id": "acc-1", "name": "Rafaela"},
-            {"id": "acc-2", "name": "Eliaquim"},
+            {"id": "acc-1", "name": "Account Alpha"},
+            {"id": "acc-2", "name": "Account Beta"},
         ],
         "live_quota": [
             {

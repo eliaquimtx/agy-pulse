@@ -1243,15 +1243,16 @@
     }
   }
 
-  function playNotificationSound(preset, volume) {
-    if (!preset || preset === 'none' || preset === 'mute') return;
+  const SOUND_PRESETS = ['soft', 'chime', 'double', 'glass', 'bong', 'urgent', 'none'];
+  const SOUND_ASSET_SET = { soft: 1, chime: 1, double: 1, glass: 1, bong: 1, urgent: 1 };
+
+  function _playWebAudioFallback(preset, vol) {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
     try {
       const ctx = new AudioCtx();
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      const vol = Math.min(1, Math.max(0.02, Number(volume ?? 0.35)));
       const now = ctx.currentTime;
       osc.type = preset === 'urgent' ? 'triangle' : 'sine';
       if (preset === 'soft' || preset === 'chime') {
@@ -1274,6 +1275,26 @@
         try { ctx.close(); } catch (_) {}
       }, 350);
     } catch (_) {}
+  }
+
+  function playNotificationSound(preset, volume) {
+    if (!preset || preset === 'none' || preset === 'mute') return;
+    const safePreset = SOUND_ASSET_SET[preset] ? preset : 'double';
+    const vol = Math.min(1, Math.max(0.02, Number(volume ?? 0.35)));
+    if (typeof Audio === 'function') {
+      try {
+        const audio = new Audio('/assets/sounds/' + safePreset + '.wav');
+        audio.volume = vol;
+        const p = audio.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            _playWebAudioFallback(safePreset, vol);
+          });
+        }
+        return;
+      } catch (_) {}
+    }
+    _playWebAudioFallback(safePreset, vol);
   }
 
   function applyThemePreference(mode, hostTheme) {
@@ -1762,6 +1783,7 @@
     fmtResetDuration,
     fmtResetTarget,
     fmtSpDateTime,
+    SOUND_PRESETS,
     playNotificationSound,
     applyThemePreference,
     accountLabel,
@@ -8193,7 +8215,7 @@
       '        <label class="p-setting-row" style="font-size:12px"><span>Rotação recomendada entre contas</span><input type="checkbox" id="set-pred-rotation" data-v2-alert="accountRotation" checked></label>' +
       '        <div class="p-setting-row" style="font-size:12px;padding-top:4px">' +
       '          <span class="p-muted">Som e Não Perturbe (22:00–08:00)</span>' +
-      '          <select class="p-select" id="set-soundPreset"><option value="soft">Chime suave · 50%</option><option value="double">Duplo · 55%</option><option value="chime">Sino · 50%</option><option value="none">Silencioso</option></select>' +
+      '          <select class="p-select" id="set-soundPreset"><option value="soft">Chime suave · 50%</option><option value="double">Duplo · 55%</option><option value="chime">Sino · 50%</option><option value="glass">Cristal · 50%</option><option value="bong">Bong · 50%</option><option value="urgent">Urgente · 60%</option><option value="none">Silencioso</option></select>' +
       '        </div>' +
       '      </div>' +
       '    </div>' +
@@ -8826,7 +8848,7 @@
       notifications: Object.assign({}, curNotif, {
         soundEnabled: soundPreset !== 'none',
         soundPreset: soundPreset,
-        soundVolume: soundPreset === 'double' ? 0.55 : 0.5,
+        soundVolume: soundPreset === 'urgent' ? 0.6 : (soundPreset === 'double' ? 0.55 : 0.5),
         categories: Object.assign({}, curNotif.categories || {}, {
           quotaLow: Boolean((root.querySelector('#set-notif-quota') || {}).checked),
           contextCompact: Boolean((root.querySelector('#set-notif-ctx') || {}).checked),
@@ -9076,11 +9098,22 @@
       });
     }
 
+    var soundPresetSelect = root.querySelector('#set-soundPreset');
+    if (soundPresetSelect) {
+      soundPresetSelect.addEventListener('change', function () {
+        var preset = soundPresetSelect.value || 'soft';
+        if (preset !== 'none') {
+          var vol = preset === 'urgent' ? 0.6 : (preset === 'double' ? 0.55 : 0.5);
+          core.playNotificationSound(preset, vol);
+        }
+      });
+    }
+
     var testSound = root.querySelector('#set-test-sound');
     if (testSound) {
       testSound.addEventListener('click', function () {
         var preset = (root.querySelector('#set-soundPreset') || {}).value || 'soft';
-        var vol = preset === 'double' ? 0.55 : 0.5;
+        var vol = preset === 'urgent' ? 0.6 : (preset === 'double' ? 0.55 : 0.5);
         core.playNotificationSound(preset, vol);
         if (ctx.showToast) ctx.showToast({ title: 'Alerta de teste', body: 'Este é o estilo visual dos cards flutuantes.', tone: 'pred' });
       });

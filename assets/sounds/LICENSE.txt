@@ -1,0 +1,20 @@
+Agy Pulse Notification Sound Pack
+=================================
+
+License: CC0 1.0 Universal (Public Domain Dedication)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Provenance:
+All audio files in this directory are sourced from Kenney.nl "Interface Sounds"
+via https://github.com/Calinou/kenney-interface-sounds (CC0 1.0 Universal).
+
+File Mapping:
+- soft.wav   <- drop_003.wav
+- chime.wav  <- confirmation_002.wav
+- double.wav <- confirmation_001.wav
+- glass.wav  <- glass_001.wav
+- bong.wav   <- bong_001.wav
+- urgent.wav <- error_006.wav
+
+To the extent possible under law, the author(s) have waived all copyright and
+related or neighboring rights to these audio assets.

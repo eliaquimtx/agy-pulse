@@ -692,6 +692,16 @@ export async function startLoopbackServer(options = {}) {
         serveStaticFile(res, join(PLUGIN_ROOT, 'assets', 'agy_pulse.ico'), 'image/x-icon');
         return;
       }
+      if (method === 'GET' && pathname.startsWith('/assets/sounds/')) {
+        const rawName = pathname.slice('/assets/sounds/'.length);
+        const ALLOWED_SOUNDS = new Set(['soft.wav', 'chime.wav', 'double.wav', 'glass.wav', 'bong.wav', 'urgent.wav']);
+        if (!ALLOWED_SOUNDS.has(rawName)) {
+          sendJson(res, 404, { ok: false, error: 'sound_not_found' });
+          return;
+        }
+        serveStaticFile(res, join(PLUGIN_ROOT, 'assets', 'sounds', rawName), 'audio/wav');
+        return;
+      }
       if (method === 'GET' && pathname === '/preload.js') {
         res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end('// loopback preload stub\n');

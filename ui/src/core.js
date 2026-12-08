@@ -133,15 +133,16 @@
     }
   }
 
-  function playNotificationSound(preset, volume) {
-    if (!preset || preset === 'none' || preset === 'mute') return;
+  const SOUND_PRESETS = ['soft', 'chime', 'double', 'glass', 'bong', 'urgent', 'none'];
+  const SOUND_ASSET_SET = { soft: 1, chime: 1, double: 1, glass: 1, bong: 1, urgent: 1 };
+
+  function _playWebAudioFallback(preset, vol) {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
     try {
       const ctx = new AudioCtx();
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      const vol = Math.min(1, Math.max(0.02, Number(volume ?? 0.35)));
       const now = ctx.currentTime;
       osc.type = preset === 'urgent' ? 'triangle' : 'sine';
       if (preset === 'soft' || preset === 'chime') {
@@ -164,6 +165,26 @@
         try { ctx.close(); } catch (_) {}
       }, 350);
     } catch (_) {}
+  }
+
+  function playNotificationSound(preset, volume) {
+    if (!preset || preset === 'none' || preset === 'mute') return;
+    const safePreset = SOUND_ASSET_SET[preset] ? preset : 'double';
+    const vol = Math.min(1, Math.max(0.02, Number(volume ?? 0.35)));
+    if (typeof Audio === 'function') {
+      try {
+        const audio = new Audio('/assets/sounds/' + safePreset + '.wav');
+        audio.volume = vol;
+        const p = audio.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            _playWebAudioFallback(safePreset, vol);
+          });
+        }
+        return;
+      } catch (_) {}
+    }
+    _playWebAudioFallback(safePreset, vol);
   }
 
   function applyThemePreference(mode, hostTheme) {
@@ -652,6 +673,7 @@
     fmtResetDuration,
     fmtResetTarget,
     fmtSpDateTime,
+    SOUND_PRESETS,
     playNotificationSound,
     applyThemePreference,
     accountLabel,

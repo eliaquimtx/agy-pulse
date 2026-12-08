@@ -414,16 +414,33 @@
     return n < 0.1 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)}`;
   }
 
+  function _updatePriceSyncHeader(ctx) {
+    const root = ctx.root;
+    if (!root) return;
+    const ps = ctx.state._priceSync || { items: [], selected: {}, scope: 'antigravity', provider: 'all' };
+    const cnt = root.querySelector('#price-sync-count');
+    const applyBtn = root.querySelector('#price-sync-apply-btn');
+    const scopeItems = ps.items.filter((it) => (ps.scope === 'all' ? true : Boolean(it._inAgy)));
+    const visible = scopeItems.filter((it) => (ps.provider === 'all' ? true : it._prov === ps.provider));
+    const selectedIds = Object.keys(ps.selected).filter((k) => ps.selected[k]);
+    ctx.state.pendingPriceUpdates = ps.items.filter((it) => Boolean(ps.selected[it._key]));
+    if (cnt) cnt.textContent = `${visible.length} visíveis · ${selectedIds.length} selecionados`;
+    if (applyBtn) {
+      applyBtn.disabled = selectedIds.length === 0;
+      applyBtn.textContent = selectedIds.length > 0 ? `Confirmar e aplicar (${selectedIds.length})` : 'Confirmar e aplicar';
+    }
+    return { scopeItems, visible, selectedIds };
+  }
+
   function _renderPriceSyncList(ctx) {
     const root = ctx.root;
     const core = ns.core;
     if (!root) return;
     const ps = ctx.state._priceSync || { items: [], selected: {}, scope: 'antigravity', provider: 'all' };
     const body = root.querySelector('#price-sync-body');
-    const cnt = root.querySelector('#price-sync-count');
-    const applyBtn = root.querySelector('#price-sync-apply-btn');
-
-    const scopeItems = ps.items.filter((it) => (ps.scope === 'all' ? true : Boolean(it._inAgy)));
+    const summary = _updatePriceSyncHeader(ctx);
+    const scopeItems = summary.scopeItems;
+    const visible = summary.visible;
     const provCounts = { all: scopeItems.length, google: 0, anthropic: 0, openai: 0 };
     scopeItems.forEach((it) => {
       if (provCounts[it._prov] !== undefined) provCounts[it._prov] += 1;
@@ -442,16 +459,6 @@
       const baseLbl = pk === 'all' ? 'Todos' : (_PS_PROVIDER_LABELS[pk] || pk);
       b.textContent = `${baseLbl} (${provCounts[pk] || 0})`;
     });
-
-    const visible = scopeItems.filter((it) => (ps.provider === 'all' ? true : it._prov === ps.provider));
-    const selectedIds = Object.keys(ps.selected).filter((k) => ps.selected[k]);
-    ctx.state.pendingPriceUpdates = ps.items.filter((it) => Boolean(ps.selected[it._key]));
-
-    if (cnt) cnt.textContent = `${visible.length} visíveis · ${selectedIds.length} selecionados`;
-    if (applyBtn) {
-      applyBtn.disabled = selectedIds.length === 0;
-      applyBtn.textContent = selectedIds.length > 0 ? `Confirmar e aplicar (${selectedIds.length})` : 'Confirmar e aplicar';
-    }
 
     if (!body) return;
     if (!visible.length) {
@@ -1025,13 +1032,19 @@
           const inProv = ps.provider === 'all' || it._prov === ps.provider;
           if (inScope && inProv) ps.selected[it._key] = true;
         });
-        _renderPriceSyncList(ctx);
+        root.querySelectorAll('#price-sync-body [data-ps-check]').forEach((chk) => {
+          chk.checked = true;
+        });
+        _updatePriceSyncHeader(ctx);
         return;
       }
 
       if (ev.target.closest('#price-sync-clear-sel') && ctx.state && ctx.state._priceSync) {
         ctx.state._priceSync.selected = {};
-        _renderPriceSyncList(ctx);
+        root.querySelectorAll('#price-sync-body [data-ps-check]').forEach((chk) => {
+          chk.checked = false;
+        });
+        _updatePriceSyncHeader(ctx);
         return;
       }
 
@@ -1048,6 +1061,10 @@
         btn.disabled = true;
         try {
           await ctx.transport.applyPriceSync(chosen);
+          if (ctx.state) {
+            ctx.state._modelMatrixDirty = true;
+            ctx.state._modelMatrixRenderSig = '';
+          }
           _close(root, 'price-sync-modal');
           showToast(ctx, { title: 'Preços sincronizados', body: `${chosen.length} modelo(s) atualizados no catálogo.`, tone: 'ok' });
           if (ctx.refresh) await ctx.refresh();
@@ -1072,7 +1089,7 @@
       const psChk = ev.target && ev.target.getAttribute && ev.target.getAttribute('data-ps-check');
       if (psChk && ctx.state && ctx.state._priceSync) {
         ctx.state._priceSync.selected[psChk] = Boolean(ev.target.checked);
-        _renderPriceSyncList(ctx);
+        _updatePriceSyncHeader(ctx);
         return;
       }
       const id = ev.target && ev.target.id;

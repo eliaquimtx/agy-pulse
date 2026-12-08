@@ -370,10 +370,10 @@
 
             <div class="p-row-between" style="flex-wrap:wrap;gap:8px">
               <div class="p-seg" role="group" aria-label="Filtro de status da matriz">
-                <button type="button" class="p-seg-btn active is-active" data-matrix-filter="active">Ativos</button>
-                <button type="button" class="p-seg-btn" data-matrix-filter="pareto">Pareto-dominados</button>
-                <button type="button" class="p-seg-btn" data-matrix-filter="restricted">Pool restrito</button>
-                <button type="button" class="p-seg-btn" data-matrix-filter="legacy">Sunset / Legado</button>
+                <button type="button" class="p-seg-btn active is-active" data-matrix-filter="active" data-tip="matrix_tab_active">Ativos<span class="p-tip-i" aria-hidden="true">i</span></button>
+                <button type="button" class="p-seg-btn" data-matrix-filter="pareto" data-tip="matrix_tab_pareto">Pareto-dominados<span class="p-tip-i" aria-hidden="true">i</span></button>
+                <button type="button" class="p-seg-btn" data-matrix-filter="restricted" data-tip="matrix_tab_restricted">Pool restrito<span class="p-tip-i" aria-hidden="true">i</span></button>
+                <button type="button" class="p-seg-btn" data-matrix-filter="legacy" data-tip="matrix_tab_legacy">Sunset / Legado<span class="p-tip-i" aria-hidden="true">i</span></button>
               </div>
               <span id="matrix-models-count" class="p-subtle tabular" style="font-size:12px">—</span>
             </div>
@@ -382,13 +382,13 @@
               <table class="p-table">
                 <thead>
                   <tr>
-                    <th>Modelo / Família</th>
-                    <th data-tt="th_matrix_prior">Tier / Pool</th>
-                    <th data-tt="th_matrix_cost">Preço API (In / Out)</th>
-                    <th data-tt="th_matrix_aa">II / Custo tarefa</th>
-                    <th data-tt="th_matrix_real">Desempenho Real</th>
-                    <th>Teto Seguro</th>
-                    <th data-tt="th_matrix_status">Status</th>
+                    <th class="p-th-tip" data-tip="th_matrix_model" tabindex="0"><span class="p-th-tip-in">Modelo / Família<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                    <th class="p-th-tip" data-tip="th_matrix_prior" tabindex="0"><span class="p-th-tip-in">Tier / Pool<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                    <th class="p-th-tip" data-tip="th_matrix_cost" tabindex="0"><span class="p-th-tip-in">Preço API (In / Out)<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                    <th class="p-th-tip" data-tip="th_matrix_aa" tabindex="0"><span class="p-th-tip-in">II / Custo tarefa<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                    <th class="p-th-tip" data-tip="th_matrix_real" tabindex="0"><span class="p-th-tip-in">Desempenho Real<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                    <th class="p-th-tip" data-tip="th_matrix_ceiling" tabindex="0"><span class="p-th-tip-in">Teto Seguro<span class="p-tip-i" aria-hidden="true">i</span></span></th>
+                    <th class="p-th-tip" data-tip="th_matrix_status" tabindex="0"><span class="p-th-tip-in">Status<span class="p-tip-i" aria-hidden="true">i</span></span></th>
                   </tr>
                 </thead>
                 <tbody id="matrix-models-tbody">
@@ -441,7 +441,9 @@
       if (ctx.state.modelMatrixData) {
         _renderModelMatrix(ctx, root, ctx.state.modelMatrixData);
       }
-      _loadModelMatrix(ctx, root, { force: Boolean(options.force || options.fromRender) });
+      if (!ctx.state._modelMatrixLoaded || ctx.state._modelMatrixDirty || options.force) {
+        _loadModelMatrix(ctx, root, { force: Boolean(options.force) });
+      }
     }
     if (target === 'ai_history') {
       if (ctx.state._aiHistoryLoaded && ctx.state.aiHistory) {
@@ -453,6 +455,36 @@
         }
       }
     }
+  }
+
+  function _matrixRenderSignature(data, filterKey, searchQ) {
+    const d = data || {};
+    const h = d.health || {};
+    const aa = d.aa_status || {};
+    const models = Array.isArray(d.models) ? d.models : [];
+    const tc = d.tiers_comparison || {};
+    return JSON.stringify([
+      filterKey || 'active',
+      searchQ || '',
+      d.source || h.source || '',
+      h.last_verified || '',
+      Boolean(h.ttl_expired || h.needs_attention),
+      Boolean(aa.ok),
+      Number(aa.model_count || 0),
+      Boolean(aa.has_saved_key),
+      models.length,
+      models.map((m) => [
+        m.model_id,
+        m.tier,
+        m.input_per_1m,
+        m.output_per_1m,
+        m.status,
+        Boolean(m.pareto_dominated),
+        m.benchmarks && m.benchmarks.intelligence_index,
+        m.empirical && m.empirical.tasks_observed,
+      ]),
+      Object.keys(tc).map((k) => [k, tc[k] && tc[k].primary, tc[k] && tc[k].bandit_divergences && tc[k].bandit_divergences.length]),
+    ]);
   }
 
   async function _loadModelMatrix(ctx, root, opts) {
@@ -467,13 +499,15 @@
       .then((data) => {
         if (data && typeof data === 'object') {
           ctx.state.modelMatrixData = data;
-          _renderModelMatrix(ctx, root, data);
+          ctx.state._modelMatrixLoaded = true;
+          ctx.state._modelMatrixDirty = false;
+          _renderModelMatrix(ctx, root, data, { forceRender: true });
         } else if (tbody && !ctx.state.modelMatrixData) {
           tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="font-size:12px">Resposta vazia ao carregar a matriz de modelos.</td></tr>';
         }
       })
       .catch(() => {
-        if (tbody) {
+        if (tbody && !ctx.state.modelMatrixData) {
           tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="font-size:12px">Não foi possível carregar a matriz de modelos.</td></tr>';
         }
       })
@@ -484,10 +518,33 @@
     return p;
   }
 
-  function _renderModelMatrix(ctx, root, data) {
+  function _renderModelMatrix(ctx, root, data, opts) {
     const core = ns.core;
     const copy = ns.copy;
     const d = data || {};
+    const options = opts || {};
+    const filterKey = (ctx.state && ctx.state.matrixFilter) || 'active';
+    const searchQ = String((root.querySelector('#matrix-search-input') || {}).value || '').trim().toLowerCase();
+
+    // Always keep sub-tab pills in sync with state.matrixFilter
+    root.querySelectorAll('[data-matrix-filter]').forEach((b) => {
+      const act = (b.getAttribute('data-matrix-filter') || 'active') === filterKey;
+      b.classList.toggle('active', act);
+      b.classList.toggle('is-active', act);
+    });
+
+    const sig = _matrixRenderSignature(d, filterKey, searchQ);
+    const tbodyCheck = root.querySelector('#matrix-models-tbody');
+    if (
+      !options.forceRender
+      && tbodyCheck
+      && tbodyCheck.children.length > 0
+      && ctx.state
+      && ctx.state._modelMatrixRenderSig === sig
+    ) {
+      return;
+    }
+    if (ctx.state) ctx.state._modelMatrixRenderSig = sig;
     const health = d.health || {};
     const verifiedEl = root.querySelector('#matrix-verified-pill');
     const ttlEl = root.querySelector('#matrix-ttl-pill');
@@ -546,12 +603,13 @@
         const quotaStr = obs > 0 ? `${Number(emp.avg_quota_5h_pct || 0).toFixed(2)}% cota 5h` : 'Prior ativo';
         const primaryLabel = item.primary ? core.modelLabel(item.primary) : '—';
         const divs = Array.isArray(item.bandit_divergences) ? item.bandit_divergences : [];
+        const divCats = divs.map((x) => (copy.humanizeCategory ? copy.humanizeCategory(x.category) : x.category)).slice(0, 2).join(', ');
         const alignHtml = divs.length
-          ? `<div class="p-subtle" style="font-size:10px;margin-top:2px">Bandit local prefere ${core.esc(core.modelLabel(divs[0].model_id))} em ${core.esc(divs.map((x) => x.category).slice(0, 2).join(', '))}</div>`
-          : (obs > 0 ? '<div class="p-subtle" style="font-size:10px;margin-top:2px">Alinhado ao seu uso</div>' : '');
+          ? `<div class="p-subtle p-tip-lbl" data-tip="matrix_tier_divergence" tabindex="0" style="font-size:10.5px;margin-top:3px">No seu histórico, ${core.esc(core.modelLabel(divs[0].model_id))} vence em ${core.esc(divCats)}<span class="p-tip-i" aria-hidden="true">i</span></div>`
+          : (obs > 0 ? '<div class="p-subtle" style="font-size:10.5px;margin-top:3px">Alinhado ao seu uso</div>' : '');
         return (
-          '<div class="p-sub p-stack-sm" style="padding:12px">' +
-          '<div class="p-row-between"><strong>' + core.esc(tk) + '</strong><span class="p-subtle" style="font-size:11px">' + core.esc(copy.humanizeTier(tk)) + '</span></div>' +
+          '<div class="p-sub p-stack-sm" style="padding:12px" data-tip="matrix_tier_' + core.esc(tk) + '" tabindex="0">' +
+          '<div class="p-row-between"><strong class="p-tip-lbl">' + core.esc(tk) + '<span class="p-tip-i" aria-hidden="true">i</span></strong><span class="p-subtle" style="font-size:11px">' + core.esc(copy.humanizeTier(tk)) + '</span></div>' +
           '<div style="font-size:12px;font-weight:600">' + core.esc(primaryLabel) + '</div>' +
           '<div class="p-muted" style="font-size:11px">' + core.esc(item.role || 'Catálogo padrão') + '</div>' +
           alignHtml +
@@ -561,8 +619,6 @@
       }).join('');
     }
 
-    const filterKey = (ctx.state && ctx.state.matrixFilter) || 'active';
-    const searchQ = String((root.querySelector('#matrix-search-input') || {}).value || '').trim().toLowerCase();
     const allModels = Array.isArray(d.models) ? d.models : [];
     const filtered = allModels.filter((m) => {
       const st = String(m.status || 'active').toLowerCase();
@@ -599,8 +655,9 @@
             ? `${Number(emp.first_pass_rate_pct || 0).toFixed(0)}% · ${Number(emp.avg_quota_5h_pct || 0).toFixed(2)}% 5h (${obs})`
             : 'Sem amostras';
           const winners = Array.isArray(emp.bandit_winning_categories) ? emp.bandit_winning_categories : [];
-          const winBadge = winners.length
-            ? `<div class="p-subtle" style="font-size:10px;margin-top:2px">Líder em: ${core.esc(winners.slice(0, 3).join(', '))}</div>`
+          const winLabels = winners.slice(0, 3).map((cat) => (copy.humanizeCategory ? copy.humanizeCategory(cat) : cat));
+          const winBadge = winLabels.length
+            ? `<div class="p-subtle" style="font-size:10px;margin-top:2px">Líder em: ${core.esc(winLabels.join(', '))}</div>`
             : '';
           const ceil = emp.empirical_safe_ceiling_tokens
             ? `${Math.round(Number(emp.empirical_safe_ceiling_tokens) / 1000)}k tok`
@@ -2301,7 +2358,8 @@
       }
 
       if (ev.target.closest('#matrix-price-sync-btn')) {
-        if (ctx.openPriceSyncModal) ctx.openPriceSyncModal();
+        const psBtn = ev.target.closest('#matrix-price-sync-btn');
+        if (ctx.openPriceSyncModal) ctx.openPriceSyncModal(null, psBtn);
         return;
       }
 

@@ -868,10 +868,13 @@
       });
     }
 
-    if (transport.mode === 'http' && typeof transport.get === 'function') {
-      transport.get('/api/update/status').then(function (res) {
+    if (transport && typeof transport.getUpdateStatus === 'function') {
+      transport.getUpdateStatus().then(function (res) {
         if (res && typeof res === 'object') {
           refreshUpdateBanner(res);
+          if (typeof rootEl._renderUpdatePanel === 'function') {
+            rootEl._renderUpdatePanel(res);
+          }
         }
       }).catch(function () {});
     }

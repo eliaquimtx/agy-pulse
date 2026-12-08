@@ -450,10 +450,12 @@
         if (data && typeof data === 'object') {
           ctx.state.modelMatrixData = data;
           _renderModelMatrix(ctx, root, data);
+        } else if (tbody && !ctx.state.modelMatrixData) {
+          tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="font-size:12px">Resposta vazia ao carregar a matriz de modelos.</td></tr>';
         }
       })
       .catch(() => {
-        if (tbody && !ctx.state.modelMatrixData) {
+        if (tbody) {
           tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="font-size:12px">Não foi possível carregar a matriz de modelos.</td></tr>';
         }
       })
@@ -465,6 +467,8 @@
   }
 
   function _renderModelMatrix(ctx, root, data) {
+    const core = ns.core;
+    const copy = ns.copy;
     const d = data || {};
     const health = d.health || {};
     const verifiedEl = root.querySelector('#matrix-verified-pill');

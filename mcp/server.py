@@ -14,7 +14,7 @@ _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.append(str(_PLUGIN_ROOT))
 
-from core import db, decision_engine, paths, pricing, queries, settings, taxonomy
+from core import db, decision_engine, os_notify, paths, pricing, queries, settings, taxonomy, updater
 
 APP_URI = "ui://agy-pulse/dashboard.html"
 APP_MIME_TYPE = "text/html;profile=mcp-app"
@@ -509,6 +509,34 @@ def app_get_model_matrix(
 
 def app_reset_model_matrix() -> dict[str, Any]:
     return queries.handle_reset_model_matrix({})
+
+
+def app_get_update_status() -> dict[str, Any]:
+    return updater.get_update_status(force=False)
+
+
+def app_check_update(force: bool = True) -> dict[str, Any]:
+    return updater.get_update_status(force=bool(force))
+
+
+def app_apply_update(zip_url: str = "") -> dict[str, Any]:
+    return updater.apply_release_update(zip_url=str(zip_url or ""))
+
+
+def app_test_os_notification(
+    title: str = "Agy Pulse",
+    body: str = "Notificação nativa de teste do sistema operacional.",
+    sound_preset: str = "double",
+    sound_volume: float = 0.55,
+    play_sound: bool = True,
+) -> dict[str, Any]:
+    return os_notify.send_os_notification(
+        str(title or "Agy Pulse"),
+        str(body or "Notificação nativa de teste do sistema operacional."),
+        sound_preset=str(sound_preset or "double"),
+        sound_volume=float(sound_volume),
+        play_sound=bool(play_sound),
+    )
 
 
 def app_get_recommendation(
@@ -1224,6 +1252,26 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "meta": APP_ONLY_META,
         "handler": app_reset_model_matrix,
     },
+    "app_get_update_status": {
+        "title": "App Get Update Status",
+        "meta": APP_ONLY_META,
+        "handler": app_get_update_status,
+    },
+    "app_check_update": {
+        "title": "App Check Update",
+        "meta": APP_ONLY_META,
+        "handler": app_check_update,
+    },
+    "app_apply_update": {
+        "title": "App Apply Update",
+        "meta": APP_ONLY_META,
+        "handler": app_apply_update,
+    },
+    "app_test_os_notification": {
+        "title": "App Test OS Notification",
+        "meta": APP_ONLY_META,
+        "handler": app_test_os_notification,
+    },
 }
 
 
@@ -1663,6 +1711,34 @@ def build_fastmcp_server() -> Any:
     @server.tool(name="app_reset_model_matrix", meta=APP_ONLY_META)
     def _tool_app_reset_model_matrix() -> dict[str, Any]:
         return app_reset_model_matrix()
+
+    @server.tool(name="app_get_update_status", meta=APP_ONLY_META)
+    def _tool_app_get_update_status() -> dict[str, Any]:
+        return app_get_update_status()
+
+    @server.tool(name="app_check_update", meta=APP_ONLY_META)
+    def _tool_app_check_update(force: bool = True) -> dict[str, Any]:
+        return app_check_update(force=force)
+
+    @server.tool(name="app_apply_update", meta=APP_ONLY_META)
+    def _tool_app_apply_update(zip_url: str = "") -> dict[str, Any]:
+        return app_apply_update(zip_url=zip_url)
+
+    @server.tool(name="app_test_os_notification", meta=APP_ONLY_META)
+    def _tool_app_test_os_notification(
+        title: str = "Agy Pulse",
+        body: str = "Notificação nativa de teste do sistema operacional.",
+        sound_preset: str = "double",
+        sound_volume: float = 0.55,
+        play_sound: bool = True,
+    ) -> dict[str, Any]:
+        return app_test_os_notification(
+            title=title,
+            body=body,
+            sound_preset=sound_preset,
+            sound_volume=sound_volume,
+            play_sound=play_sound,
+        )
 
     return server
 

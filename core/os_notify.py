@@ -9,8 +9,52 @@ from xml.sax.saxutils import escape as xml_escape
 
 ROOT = Path(__file__).resolve().parent.parent
 SOUNDS_DIR = ROOT / "assets" / "sounds"
+ICON_PATH = ROOT / "assets" / "agy_pulse.ico"
+WINDOWS_APP_ID = "AgyPulse.Desktop"
+WINDOWS_APP_DISPLAY_NAME = "Agy Pulse"
 VALID_SOUND_PRESETS = frozenset({"soft", "chime", "double", "glass", "bong", "urgent"})
 MAX_TRACKED_OS_NOTIFIED_IDS = 200
+_AUMID_REGISTERED = False
+
+
+def ensure_windows_aumid_registered(
+    app_id: str = WINDOWS_APP_ID,
+    display_name: str = WINDOWS_APP_DISPLAY_NAME,
+    icon_path: Path | None = None,
+) -> bool:
+    """Register HKCU AppUserModelId so Windows 10/11 Action Center & Settings recognize Agy Pulse."""
+    global _AUMID_REGISTERED
+    if not sys.platform.startswith("win"):
+        return False
+    if _AUMID_REGISTERED and app_id == WINDOWS_APP_ID:
+        return True
+    try:
+        import winreg  # type: ignore[import-not-found]
+
+        resolved_icon = icon_path if icon_path is not None else ICON_PATH
+        key_path = f"Software\\Classes\\AppUserModelId\\{app_id}"
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, display_name)
+            winreg.SetValueEx(key, "ShowInSettings", 0, winreg.REG_DWORD, 1)
+            if resolved_icon.is_file():
+                winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, str(resolved_icon))
+
+        notif_key_path = f"Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\{app_id}"
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER,
+            notif_key_path,
+            0,
+            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE,
+        ) as nkey:
+            try:
+                winreg.QueryValueEx(nkey, "ShowInActionCenter")
+            except FileNotFoundError:
+                winreg.SetValueEx(nkey, "ShowInActionCenter", 0, winreg.REG_DWORD, 1)
+        if app_id == WINDOWS_APP_ID:
+            _AUMID_REGISTERED = True
+        return True
+    except Exception:
+        return False
 
 
 def _resolve_wav_path(sound_preset: str) -> Path | None:
@@ -93,6 +137,7 @@ def send_os_notification(
     sound_played = False
 
     if plat.startswith("win"):
+        ensure_windows_aumid_registered()
         t_xml = _escape_xml_text(clean_title)
         b_xml = _escape_xml_text(clean_body)
         toast_xml = (
@@ -109,7 +154,7 @@ def send_os_notification(
             "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null; "
             f"$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; $xml.LoadXml('{toast_xml.replace(chr(39), chr(39)*2)}'); "
             "$toast = New-Object Windows.UI.Notifications.ToastNotification $xml; "
-            "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Agy Pulse').Show($toast)"
+            f"[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{WINDOWS_APP_ID}').Show($toast)"
         )
         try:
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)

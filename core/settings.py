@@ -534,7 +534,19 @@ def save_settings(
             json.dump(current, handle, indent=2, ensure_ascii=False)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_name, target)
+        last_err: OSError | None = None
+        for attempt in range(5):
+            try:
+                os.replace(tmp_name, target)
+                last_err = None
+                break
+            except PermissionError as exc:
+                last_err = exc
+                if attempt < 4:
+                    import time
+                    time.sleep(0.04 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
         if os.name != "nt":
             try:
                 os.chmod(target, 0o600)

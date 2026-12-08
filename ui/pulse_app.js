@@ -3919,19 +3919,24 @@
     const sourceEl = root.querySelector('#matrix-source-pill');
     if (verifiedEl) {
       const lv = health.last_verified || '—';
-      const age = Number.isFinite(Number(health.age_days)) ? ` (${Number(health.age_days)}d)` : '';
+      const rawAge = health.days_old !== undefined ? health.days_old : health.age_days;
+      const age = rawAge !== undefined && rawAge !== null && Number.isFinite(Number(rawAge)) ? ` (${Number(rawAge)}d)` : '';
       verifiedEl.textContent = `Verificado: ${lv}${age}`;
     }
     if (ttlEl) {
       const expired = Boolean(health.ttl_expired || health.needs_attention);
-      ttlEl.textContent = expired ? 'TTL Expirado' : 'TTL OK';
+      ttlEl.textContent = expired ? 'Precisa atualizar' : 'Atualizado';
       ttlEl.className = 'p-pill ' + (expired ? 'p-pill-warn' : 'p-pill-ok');
     }
+    const src = String(d.source || health.source || 'bundled').toLowerCase();
+    const isOverride = src === 'user_override' || src === 'override' || src === 'custom';
     if (sourceEl) {
-      const src = String(d.source || health.source || 'bundled').toLowerCase();
-      const isOverride = src === 'user_override' || src === 'override' || src === 'custom';
-      sourceEl.textContent = isOverride ? 'Fonte: Customizada (OTA-safe)' : 'Fonte: Padrão do Plugin';
+      sourceEl.textContent = isOverride ? 'Fonte: Atualizada por você' : 'Fonte: Padrão do plugin';
       sourceEl.className = 'p-pill ' + (isOverride ? 'p-pill-info' : 'p-pill-neutral');
+    }
+    const resetEl = root.querySelector('#matrix-reset-btn');
+    if (resetEl) {
+      resetEl.hidden = !isOverride;
     }
 
     const tiersGrid = root.querySelector('#matrix-tiers-grid');
@@ -3942,15 +3947,20 @@
         const item = tc[tk] || {};
         const emp = item.primary_empirical || {};
         const obs = Number(emp.tasks_observed || 0);
-        const fp = obs > 0 ? `${Number(emp.first_pass_rate_pct || 0).toFixed(0)}% acerto` : 'Sem amostras';
-        const cost = obs > 0 ? `$${Number(emp.avg_cost_usd || 0).toFixed(3)}/tarefa` : 'Prior ativo';
+        const fp = obs > 0 ? `${Number(emp.first_pass_rate_pct || 0).toFixed(0)}% acerto (${obs})` : 'Sem amostras';
+        const quotaStr = obs > 0 ? `${Number(emp.avg_quota_5h_pct || 0).toFixed(2)}% cota 5h` : 'Prior ativo';
         const primaryLabel = item.primary ? core.modelLabel(item.primary) : '—';
+        const divs = Array.isArray(item.bandit_divergences) ? item.bandit_divergences : [];
+        const alignHtml = divs.length
+          ? `<div class="p-subtle" style="font-size:10px;margin-top:2px">Bandit local prefere ${core.esc(core.modelLabel(divs[0].model_id))} em ${core.esc(divs.map((x) => x.category).slice(0, 2).join(', '))}</div>`
+          : (obs > 0 ? '<div class="p-subtle" style="font-size:10px;margin-top:2px">Alinhado ao seu uso</div>' : '');
         return (
           '<div class="p-sub p-stack-sm" style="padding:12px">' +
           '<div class="p-row-between"><strong>' + core.esc(tk) + '</strong><span class="p-subtle" style="font-size:11px">' + core.esc(copy.humanizeTier(tk)) + '</span></div>' +
           '<div style="font-size:12px;font-weight:600">' + core.esc(primaryLabel) + '</div>' +
           '<div class="p-muted" style="font-size:11px">' + core.esc(item.role || 'Catálogo padrão') + '</div>' +
-          '<div class="p-row-between" style="font-size:11px;margin-top:4px"><span class="p-pill p-pill-neutral">' + core.esc(fp) + '</span><span class="p-subtle tabular">' + core.esc(cost) + '</span></div>' +
+          alignHtml +
+          '<div class="p-row-between" style="font-size:11px;margin-top:4px"><span class="p-pill p-pill-neutral">' + core.esc(fp) + '</span><span class="p-subtle tabular">' + core.esc(quotaStr) + '</span></div>' +
           '</div>'
         );
       }).join('');
@@ -3990,7 +4000,7 @@
           const emp = m.empirical || {};
           const obs = Number(emp.tasks_observed || 0);
           const fpStr = obs > 0
-            ? `${Number(emp.first_pass_rate_pct || 0).toFixed(0)}% (${obs} tarefas)`
+            ? `${Number(emp.first_pass_rate_pct || 0).toFixed(0)}% · ${Number(emp.avg_quota_5h_pct || 0).toFixed(2)}% 5h (${obs})`
             : 'Sem amostras';
           const winners = Array.isArray(emp.bandit_winning_categories) ? emp.bandit_winning_categories : [];
           const winBadge = winners.length

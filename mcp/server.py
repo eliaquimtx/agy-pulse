@@ -14,7 +14,7 @@ _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.append(str(_PLUGIN_ROOT))
 
-from core import paths, pricing, queries
+from core import db, decision_engine, paths, pricing, queries, settings, taxonomy
 
 APP_URI = "ui://agy-pulse/dashboard.html"
 APP_MIME_TYPE = "text/html;profile=mcp-app"
@@ -180,14 +180,14 @@ def get_recommendation(
             "matrix_health": pricing.check_matrix_health(matrix),
         }
 
+    resolved_cat = cat or taxonomy._ARCHETYPE_TO_CATEGORY.get(archetype, "backend_logic")
     req_payload: dict[str, object] = {
         "task_archetype": archetype,
         "context_tokens": max(0, int(context_tokens)),
         "lambda_profile": lambda_profile,
+        "scope_level": "task_category",
+        "scope_key": resolved_cat,
     }
-    if cat:
-        req_payload["scope_level"] = "task_category"
-        req_payload["scope_key"] = cat
 
     bandit_rec = queries.handle_get_recommendation(
         req_payload,
@@ -207,6 +207,28 @@ def get_recommendation(
     mode = str(resolved.get("mode") or "prior")
     source = "bandit" if mode == "bandit" else "model-matrix"
 
+    switch_advisory: dict[str, Any] | None = None
+    cur_mid = (current_model_id or "").strip()
+    if cur_mid:
+        cfg = settings.load_settings(settings_path)
+        pool_pref = str(cfg.get("poolPreference") or "gemini_first").strip().lower()
+        eff_lam = str(lambda_profile or cfg.get("lambdaProfile") or "balanced").strip().lower()
+        db.init_db(db_path)
+        conn = db.connect(db_path)
+        try:
+            switch_advisory = decision_engine.optimize_checklist_models(
+                conn,
+                matrix,
+                [{"step_category": resolved_cat}],
+                current_model_id=cur_mid,
+                context_tokens=max(0, int(context_tokens)),
+                pool_preference=pool_pref,
+                lambda_profile=eff_lam,
+                hierts_winners={resolved_cat: primary_id},
+            )
+        finally:
+            conn.close()
+
     escalation = (
         list(tier_info.get("escalation", []))
         if isinstance(tier_info, dict) and isinstance(tier_info.get("escalation"), list)
@@ -219,8 +241,9 @@ def get_recommendation(
         "phase": 3,
         "mode": mode,
         "task_archetype": archetype,
-        "category": cat,
-        "current_model_id": current_model_id,
+        "category": resolved_cat,
+        "current_model_id": cur_mid,
+        "switch_advisory": switch_advisory,
         "tier": resolved_tier,
         "recommended_tier": resolved_tier,
         "role": str(tier_info.get("role", "")) if isinstance(tier_info, dict) else "",
@@ -737,7 +760,7 @@ def app_start_model_refresh(project_id: str = "") -> dict[str, Any]:
     return {
         "started": False,
         "reason": "manual_trigger_only",
-        "fallbackPrompt": _REFRESH_MODELS_PROMPT,
+        "fallbackPrompt": pricing.build_refresh_models_prompt(),
     }
 
 
@@ -1046,6 +1069,21 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "meta": {},
         "handler": get_routing_profile,
     },
+    "get_planning_context": {
+        "title": "Get Unified Planning Context",
+        "meta": {},
+        "handler": get_planning_context,
+    },
+    "get_model_matrix": {
+        "title": "Get Enriched Model Matrix",
+        "meta": {},
+        "handler": get_model_matrix,
+    },
+    "update_model_matrix": {
+        "title": "Update User Model Matrix",
+        "meta": {},
+        "handler": update_model_matrix,
+    },
     "sync_catalog": {
         "title": "Sync Model Catalog",
         "meta": {},
@@ -1175,6 +1213,16 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "title": "App Refine History",
         "meta": APP_ONLY_META,
         "handler": app_refine_history,
+    },
+    "app_get_model_matrix": {
+        "title": "App Get Model Matrix",
+        "meta": APP_ONLY_META,
+        "handler": app_get_model_matrix,
+    },
+    "app_reset_model_matrix": {
+        "title": "App Reset Model Matrix",
+        "meta": APP_ONLY_META,
+        "handler": app_reset_model_matrix,
     },
 }
 

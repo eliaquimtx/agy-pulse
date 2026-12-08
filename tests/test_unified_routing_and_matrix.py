@@ -184,18 +184,21 @@ def test_get_planning_context_returns_unified_routing_viterbi_and_filtered_adjus
         {
             "project_name": "demo",
             "steps": [
-                {"title": "Design", "step_category": "plan_design"},
-                {"title": "Implement", "step_category": "backend_logic"},
-                {"title": "Test", "step_category": "test_verify"},
+                {"title": "Design", "category": "plan_design"},
+                {"title": "Implement", "category": "backend_logic"},
+                {"title": "Test", "category": "test_verify"},
             ],
         },
         db_path=db_path,
         settings_path=cfg_path,
     )
     assert res["engine"] == "unified_hierts_viterbi"
+    assert res["matrix_source"] in ("bundled", "user_override")
     routing = res["routing_by_category"]
     for cat in taxonomy.CANONICAL_CATEGORIES:
         assert cat in routing
+        assert "prior_model_id" in routing[cat]
+        assert isinstance(routing[cat]["diverges_from_prior"], bool)
     assert len(res["viterbi_plan"]["optimal_sequence"]) == 3
     adj = res["adjustment_insights"]
     assert all(x["cause"] == "instruction" for x in adj["instruction_guardrails"])
@@ -203,9 +206,14 @@ def test_get_planning_context_returns_unified_routing_viterbi_and_filtered_adjus
     assert all(x["cause"] == "model" for x in adj["model_warnings"])
     assert len(adj["model_warnings"]) >= 1
     assert adj["non_prompt_counts"].get("infra", 0) >= 3
-    assert "repo_friction_hotspots" in res
-    assert "context_rot_ceilings" in res
-    assert "quota_headroom" in res
+    assert len(res["repo_friction_hotspots"]) >= 1
+    assert res["repo_friction_hotspots"][0]["file_path"] == "core/queries.py"
+    assert isinstance(res["context_rot_ceilings"], dict)
+    assert "gemini-4-neon-low" in res["context_rot_ceilings"]
+    assert res["default_safe_ceiling_tokens"] == 150_000
+    assert isinstance(res["quota_headroom"], dict)
+    assert "account_id" in res["quota_headroom"]
+    assert "pools" in res["quota_headroom"]
     assert "matrix_health" in res
 
     # Unknown project falls back to global_fallback
@@ -251,17 +259,20 @@ def test_get_enriched_model_matrix_merges_telemetry_and_tiers_comparison(tmp_pat
     emp = by_id["gemini-4-neon-low"]["empirical"]
     assert emp["tasks_observed"] == 1
     assert emp["first_pass_rate_pct"] == 100.0
+    assert emp["empirical_safe_ceiling_tokens"] == 150_000
     for key in (
         "tasks_observed",
         "first_pass_rate_pct",
         "avg_quota_5h_pct",
         "avg_cost_usd",
+        "avg_duration_sec",
         "empirical_safe_ceiling_tokens",
         "bandit_winning_categories",
     ):
         assert key in emp
     for tier_k in ("T1", "T2", "T3", "T4"):
         assert tier_k in res["tiers_comparison"]
+        assert "diverges_from_prior" in res["tiers_comparison"][tier_k]
     assert "update_model_matrix" in str(res["refresh_prompt"])
 
 
@@ -288,6 +299,13 @@ def test_mcp_routing_parity_with_decision_engine(tmp_path: Path) -> None:
         db_path=db_path,
         settings_path=cfg_path,
     )
+    rec_arch = mcp_server.get_recommendation(
+        task_archetype="code_edit",
+        current_model_id="gemini-4-neon-high",
+        context_tokens=40_000,
+        db_path=db_path,
+        settings_path=cfg_path,
+    )
     plan_ctx = mcp_server.get_planning_context(
         db_path=db_path,
         settings_path=cfg_path,
@@ -296,8 +314,15 @@ def test_mcp_routing_parity_with_decision_engine(tmp_path: Path) -> None:
         db_path=db_path,
         settings_path=cfg_path,
     )
+    assert rec["recommended_model_id"] == rec_arch["recommended_model_id"]
+    assert rec_arch["category"] == "backend_logic"
+    assert isinstance(rec_arch["switch_advisory"], dict)
+    assert "should_switch_now" in rec_arch["switch_advisory"]
     assert rec["recommended_model_id"] == plan_ctx["routing_by_category"]["backend_logic"]["recommended_model_id"]
     assert rec["recommended_model_id"] == prof["by_category"]["backend_logic"]["recommended_model_id"]
+
+    refresh_res = mcp_server.app_start_model_refresh()
+    assert "update_model_matrix" in str(refresh_res["fallbackPrompt"])
 
 
 def test_mcp_get_recommendation_force_prior_and_legacy_tier(tmp_path: Path) -> None:

@@ -664,16 +664,31 @@ def validate_model_matrix(
         if not isinstance(entry, dict):
             errors.append(f"model '{mid}' must be an object")
             continue
+        if not str(entry.get("display_name") or "").strip():
+            errors.append(f"model '{mid}' field 'display_name' must be a non-empty string")
+        if not str(entry.get("model_family") or "").strip():
+            errors.append(f"model '{mid}' field 'model_family' must be a non-empty string")
+        effort = str(entry.get("effort") or "").strip().lower()
+        if effort not in ("low", "medium", "high", "xhigh", "unknown"):
+            errors.append(f"model '{mid}' has invalid effort '{effort}'")
+        m_tier = str(entry.get("tier") or "").strip().upper()
+        if m_tier not in ("T1", "T2", "T3", "T4"):
+            errors.append(f"model '{mid}' has invalid tier '{m_tier}'")
+        m_pool = str(entry.get("pool") or "").strip().lower()
+        if m_pool not in ("gemini", "claude_gpt"):
+            errors.append(f"model '{mid}' has invalid pool '{m_pool}'")
         for num_field in ("input_per_1m", "cached_per_1m", "output_per_1m"):
             val = entry.get(num_field)
             if isinstance(val, bool) or not isinstance(val, (int, float)) or float(val) < 0:
                 errors.append(f"model '{mid}' field '{num_field}' must be a non-negative number")
         ctx = entry.get("context_window")
-        if isinstance(ctx, bool) or not isinstance(ctx, int) or ctx <= 0:
-            errors.append(f"model '{mid}' field 'context_window' must be a positive integer")
+        if isinstance(ctx, bool) or not isinstance(ctx, int) or ctx < 32_000:
+            errors.append(f"model '{mid}' field 'context_window' must be an integer >= 32000")
         status = str(entry.get("status") or "").strip().lower()
         if status not in ("active", "sunset", "deprecated", "preview", "legacy", "restricted"):
             errors.append(f"model '{mid}' has invalid status '{status}'")
+        if "pareto_dominated" in entry and not isinstance(entry.get("pareto_dominated"), bool):
+            errors.append(f"model '{mid}' field 'pareto_dominated' must be a boolean")
 
     tiers = payload.get("tiers")
     if not isinstance(tiers, dict):
@@ -684,6 +699,8 @@ def validate_model_matrix(
             if not isinstance(t_cfg, dict):
                 errors.append(f"tier '{tier_key}' is missing")
                 continue
+            if not str(t_cfg.get("role") or "").strip():
+                errors.append(f"tier '{tier_key}' field 'role' must be a non-empty string")
             primary_id = str(t_cfg.get("primary") or "").strip()
             if not primary_id:
                 errors.append(f"tier '{tier_key}' primary model is required")

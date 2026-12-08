@@ -949,6 +949,9 @@ def handle_get_recommendation(
     lambda_profile = str(
         payload.get("lambda_profile") or cfg.get("lambdaProfile") or "balanced"
     ).strip().lower()
+    pool_pref = str(
+        payload.get("pool_preference") or cfg.get("poolPreference") or "gemini_first"
+    ).strip().lower()
     min_tasks = int(payload.get("min_tasks") or 25)
     refresh_state = bool(payload.get("refresh_state", False))
     session_mode = str(payload.get("session_mode") or "planned").strip().lower()
@@ -968,6 +971,7 @@ def handle_get_recommendation(
                 scope_key=scope_key or archetype,
                 context_tokens=context_tokens,
                 lambda_profile=lambda_profile,
+                pool_preference=pool_pref,
             )
         return bandit.recommend_model(
             conn,
@@ -2243,16 +2247,23 @@ def compute_adjustment_insights(
 
 
 def _category_to_archetype_map() -> dict[str, str]:
+    archetypes = ("plan", "review", "code_edit", "debug", "refactor", "ops", "research", "chat")
     return {
-        "plan": "plan_design",
-        "review": "plan_design",
-        "code_edit": "backend_logic",
-        "debug": "debug_fix",
-        "refactor": "backend_logic",
-        "ops": "deploy_infra",
-        "research": "plan_design",
-        "chat": "test_verify",
+        arch: taxonomy._ARCHETYPE_TO_CATEGORY.get(arch, "backend_logic")
+        for arch in archetypes
     }
+
+
+def _prior_model_for_category(category: str, matrix: dict[str, object]) -> tuple[str, str]:
+    default_tier = decision_engine._STEP_REQUIRED_TIER.get(category, "T2")
+    tiers_cfg = matrix.get("tiers") if isinstance(matrix.get("tiers"), dict) else {}
+    t_entry = tiers_cfg.get(default_tier) if isinstance(tiers_cfg, dict) else {}
+    primary_id = (
+        str(t_entry.get("primary") or "gemini-4-neon-low")
+        if isinstance(t_entry, dict)
+        else "gemini-4-neon-low"
+    )
+    return default_tier, primary_id
 
 
 def get_enriched_model_matrix(
@@ -2267,7 +2278,8 @@ def get_enriched_model_matrix(
     include_legacy = bool(payload.get("include_legacy", False))
     days = max(1, min(365, int(payload.get("days") or 60)))
     since_iso = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-    lambda_profile = str(payload.get("lambda_profile") or cfg.get("lambdaProfile") or "balanced")
+    lambda_profile = str(payload.get("lambda_profile") or cfg.get("lambdaProfile") or "balanced").strip().lower()
+    pool_pref = str(payload.get("pool_preference") or cfg.get("poolPreference") or "gemini_first").strip().lower()
 
     conn = db.connect(db_path)
     try:
@@ -2277,9 +2289,15 @@ def get_enriched_model_matrix(
             SELECT
                 t.model_id AS model_id,
                 COUNT(*) AS tasks_observed,
-                ROUND(AVG(CASE WHEN COALESCE(t.tool_error_count, 0) = 0 THEN 100.0 ELSE 0.0 END), 1) AS first_pass_rate_pct,
+                ROUND(AVG(CASE
+                    WHEN COALESCE(t.tool_error_count, 0) = 0
+                     AND COALESCE(t.user_correction_flag, 0) = 0
+                     AND COALESCE(t.semantic_correction_flag, 0) = 0
+                    THEN 100.0 ELSE 0.0
+                END), 1) AS first_pass_rate_pct,
                 ROUND(AVG(COALESCE(t.quota_pct_delta, 0.0)), 3) AS avg_quota_5h_pct,
-                ROUND(AVG(COALESCE(t.usd_equivalent, 0.0)), 4) AS avg_cost_usd
+                ROUND(AVG(COALESCE(t.usd_equivalent, 0.0)), 4) AS avg_cost_usd,
+                ROUND(AVG(COALESCE(t.duration_sec, 0.0)), 1) AS avg_duration_sec
             FROM tasks t
             LEFT JOIN sessions s ON s.conversation_id = t.conversation_id
             WHERE COALESCE(s.is_subagent, 0) = 0
@@ -2298,20 +2316,26 @@ def get_enriched_model_matrix(
                 "first_pass_rate_pct": float(r["first_pass_rate_pct"] or 0.0),
                 "avg_quota_5h_pct": float(r["avg_quota_5h_pct"] or 0.0),
                 "avg_cost_usd": float(r["avg_cost_usd"] or 0.0),
+                "avg_duration_sec": float(r["avg_duration_sec"] or 0.0),
             }
 
         # 2. Context rot safe ceilings per model
         rot_ceilings: dict[str, int | None] = {}
         try:
             rot_data = diagnostics.compute_context_rot_curves(conn, days=days)
-            for item in rot_data.get("curves", []) if isinstance(rot_data, dict) else []:
-                if isinstance(item, dict) and item.get("model_id"):
-                    rot_ceilings[str(item["model_id"]).lower()] = item.get("safe_ceiling_tokens")
+            models_rot = rot_data.get("models", {}) if isinstance(rot_data, dict) else {}
+            if isinstance(models_rot, dict):
+                for mid_k, info in models_rot.items():
+                    if isinstance(info, dict):
+                        ceil_v = info.get("empirical_safe_ceiling_tokens")
+                        if ceil_v is not None:
+                            rot_ceilings[str(mid_k).lower()] = int(ceil_v)
         except Exception:
             pass
 
         # 3. Live HierTS winners across all 8 canonical categories
         winners_by_model: dict[str, list[str]] = {}
+        winners_by_category: dict[str, str] = {}
         for cat in taxonomy.CANONICAL_CATEGORIES:
             rec = bandit.recommend_hierarchical(
                 conn,
@@ -2320,10 +2344,12 @@ def get_enriched_model_matrix(
                 scope_key=cat,
                 context_tokens=50_000,
                 lambda_profile=lambda_profile,
+                pool_preference=pool_pref,
             )
             resolved = resolve_single_model_from_hierts(rec, matrix)
             w_mid = str(resolved["recommended_model_id"]).lower()
             winners_by_model.setdefault(w_mid, []).append(cat)
+            winners_by_category[cat] = str(resolved["recommended_model_id"])
 
         # 4. Build enriched models list
         models_raw = matrix.get("models") if isinstance(matrix.get("models"), dict) else {}
@@ -2355,23 +2381,35 @@ def get_enriched_model_matrix(
                         "first_pass_rate_pct": float(emp.get("first_pass_rate_pct") or 0.0),
                         "avg_quota_5h_pct": float(emp.get("avg_quota_5h_pct") or 0.0),
                         "avg_cost_usd": float(emp.get("avg_cost_usd") or 0.0),
+                        "avg_duration_sec": float(emp.get("avg_duration_sec") or 0.0),
                         "empirical_safe_ceiling_tokens": rot_ceilings.get(mid_l),
                         "bandit_winning_categories": winners_by_model.get(mid_l, []),
                     },
                 }
             )
 
-        # 5. Build tiers_comparison T1..T4
+        # 5. Build tiers_comparison T1..T4 (Prior vs Live HierTS winners)
         tiers_raw = matrix.get("tiers") if isinstance(matrix.get("tiers"), dict) else {}
         tiers_comparison: dict[str, dict[str, object]] = {}
         for t_key in ("T1", "T2", "T3", "T4"):
             t_cfg = tiers_raw.get(t_key) if isinstance(tiers_raw.get(t_key), dict) else {}
             p_mid = str(t_cfg.get("primary") or "")
             p_emp = emp_by_model.get(p_mid.lower(), {})
+            mapped_cats = [
+                cat for cat in taxonomy.CANONICAL_CATEGORIES
+                if decision_engine._STEP_REQUIRED_TIER.get(cat, "T2") == t_key
+            ]
+            divergent_winners: list[dict[str, str]] = [
+                {"category": cat, "model_id": winners_by_category[cat]}
+                for cat in mapped_cats
+                if winners_by_category.get(cat, "").lower() != p_mid.lower()
+            ]
             tiers_comparison[t_key] = {
                 "role": str(t_cfg.get("role") or ""),
                 "primary": p_mid,
                 "escalation": list(t_cfg.get("escalation") or []),
+                "diverges_from_prior": bool(divergent_winners),
+                "bandit_divergences": divergent_winners,
                 "primary_empirical": {
                     "tasks_observed": int(p_emp.get("tasks_observed") or 0),
                     "first_pass_rate_pct": float(p_emp.get("first_pass_rate_pct") or 0.0),
@@ -2417,7 +2455,15 @@ def get_planning_context(
         categories = list(taxonomy.CANONICAL_CATEGORIES)
 
     raw_steps = payload.get("steps")
-    steps: list[dict[str, object]] = raw_steps if isinstance(raw_steps, list) else []
+    steps: list[dict[str, object]] = []
+    if isinstance(raw_steps, list):
+        for s in raw_steps:
+            if not isinstance(s, dict):
+                continue
+            norm = dict(s)
+            if not norm.get("step_category") and norm.get("category"):
+                norm["step_category"] = norm["category"]
+            steps.append(norm)
 
     conn = db.connect(db_path)
     try:
@@ -2431,8 +2477,14 @@ def get_planning_context(
                 scope_key=cat,
                 context_tokens=context_tokens or 50_000,
                 lambda_profile=lambda_profile,
+                pool_preference=pool_pref,
             )
             resolved = resolve_single_model_from_hierts(rec, matrix)
+            _, prior_mid = _prior_model_for_category(cat, matrix)
+            resolved["prior_model_id"] = prior_mid
+            resolved["diverges_from_prior"] = (
+                str(resolved["recommended_model_id"]).lower() != prior_mid.lower()
+            )
             routing_by_category[cat] = resolved
             hierts_winners[cat] = str(resolved["recommended_model_id"])
 
@@ -2458,38 +2510,54 @@ def get_planning_context(
 
         repo_friction: list[dict[str, object]] = []
         try:
-            hm = diagnostics.compute_repo_friction_heatmap(conn, days=days, project_name=project_name or None)
-            if isinstance(hm, dict):
-                repo_friction = list(hm.get("hotspots") or hm.get("files") or [])[:10]
+            hm = diagnostics.compute_repo_friction_heatmap(
+                conn,
+                days=days,
+                limit=5,
+                project_name=project_name or None,
+            )
+            if isinstance(hm, list):
+                repo_friction = hm[:5]
         except Exception:
             pass
 
-        rot_ceilings: list[dict[str, object]] = []
+        rot_ceilings: dict[str, int] = {}
+        default_safe_ceiling = 150_000
         try:
-            rot = diagnostics.compute_context_rot_curves(conn, days=days)
+            rot = diagnostics.compute_context_rot_curves(conn, days=max(days, 60))
             if isinstance(rot, dict):
-                rot_ceilings = list(rot.get("curves") or [])
+                default_safe_ceiling = int(rot.get("default_safe_ceiling_tokens") or 150_000)
+                models_rot = rot.get("models")
+                if isinstance(models_rot, dict):
+                    for mid_k, info in models_rot.items():
+                        if isinstance(info, dict) and info.get("empirical_safe_ceiling_tokens") is not None:
+                            rot_ceilings[str(mid_k)] = int(info["empirical_safe_ceiling_tokens"])
         except Exception:
             pass
 
         quota_headroom: dict[str, object] = {}
         try:
-            quota_headroom = predictor.compute_quota_forecast(conn, cfg)
+            acc_row = conn.execute("SELECT id FROM accounts WHERE is_active = 1 LIMIT 1").fetchone()
+            active_acc_id = str(acc_row["id"]) if acc_row else str(cfg.get("activeAccountId") or "acc-1")
+            quota_headroom = predictor.compute_quota_forecast(conn, active_acc_id, matrix)
         except Exception:
             pass
 
+        health = pricing.check_matrix_health(matrix)
         return {
             "engine": "unified_hierts_viterbi",
             "project_name": project_name,
             "lambda_profile": lambda_profile,
             "pool_preference": pool_pref,
+            "matrix_source": health["source"],
             "routing_by_category": routing_by_category,
             "viterbi_plan": viterbi_plan,
             "adjustment_insights": adj_insights,
             "repo_friction_hotspots": repo_friction,
             "context_rot_ceilings": rot_ceilings,
+            "default_safe_ceiling_tokens": default_safe_ceiling,
             "quota_headroom": quota_headroom,
-            "matrix_health": pricing.check_matrix_health(matrix),
+            "matrix_health": health,
         }
     finally:
         conn.close()
@@ -2517,7 +2585,8 @@ def get_routing_profile(
     cfg = settings.load_settings(settings_path)
     matrix = pricing.load_matrix()
     project_name = str(payload.get("project_name") or "").strip()
-    lambda_profile = str(payload.get("lambda_profile") or cfg.get("lambdaProfile") or "balanced")
+    lambda_profile = str(payload.get("lambda_profile") or cfg.get("lambdaProfile") or "balanced").strip().lower()
+    pool_pref = str(payload.get("pool_preference") or cfg.get("poolPreference") or "gemini_first").strip().lower()
 
     conn = db.connect(db_path)
     try:
@@ -2530,6 +2599,7 @@ def get_routing_profile(
                 scope_key=cat,
                 context_tokens=50_000,
                 lambda_profile=lambda_profile,
+                pool_preference=pool_pref,
             )
             by_category[cat] = resolve_single_model_from_hierts(rec, matrix)
 

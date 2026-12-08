@@ -333,9 +333,26 @@
               <div class="p-row-actions" style="flex-wrap:wrap;gap:6px">
                 <button type="button" class="p-btn p-btn-primary p-btn-sm" id="matrix-ai-refresh-btn">Atualizar Matriz via IA</button>
                 <button type="button" class="p-btn p-btn-sm" id="matrix-price-sync-btn">Sincronizar Preços</button>
+                <button type="button" class="p-btn p-btn-sm" id="matrix-aa-config-btn">Benchmarks AA</button>
                 <button type="button" class="p-btn p-btn-soft p-btn-sm" id="matrix-reset-btn">Restaurar Padrão</button>
               </div>
               <input type="search" id="matrix-search-input" class="p-input" style="max-width:260px;height:32px;font-size:12px" placeholder="Filtrar modelo, família ou pool..." aria-label="Filtrar modelos na matriz" />
+            </div>
+
+            <div id="matrix-aa-panel" class="p-sub p-stack-sm" hidden>
+              <div class="p-row-between" style="flex-wrap:wrap;gap:6px">
+                <div>
+                  <strong style="font-size:12px">Artificial Analysis API v2 (Tier Gratuito — Intelligence Index)</strong>
+                  <div class="p-subtle" style="font-size:11px">Chave gratuita gerada em artificialanalysis.ai (ou variável ARTIFICIAL_ANALYSIS_API_KEY). Salva criptografada localmente.</div>
+                </div>
+                <span id="matrix-aa-status-pill" class="p-pill p-pill-neutral" style="font-size:11px">Não configurada</span>
+              </div>
+              <div class="p-row-nowrap" style="gap:6px">
+                <input type="password" id="matrix-aa-key-input" class="p-input" style="flex:1;height:32px;font-size:12px" autocomplete="off" spellcheck="false" placeholder="Cole sua API key gratuita do Artificial Analysis" aria-label="API Key do Artificial Analysis" />
+                <button type="button" class="p-btn p-btn-primary p-btn-sm" id="matrix-aa-save-btn">Salvar e atualizar</button>
+                <button type="button" class="p-btn p-btn-sm" id="matrix-aa-refresh-btn">Atualizar</button>
+                <button type="button" class="p-btn p-btn-soft p-btn-sm" id="matrix-aa-clear-btn" hidden>Remover</button>
+              </div>
             </div>
 
             <div id="matrix-refresh-prompt-wrap" class="p-sub p-stack-sm" hidden>
@@ -367,14 +384,15 @@
                   <tr>
                     <th>Modelo / Família</th>
                     <th data-tt="th_matrix_prior">Tier / Pool</th>
-                    <th data-tt="th_matrix_cost">Preço API (1M)</th>
+                    <th data-tt="th_matrix_cost">Preço API (In / Out)</th>
+                    <th data-tt="th_matrix_aa">II / Custo tarefa</th>
                     <th data-tt="th_matrix_real">Desempenho Real</th>
                     <th>Teto Seguro</th>
                     <th data-tt="th_matrix_status">Status</th>
                   </tr>
                 </thead>
                 <tbody id="matrix-models-tbody">
-                  <tr><td colspan="6" class="p-muted" style="font-size:12px">Abra esta aba para carregar a matriz de modelos.</td></tr>
+                  <tr><td colspan="7" class="p-muted" style="font-size:12px">Abra esta aba para carregar a matriz de modelos.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -443,20 +461,20 @@
     if (_matrixInFlight && !options.force) return _matrixInFlight;
     const tbody = root.querySelector('#matrix-models-tbody');
     if (tbody && !ctx.state.modelMatrixData) {
-      tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="font-size:12px">Carregando matriz de modelos...</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="font-size:12px">Carregando matriz de modelos...</td></tr>';
     }
-    const p = Promise.resolve(ctx.transport.getModelMatrix({ include_legacy: true, days: 60 }))
+    const p = Promise.resolve(ctx.transport.getModelMatrix({ include_legacy: true, days: 60, force_aa: Boolean(options.forceAa) }))
       .then((data) => {
         if (data && typeof data === 'object') {
           ctx.state.modelMatrixData = data;
           _renderModelMatrix(ctx, root, data);
         } else if (tbody && !ctx.state.modelMatrixData) {
-          tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="font-size:12px">Resposta vazia ao carregar a matriz de modelos.</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="font-size:12px">Resposta vazia ao carregar a matriz de modelos.</td></tr>';
         }
       })
       .catch(() => {
         if (tbody) {
-          tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="font-size:12px">Não foi possível carregar a matriz de modelos.</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="font-size:12px">Não foi possível carregar a matriz de modelos.</td></tr>';
         }
       })
       .finally(() => {
@@ -494,6 +512,26 @@
     const resetEl = root.querySelector('#matrix-reset-btn');
     if (resetEl) {
       resetEl.hidden = !isOverride;
+    }
+
+    const aaStatus = d.aa_status || {};
+    const aaPill = root.querySelector('#matrix-aa-status-pill');
+    const aaClearBtn = root.querySelector('#matrix-aa-clear-btn');
+    if (aaPill) {
+      if (aaStatus.ok && Number(aaStatus.model_count || 0) > 0) {
+        const ver = aaStatus.intelligence_index_version ? ` v${aaStatus.intelligence_index_version}` : '';
+        aaPill.textContent = `AA${ver}: ${aaStatus.model_count} modelos`;
+        aaPill.className = 'p-pill p-pill-ok';
+      } else if (aaStatus.configured) {
+        aaPill.textContent = aaStatus.error ? `Chave salva (${aaStatus.error})` : 'Chave configurada';
+        aaPill.className = 'p-pill p-pill-warn';
+      } else {
+        aaPill.textContent = 'Opcional (API gratuita)';
+        aaPill.className = 'p-pill p-pill-neutral';
+      }
+    }
+    if (aaClearBtn) {
+      aaClearBtn.hidden = !Boolean(aaStatus.has_saved_key);
     }
 
     const tiersGrid = root.querySelector('#matrix-tiers-grid');
@@ -551,10 +589,11 @@
     const tbody = root.querySelector('#matrix-models-tbody');
     if (tbody) {
       if (!filtered.length) {
-        tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="font-size:12px">Nenhum modelo encontrado para o filtro atual.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" class="p-muted" style="font-size:12px">Nenhum modelo encontrado para o filtro atual.</td></tr>';
       } else {
         tbody.innerHTML = filtered.map((m) => {
           const emp = m.empirical || {};
+          const bm = m.benchmarks || {};
           const obs = Number(emp.tasks_observed || 0);
           const fpStr = obs > 0
             ? `${Number(emp.first_pass_rate_pct || 0).toFixed(0)}% · ${Number(emp.avg_quota_5h_pct || 0).toFixed(2)}% 5h (${obs})`
@@ -577,11 +616,20 @@
             stCls = 'p-pill-neutral';
           }
           const priceStr = `$${Number(m.input_per_1m || 0).toFixed(2)} / $${Number(m.output_per_1m || 0).toFixed(2)}`;
+          const cacheSub = `<div class="p-subtle" style="font-size:10px">Cache $${Number(m.cached_per_1m || 0).toFixed(3)}</div>`;
+          const iiHtml = bm.intelligence_index != null
+            ? `<span class="p-pill p-pill-brand" style="font-size:10.5px">II ${core.esc(Number(bm.intelligence_index).toFixed(1))}</span>`
+              + (bm.coding_index != null ? ` <span class="p-subtle" style="font-size:10px">Cod ${core.esc(Number(bm.coding_index).toFixed(1))}</span>` : '')
+            : '<span class="p-subtle" style="font-size:11px">II —</span>';
+          const taskCostVal = obs > 0 && Number(emp.avg_cost_usd || 0) > 0
+            ? `$${Number(emp.avg_cost_usd).toFixed(3)}/tarefa (real)`
+            : (m.ref_cost_per_task_usd != null ? `~$${Number(m.ref_cost_per_task_usd).toFixed(3)}/tarefa` : '—');
           return (
             '<tr>' +
             '<td><strong>' + core.esc(m.display_name || m.model_id) + '</strong><div class="p-subtle" style="font-size:11px">' + core.esc(m.model_id) + (m.effort ? ' · ' + core.esc(m.effort) : '') + '</div></td>' +
             '<td><span class="p-pill p-pill-neutral">' + core.esc(m.tier || 'T2') + '</span> <span class="p-subtle" style="font-size:11px">' + core.esc(m.pool || '—') + '</span></td>' +
-            '<td class="tabular" style="font-size:12px">' + core.esc(priceStr) + '</td>' +
+            '<td class="tabular" style="font-size:12px">' + core.esc(priceStr) + cacheSub + '</td>' +
+            '<td class="tabular" style="font-size:11.5px"><div>' + iiHtml + '</div><div class="p-subtle" style="font-size:10.5px;margin-top:2px">' + core.esc(taskCostVal) + '</div></td>' +
             '<td style="font-size:12px">' + core.esc(fpStr) + winBadge + '</td>' +
             '<td class="tabular" style="font-size:12px">' + core.esc(ceil) + '</td>' +
             '<td><span class="p-pill ' + stCls + '">' + core.esc(stLabel) + '</span></td>' +
@@ -2254,6 +2302,49 @@
 
       if (ev.target.closest('#matrix-price-sync-btn')) {
         if (ctx.openPriceSyncModal) ctx.openPriceSyncModal();
+        return;
+      }
+
+      if (ev.target.closest('#matrix-aa-config-btn')) {
+        const panel = root.querySelector('#matrix-aa-panel');
+        if (panel) panel.hidden = !panel.hidden;
+        return;
+      }
+
+      if (ev.target.closest('#matrix-aa-save-btn')) {
+        const inp = root.querySelector('#matrix-aa-key-input');
+        const keyVal = String((inp && inp.value) || '').trim();
+        if (!keyVal) {
+          if (ctx.showToast) ctx.showToast('Cole a API key gratuita do Artificial Analysis antes de salvar.', 'warn');
+          return;
+        }
+        if (ctx.transport && ctx.transport.updateSettings) {
+          try {
+            await ctx.transport.updateSettings({ benchmarks: { artificialAnalysisApiKey: keyVal } });
+            if (inp) inp.value = '';
+            if (ctx.showToast) ctx.showToast({ title: 'Chave AA salva', body: 'Buscando Intelligence Index do Artificial Analysis...', tone: 'ok' });
+            await _loadModelMatrix(ctx, root, { force: true, forceAa: true });
+          } catch (_) {
+            if (ctx.showToast) ctx.showToast('Erro ao salvar API key do Artificial Analysis.', 'warn');
+          }
+        }
+        return;
+      }
+
+      if (ev.target.closest('#matrix-aa-refresh-btn')) {
+        await _loadModelMatrix(ctx, root, { force: true, forceAa: true });
+        if (ctx.showToast) ctx.showToast({ title: 'Benchmarks atualizados', body: 'Consulta ao Artificial Analysis concluída.', tone: 'ok' });
+        return;
+      }
+
+      if (ev.target.closest('#matrix-aa-clear-btn')) {
+        if (ctx.transport && ctx.transport.updateSettings) {
+          try {
+            await ctx.transport.updateSettings({ benchmarks: { clearArtificialAnalysisApiKey: true } });
+            if (ctx.showToast) ctx.showToast({ title: 'Chave AA removida', body: 'A chave salva foi apagada.', tone: 'ok' });
+            await _loadModelMatrix(ctx, root, { force: true });
+          } catch (_) {}
+        }
         return;
       }
 

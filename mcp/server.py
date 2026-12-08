@@ -460,12 +460,17 @@ def get_planning_context(
 def get_model_matrix(
     include_legacy: bool = False,
     days: int = 60,
+    force_aa: bool = False,
     db_path: Path | None = None,
     settings_path: Path | None = None,
 ) -> dict[str, Any]:
     """Return active model matrix enriched with live empirical telemetry, context rot ceilings, and HierTS winners."""
     return queries.get_enriched_model_matrix(
-        {"include_legacy": bool(include_legacy), "days": max(1, int(days))},
+        {
+            "include_legacy": bool(include_legacy),
+            "days": max(1, int(days)),
+            "force_aa": bool(force_aa),
+        },
         db_path=db_path,
         settings_path=settings_path,
     )
@@ -496,12 +501,14 @@ def update_model_matrix(
 def app_get_model_matrix(
     include_legacy: bool = False,
     days: int = 60,
+    force_aa: bool = False,
     db_path: Path | None = None,
     settings_path: Path | None = None,
 ) -> dict[str, Any]:
     return get_model_matrix(
         include_legacy=include_legacy,
         days=days,
+        force_aa=force_aa,
         db_path=db_path,
         settings_path=settings_path,
     )
@@ -1705,8 +1712,12 @@ def build_fastmcp_server() -> Any:
         return app_snooze_chat(conversation_id=conversation_id, snooze=snooze, hours=hours)
 
     @server.tool(name="app_get_model_matrix", meta=APP_ONLY_META)
-    def _tool_app_get_model_matrix(include_legacy: bool = False, days: int = 60) -> dict[str, Any]:
-        return app_get_model_matrix(include_legacy=include_legacy, days=days)
+    def _tool_app_get_model_matrix(
+        include_legacy: bool = False,
+        days: int = 60,
+        force_aa: bool = False,
+    ) -> dict[str, Any]:
+        return app_get_model_matrix(include_legacy=include_legacy, days=days, force_aa=force_aa)
 
     @server.tool(name="app_reset_model_matrix", meta=APP_ONLY_META)
     def _tool_app_reset_model_matrix() -> dict[str, Any]:

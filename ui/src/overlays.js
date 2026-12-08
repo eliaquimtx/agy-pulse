@@ -179,15 +179,33 @@
 
       <!-- Price Sync Preview Modal -->
       <div id="price-sync-modal" class="p-backdrop" hidden>
-        <div class="p-modal" role="dialog" aria-modal="true" aria-label="Prévia de atualização de preços">
+        <div class="p-modal p-modal-wide" role="dialog" aria-modal="true" aria-label="Prévia de atualização de preços">
           <div class="p-modal-head">
             <div>
-              <h3 class="p-panel-title-sm">Prévia de atualização de preços</h3>
-              <p class="p-section-sub">Revise as alterações encontradas antes de aplicar.</p>
+              <h3 class="p-panel-title-sm">Sincronizar preços por provedor</h3>
+              <p class="p-section-sub">Foco nos modelos disponíveis no Antigravity (entrada, saída e cache por 1M tokens).</p>
             </div>
             <span id="price-sync-count" class="p-pill p-pill-brand">0 alterações</span>
           </div>
-          <div id="price-sync-body" class="p-stack-sm"></div>
+          <div id="price-sync-controls" class="p-stack-sm" style="margin-bottom:8px">
+            <div class="p-row-between" style="flex-wrap:wrap;gap:6px">
+              <div class="p-seg" role="group" aria-label="Escopo de modelos">
+                <button type="button" class="p-seg-btn active is-active" data-ps-scope="antigravity">Disponíveis no Antigravity</button>
+                <button type="button" class="p-seg-btn" data-ps-scope="all">Todos do catálogo</button>
+              </div>
+              <div class="p-row-actions" style="gap:6px">
+                <button type="button" class="p-btn p-btn-xs" id="price-sync-select-visible">Selecionar visíveis</button>
+                <button type="button" class="p-btn p-btn-soft p-btn-xs" id="price-sync-clear-sel">Limpar</button>
+              </div>
+            </div>
+            <div class="p-seg" id="price-sync-providers" role="group" aria-label="Filtrar por provedor">
+              <button type="button" class="p-seg-btn active is-active" data-ps-prov="all">Todos</button>
+              <button type="button" class="p-seg-btn" data-ps-prov="google">Google (Gemini)</button>
+              <button type="button" class="p-seg-btn" data-ps-prov="anthropic">Anthropic (Claude)</button>
+              <button type="button" class="p-seg-btn" data-ps-prov="openai">OpenAI</button>
+            </div>
+          </div>
+          <div id="price-sync-body" class="p-stack-sm" style="max-height:50vh;overflow:auto;padding-right:2px"></div>
           <div class="p-modal-foot">
             <button type="button" class="p-btn p-btn-sm" data-close-overlay="price-sync-modal">Cancelar</button>
             <button type="button" id="price-sync-apply-btn" class="p-btn p-btn-primary p-btn-sm">Confirmar e aplicar</button>
@@ -372,40 +390,163 @@
     _open(root, 'quick-cal-backdrop');
   }
 
-  function openPriceSyncModal(ctx, diffData) {
+  const _PS_PROVIDER_LABELS = {
+    google: 'Google (Gemini)',
+    anthropic: 'Anthropic (Claude)',
+    openai: 'OpenAI',
+    other: 'Outros',
+  };
+
+  function _inferPsProvider(item) {
+    const raw = String((item && item.provider) || '').toLowerCase();
+    if (raw === 'google' || raw === 'anthropic' || raw === 'openai') return raw;
+    const mid = String((item && (item.model_id || item.model || item.id)) || '').toLowerCase();
+    if (mid.includes('gemini')) return 'google';
+    if (mid.includes('claude')) return 'anthropic';
+    if (mid.includes('gpt') || /^o[134](-|$)/.test(mid)) return 'openai';
+    return 'other';
+  }
+
+  function _fmtUsdRate(v) {
+    if (v === null || v === undefined || v === '' || Number.isNaN(Number(v))) return '—';
+    const n = Number(v);
+    if (n === 0) return '$0.00';
+    return n < 0.1 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)}`;
+  }
+
+  function _renderPriceSyncList(ctx) {
     const root = ctx.root;
     const core = ns.core;
     if (!root) return;
+    const ps = ctx.state._priceSync || { items: [], selected: {}, scope: 'antigravity', provider: 'all' };
     const body = root.querySelector('#price-sync-body');
     const cnt = root.querySelector('#price-sync-count');
+    const applyBtn = root.querySelector('#price-sync-apply-btn');
+
+    const scopeItems = ps.items.filter((it) => (ps.scope === 'all' ? true : Boolean(it._inAgy)));
+    const provCounts = { all: scopeItems.length, google: 0, anthropic: 0, openai: 0 };
+    scopeItems.forEach((it) => {
+      if (provCounts[it._prov] !== undefined) provCounts[it._prov] += 1;
+    });
+
+    root.querySelectorAll('[data-ps-scope]').forEach((b) => {
+      const act = b.getAttribute('data-ps-scope') === ps.scope;
+      b.classList.toggle('active', act);
+      b.classList.toggle('is-active', act);
+    });
+    root.querySelectorAll('[data-ps-prov]').forEach((b) => {
+      const pk = b.getAttribute('data-ps-prov') || 'all';
+      const act = pk === ps.provider;
+      b.classList.toggle('active', act);
+      b.classList.toggle('is-active', act);
+      const baseLbl = pk === 'all' ? 'Todos' : (_PS_PROVIDER_LABELS[pk] || pk);
+      b.textContent = `${baseLbl} (${provCounts[pk] || 0})`;
+    });
+
+    const visible = scopeItems.filter((it) => (ps.provider === 'all' ? true : it._prov === ps.provider));
+    const selectedIds = Object.keys(ps.selected).filter((k) => ps.selected[k]);
+    ctx.state.pendingPriceUpdates = ps.items.filter((it) => Boolean(ps.selected[it._key]));
+
+    if (cnt) cnt.textContent = `${visible.length} visíveis · ${selectedIds.length} selecionados`;
+    if (applyBtn) {
+      applyBtn.disabled = selectedIds.length === 0;
+      applyBtn.textContent = selectedIds.length > 0 ? `Confirmar e aplicar (${selectedIds.length})` : 'Confirmar e aplicar';
+    }
+
+    if (!body) return;
+    if (!visible.length) {
+      body.innerHTML = ps.scope === 'antigravity'
+        ? '<div class="p-empty">Todos os modelos disponíveis no Antigravity já estão com os preços atualizados. Use "Todos do catálogo" para consultar outros provedores.</div>'
+        : '<div class="p-empty">Nenhuma alteração encontrada para este filtro.</div>';
+      return;
+    }
+
+    body.innerHTML = visible.map((c) => {
+      const oldObj = c.old || {};
+      const newObj = c.new || {};
+      const isUpdate = c.action === 'update' || oldObj.input_per_1m != null;
+      const inVal = newObj.input_per_1m != null ? newObj.input_per_1m : (c.input_per_1m != null ? c.input_per_1m : c.new_input_per_1m);
+      const outVal = newObj.output_per_1m != null ? newObj.output_per_1m : (c.output_per_1m != null ? c.output_per_1m : c.new_output_per_1m);
+      const cacheVal = newObj.cached_per_1m != null ? newObj.cached_per_1m : c.cached_per_1m;
+
+      let priceLine = '';
+      if (isUpdate) {
+        const oldIn = oldObj.input_per_1m != null ? oldObj.input_per_1m : c.old_input_per_1m;
+        const oldOut = oldObj.output_per_1m != null ? oldObj.output_per_1m : c.old_output_per_1m;
+        priceLine =
+          `<div style="text-align:right;font-size:11.5px">` +
+          `<div>In: <span class="p-subtle" style="text-decoration:line-through">${core.esc(_fmtUsdRate(oldIn))}</span> → <strong style="color:var(--ok)">${core.esc(_fmtUsdRate(inVal))}</strong></div>` +
+          `<div>Out: <span class="p-subtle" style="text-decoration:line-through">${core.esc(_fmtUsdRate(oldOut))}</span> → <strong style="color:var(--ok)">${core.esc(_fmtUsdRate(outVal))}</strong></div>` +
+          `</div>`;
+      } else {
+        priceLine =
+          `<div style="text-align:right;font-size:11.5px">` +
+          `<div>In <strong style="color:var(--ok)">${core.esc(_fmtUsdRate(inVal))}</strong> · Out <strong style="color:var(--ok)">${core.esc(_fmtUsdRate(outVal))}</strong></div>` +
+          `<div class="p-subtle" style="font-size:10.5px">Cache ${core.esc(_fmtUsdRate(cacheVal))} / 1M</div>` +
+          `</div>`;
+      }
+
+      const badges = [];
+      badges.push(`<span class="p-pill p-pill-neutral" style="font-size:10px">${core.esc(_PS_PROVIDER_LABELS[c._prov] || 'Outro')}</span>`);
+      if (c._inAgy) {
+        badges.push('<span class="p-pill p-pill-ok" style="font-size:10px">Antigravity</span>');
+      }
+      if (c.intelligence_index != null) {
+        badges.push(`<span class="p-pill p-pill-brand" style="font-size:10px">II ${core.esc(Number(c.intelligence_index).toFixed(1))}</span>`);
+      }
+      if (c.est_cost_per_task_usd != null && Number(c.est_cost_per_task_usd) > 0) {
+        badges.push(`<span class="p-subtle" style="font-size:10.5px">~${core.esc(_fmtUsdRate(c.est_cost_per_task_usd))}/tarefa</span>`);
+      }
+
+      const checked = ps.selected[c._key] ? ' checked' : '';
+      return `
+        <label class="p-sub p-row-between tabular" style="font-size:12px;gap:10px;cursor:pointer;align-items:center">
+          <div style="display:flex;align-items:flex-start;gap:8px;min-width:0;flex:1">
+            <input type="checkbox" data-ps-check="${core.esc(c._key)}"${checked} style="margin-top:3px" />
+            <div style="min-width:0">
+              <div style="font-weight:600;word-break:break-word">${core.esc(c.display_name || c.model || c.model_id || c.id || '')}</div>
+              <div class="p-subtle" style="font-size:11px">${core.esc(c.model_id || c.id || '')}</div>
+              <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;align-items:center">${badges.join('')}</div>
+            </div>
+          </div>
+          ${priceLine}
+        </label>
+      `;
+    }).join('');
+  }
+
+  function openPriceSyncModal(ctx, diffData) {
+    const root = ctx.root;
+    if (!root) return;
     const priceChanges = Array.isArray(diffData && diffData.price_changes) ? diffData.price_changes : [];
     const addedModels = Array.isArray(diffData && diffData.added) ? diffData.added : [];
     const rawList = (priceChanges.length || addedModels.length)
       ? priceChanges.concat(addedModels)
       : ((diffData && (diffData.changes || diffData.updates || diffData.diffs)) || []);
-    const changes = Array.isArray(rawList) ? rawList : [];
-    ctx.state.pendingPriceUpdates = changes;
-    if (cnt) cnt.textContent = `${changes.length} alteraç${changes.length === 1 ? 'ão' : 'ões'}`;
-    if (body) {
-      if (!changes.length) {
-        body.innerHTML = `<div class="p-empty">Sua tabela de preços já está atualizada.</div>`;
-      } else {
-        body.innerHTML = changes.map((c) => {
-          const oldObj = c.old || {};
-          const newObj = c.new || {};
-          const oldIn = oldObj.input_per_1m != null ? oldObj.input_per_1m : c.old_input_per_1m;
-          const newIn = newObj.input_per_1m != null ? newObj.input_per_1m : c.new_input_per_1m;
-          const before = c.before != null ? c.before : (oldIn != null ? `$${oldIn}` : 'Novo');
-          const after = c.after != null ? c.after : (newIn != null ? `$${newIn}` : '—');
-          return `
-            <div class="p-sub p-row-between tabular" style="font-size:12px">
-              <div><strong>${core.esc(c.model || c.model_id || c.id || '')}</strong><div class="p-subtle">${core.esc(c.field || 'Entrada / 1M tokens')}</div></div>
-              <div><span class="p-subtle" style="text-decoration:line-through">${core.esc(before)}</span> → <strong style="color:var(--ok)">${core.esc(after)}</strong></div>
-            </div>
-          `;
-        }).join('');
-      }
-    }
+    const items = (Array.isArray(rawList) ? rawList : []).map((it, idx) => {
+      const key = String(it.model_id || it.model || it.id || `row_${idx}`);
+      const inAgy = it.in_antigravity !== undefined
+        ? Boolean(it.in_antigravity)
+        : (it.action === 'update');
+      return Object.assign({}, it, {
+        _key: key,
+        _prov: _inferPsProvider(it),
+        _inAgy: inAgy,
+      });
+    });
+
+    const selected = {};
+    items.forEach((it) => {
+      if (it._inAgy) selected[it._key] = true;
+    });
+    const hasAgy = items.some((it) => it._inAgy);
+    ctx.state._priceSync = {
+      items,
+      selected,
+      scope: hasAgy ? 'antigravity' : 'all',
+      provider: 'all',
+    };
+    _renderPriceSyncList(ctx);
     _open(root, 'price-sync-modal');
   }
 
@@ -863,13 +1004,52 @@
         return;
       }
 
+      const psScopeBtn = ev.target.closest('[data-ps-scope]');
+      if (psScopeBtn && ctx.state && ctx.state._priceSync) {
+        ctx.state._priceSync.scope = psScopeBtn.getAttribute('data-ps-scope') || 'antigravity';
+        _renderPriceSyncList(ctx);
+        return;
+      }
+
+      const psProvBtn = ev.target.closest('[data-ps-prov]');
+      if (psProvBtn && ctx.state && ctx.state._priceSync) {
+        ctx.state._priceSync.provider = psProvBtn.getAttribute('data-ps-prov') || 'all';
+        _renderPriceSyncList(ctx);
+        return;
+      }
+
+      if (ev.target.closest('#price-sync-select-visible') && ctx.state && ctx.state._priceSync) {
+        const ps = ctx.state._priceSync;
+        ps.items.forEach((it) => {
+          const inScope = ps.scope === 'all' || Boolean(it._inAgy);
+          const inProv = ps.provider === 'all' || it._prov === ps.provider;
+          if (inScope && inProv) ps.selected[it._key] = true;
+        });
+        _renderPriceSyncList(ctx);
+        return;
+      }
+
+      if (ev.target.closest('#price-sync-clear-sel') && ctx.state && ctx.state._priceSync) {
+        ctx.state._priceSync.selected = {};
+        _renderPriceSyncList(ctx);
+        return;
+      }
+
       if (ev.target.closest('#price-sync-apply-btn') && ctx.transport) {
         const btn = ev.target.closest('#price-sync-apply-btn');
+        const chosen = ((ctx.state && ctx.state.pendingPriceUpdates) || []).map((it) => {
+          const clean = Object.assign({}, it);
+          delete clean._key;
+          delete clean._prov;
+          delete clean._inAgy;
+          return clean;
+        });
+        if (!chosen.length) return;
         btn.disabled = true;
         try {
-          await ctx.transport.applyPriceSync((ctx.state && ctx.state.pendingPriceUpdates) || []);
+          await ctx.transport.applyPriceSync(chosen);
           _close(root, 'price-sync-modal');
-          showToast(ctx, { title: 'Preços sincronizados', body: 'Catálogo atualizado com os novos valores.', tone: 'ok' });
+          showToast(ctx, { title: 'Preços sincronizados', body: `${chosen.length} modelo(s) atualizados no catálogo.`, tone: 'ok' });
           if (ctx.refresh) await ctx.refresh();
         } catch (err) {
           showToast(ctx, { title: 'Falha ao aplicar preços', body: String(err.message || err), tone: 'danger' });
@@ -889,6 +1069,12 @@
     });
 
     root.addEventListener('change', (ev) => {
+      const psChk = ev.target && ev.target.getAttribute && ev.target.getAttribute('data-ps-check');
+      if (psChk && ctx.state && ctx.state._priceSync) {
+        ctx.state._priceSync.selected[psChk] = Boolean(ev.target.checked);
+        _renderPriceSyncList(ctx);
+        return;
+      }
       const id = ev.target && ev.target.id;
       if (id === 'qcal-window') {
         _updateQcalWindowFields(root);

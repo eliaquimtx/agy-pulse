@@ -382,5 +382,84 @@ def test_mcp_tool_registry_exposes_three_new_llm_tools() -> None:
         "update_model_matrix",
         "app_get_model_matrix",
         "app_reset_model_matrix",
+        "app_get_update_status",
+        "app_check_update",
+        "app_apply_update",
+        "app_test_os_notification",
     ):
         assert expected in tool_names, f"Missing MCP tool: {expected}"
+
+
+def test_price_sync_diff_tags_providers_antigravity_and_task_cost() -> None:
+    matrix = pricing.load_matrix()
+    sample_raw = [
+        {
+            "id": "google",
+            "models": [
+                {
+                    "id": "gemini-4-neon",
+                    "name": "Gemini 4 Neon",
+                    "prices": {"input_mtok": 2.5, "cache_read_mtok": 0.25, "output_mtok": 12.0},
+                }
+            ],
+        },
+        {
+            "id": "anthropic",
+            "models": [
+                {
+                    "id": "claude-3-5-haiku-latest",
+                    "name": "Claude 3.5 Haiku",
+                    "prices": {"input_mtok": 0.8, "cache_read_mtok": 0.08, "output_mtok": 4.0},
+                }
+            ],
+        },
+    ]
+    diff = pricing.fetch_genai_prices_diff(matrix, raw_payload=sample_raw)
+    assert diff["antigravity_count"] >= 1
+    assert any(c["provider"] == "google" and c["in_antigravity"] is True and c["output_per_1m"] == 12.0 for c in diff["price_changes"])
+    assert any(a["provider"] == "anthropic" and a["in_antigravity"] is False and a["output_per_1m"] == 4.0 and a["est_cost_per_task_usd"] > 0 for a in diff["added"])
+    assert "google" in diff["providers_summary"]
+    assert "anthropic" in diff["providers_summary"]
+
+
+def test_artificial_analysis_benchmarks_fetch_cache_and_match(tmp_path: Path) -> None:
+    cache_path = tmp_path / "aa_cache.json"
+    calls = {"n": 0}
+
+    def fake_fetcher(url: str) -> dict[str, object]:
+        calls["n"] += 1
+        return {
+            "tier": "free",
+            "intelligence_index_version": 5,
+            "pagination": {"page": 1, "has_more": False},
+            "data": [
+                {
+                    "slug": "gemini-4-neon",
+                    "name": "Gemini 4 Neon",
+                    "model_creator": {"name": "Google"},
+                    "evaluations": {
+                        "artificial_analysis_intelligence_index": 82.4,
+                        "artificial_analysis_coding_index": 79.1,
+                    },
+                    "pricing": {"price_1m_input_tokens": 3.0, "price_1m_output_tokens": 15.0},
+                }
+            ],
+        }
+
+    res1 = pricing.fetch_artificial_analysis_benchmarks("aa_test_key_1234", force=True, cache_path=cache_path, fetcher=fake_fetcher)
+    assert res1["ok"] is True
+    assert res1["cached"] is False
+    assert res1["intelligence_index_version"] == 5
+    assert calls["n"] == 1
+
+    # Second call uses disk cache without invoking fetcher
+    res2 = pricing.fetch_artificial_analysis_benchmarks("aa_test_key_1234", force=False, cache_path=cache_path, fetcher=fake_fetcher)
+    assert res2["ok"] is True
+    assert res2["cached"] is True
+    assert calls["n"] == 1
+
+    bm = pricing.match_artificial_analysis_benchmark("gemini-4-neon-high", "Gemini 4 Neon (High)", res2["models"])
+    assert bm is not None
+    assert bm["intelligence_index"] == 82.4
+    assert bm["coding_index"] == 79.1
+    assert bm["est_cost_per_task_usd"] > 0

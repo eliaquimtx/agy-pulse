@@ -273,7 +273,31 @@ def sanitize_settings_for_ui(cfg: dict[str, object]) -> dict[str, object]:
             ref["apiKeyHint"] = hint if has_saved else ""
             ref["apiKeyStorage"] = storage
             ref["envKeyPresent"] = env_present
+    bench = safe.get("benchmarks")
+    if isinstance(bench, dict):
+        aa_enc = str(bench.pop("artificialAnalysisApiKeyEncrypted", "") or "").strip()
+        bench.pop("artificialAnalysisApiKey", None)
+        bench.pop("clearArtificialAnalysisApiKey", None)
+        aa_hint = str(bench.get("artificialAnalysisApiKeyHint") or "").strip()
+        aa_env = bool(os.environ.get("ARTIFICIAL_ANALYSIS_API_KEY", "").strip())
+        aa_has = bool(aa_enc)
+        bench["hasArtificialAnalysisKey"] = aa_has
+        bench["artificialAnalysisApiKeyHint"] = aa_hint if aa_has else ""
+        bench["artificialAnalysisEnvPresent"] = aa_env
     return safe
+
+
+def resolve_artificial_analysis_api_key(cfg: dict[str, object] | None = None) -> str:
+    """Resolve user Artificial Analysis API key (encrypted settings first, then env var)."""
+    loaded = cfg if isinstance(cfg, dict) else load_settings()
+    bench = loaded.get("benchmarks")
+    if isinstance(bench, dict):
+        enc = str(bench.get("artificialAnalysisApiKeyEncrypted") or "").strip()
+        if enc:
+            dec = unprotect_secret(enc)
+            if dec:
+                return dec
+    return os.environ.get("ARTIFICIAL_ANALYSIS_API_KEY", "").strip()
 
 DEFAULT_NOTIFICATION_SETTINGS: dict[str, object] = {
     "enabled": True,
@@ -415,6 +439,10 @@ DEFAULT_SETTINGS: dict[str, object] = {
             "timeoutSec": 15.0,
         },
     },
+    "benchmarks": {
+        "artificialAnalysisApiKeyEncrypted": "",
+        "artificialAnalysisApiKeyHint": "",
+    },
     "uiPrefs": {
         "appMode": "completo",
         "simples": {
@@ -500,6 +528,19 @@ def _prepare_patch_secrets(patch: dict[str, object]) -> dict[str, object]:
                 secret_val = raw_key.strip()
                 ref["apiKeyEncrypted"] = protect_secret(secret_val)
                 ref["apiKeyHint"] = mask_secret(secret_val)
+    bench = clean.get("benchmarks")
+    if isinstance(bench, dict):
+        clear_aa = bool(bench.pop("clearArtificialAnalysisApiKey", False))
+        raw_aa = bench.pop("artificialAnalysisApiKey", None)
+        bench.pop("hasArtificialAnalysisKey", None)
+        bench.pop("artificialAnalysisEnvPresent", None)
+        if clear_aa:
+            bench["artificialAnalysisApiKeyEncrypted"] = ""
+            bench["artificialAnalysisApiKeyHint"] = ""
+        elif isinstance(raw_aa, str) and raw_aa.strip():
+            aa_val = raw_aa.strip()
+            bench["artificialAnalysisApiKeyEncrypted"] = protect_secret(aa_val)
+            bench["artificialAnalysisApiKeyHint"] = mask_secret(aa_val)
     return clean
 
 
@@ -525,6 +566,10 @@ def save_settings(
     if isinstance(pred_cur, dict) and isinstance(pred_cur.get("llmRefiner"), dict):
         pred_cur["llmRefiner"].pop("apiKey", None)  # type: ignore[union-attr]
         pred_cur["llmRefiner"].pop("clearApiKey", None)  # type: ignore[union-attr]
+    bench_cur = current.get("benchmarks")
+    if isinstance(bench_cur, dict):
+        bench_cur.pop("artificialAnalysisApiKey", None)
+        bench_cur.pop("clearArtificialAnalysisApiKey", None)
 
     fd, tmp_name = tempfile.mkstemp(
         prefix=".settings-", suffix=".tmp", dir=str(target.parent)

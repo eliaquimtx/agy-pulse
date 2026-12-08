@@ -827,8 +827,10 @@ export async function startLoopbackServer(options = {}) {
       if (method === 'GET' && pathname === '/api/model-matrix') {
         const rawLeg = parsed.searchParams.get('includeLegacy') ?? parsed.searchParams.get('include_legacy');
         const includeLegacy = rawLeg === 'true' || rawLeg === '1';
+        const rawAa = parsed.searchParams.get('force_aa') ?? parsed.searchParams.get('forceAa');
+        const forceAa = rawAa === 'true' || rawAa === '1';
         const days = Number(parsed.searchParams.get('days') || 60);
-        sendJson(res, 200, await handlers.modelMatrix({ include_legacy: includeLegacy, days }));
+        sendJson(res, 200, await handlers.modelMatrix({ include_legacy: includeLegacy, days, force_aa: forceAa }));
         return;
       }
       if (method === 'POST' && pathname === '/api/model-matrix/reset') {

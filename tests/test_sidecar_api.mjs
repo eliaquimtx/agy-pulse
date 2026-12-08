@@ -230,5 +230,25 @@ test('sidecar loopback API serves global state and persists mutations', async (t
   const badWavRes = await fetch(`${srv.url}/assets/sounds/nonexistent.wav`);
   assert.equal(badWavRes.status, 404, 'non-allowlisted sound must return 404');
 
+  // 14. Verify /api/model-matrix, /api/models/refresh (update_model_matrix), and /api/model-matrix/reset
+  const mmRes = await fetch(`${srv.url}/api/model-matrix`);
+  assert.equal(mmRes.status, 200, 'GET /api/model-matrix should return 200');
+  const mmData = await mmRes.json();
+  assert.ok(Array.isArray(mmData.models) && mmData.models.length > 0, 'model-matrix should return models');
+  assert.ok(mmData.tiers_comparison && mmData.tiers_comparison.T1, 'model-matrix should return tiers_comparison');
+  assert.ok(mmData.health, 'model-matrix should return health');
+  assert.ok(String(mmData.refresh_prompt || '').includes('update_model_matrix'), 'refresh_prompt should mention update_model_matrix');
+  assert.ok(String(refreshData.fallbackPrompt || '').includes('update_model_matrix'), 'POST /api/models/refresh prompt should mention update_model_matrix');
+
+  const mmResetRes = await fetch(`${srv.url}/api/model-matrix/reset`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(mmResetRes.status, 200, 'POST /api/model-matrix/reset should return 200');
+  const mmResetData = await mmResetRes.json();
+  assert.equal(mmResetData.ok, true);
+  assert.equal(mmResetData.source, 'bundled');
+
   sseAc.abort();
 });

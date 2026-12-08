@@ -536,10 +536,31 @@ def collect_stats(steps: list[Step], gen: Msg | None, limit: int) -> dict:
         st["agent"] += checkpoint_summary_tokens(newer_step)
         st["active_checkpoint"] = newer_step.payload(STEP_CHECKPOINT).int(1)
 
-    st["total"] = sum(st[k] for k in (
+    st["raw_total"] = sum(st[k] for k in (
         "user", "agent", "tool", "system_messages", "system_prompt", "system_tools", "system_overhead",
         "rules", "skills", "subagents", "legacy_workflows", "workflows", "plugins", "mcp_tools",
     ))
+
+    # Calibrate heuristic breakdown against real tokenized API usage (input + cache_read + output)
+    # so used_tokens and category splits match Antigravity's official Context Window readout.
+    usage = chat.msg(4) if chat is not None else None
+    api_total = (usage.int(2) + usage.int(5) + usage.int(3)) if usage is not None else 0
+    if api_total > 0 and not has_newer and st["raw_total"] > 0:
+        scale = api_total / st["raw_total"]
+        cat_keys = (
+            "user", "agent", "tool", "system_messages", "system_prompt", "system_tools",
+            "system_overhead", "rules", "skills", "subagents", "legacy_workflows",
+            "workflows", "plugins", "mcp_tools",
+        )
+        for ck in cat_keys:
+            if st[ck] > 0:
+                st[ck] = max(1, int(round(st[ck] * scale)))
+        st["total"] = api_total
+        st["calibrated_to_api"] = True
+    else:
+        st["total"] = st["raw_total"]
+        st["calibrated_to_api"] = False
+
     st["limit"] = limit
     st["checkpoints"] = checkpoints
     st["knowledge_files"] = knowledge
@@ -817,7 +838,15 @@ def main():
     if args.model_catalog:
         with open(args.model_catalog, encoding="utf-8") as fh:
             catalog_entry = json.load(fh).get(model_id(gen)) or {}
-    limit = args.limit if args.limit > 0 else int(catalog_entry.get("maxTokens") or 0) or context_limit(gen)
+    native_limit = args.limit if args.limit > 0 else int(catalog_entry.get("maxTokens") or 0) or context_limit(gen)
+    req_budget = request_budget(gen)
+    # Match Antigravity's official Context Window ceiling: use the active request budget when enforced (< native window)
+    if args.limit > 0:
+        limit = args.limit
+    elif req_budget > 0 and (native_limit <= 0 or req_budget < native_limit):
+        limit = req_budget
+    else:
+        limit = native_limit
     st = collect_stats(steps, gen, limit)
     model = catalog_entry.get("displayName") or model_name(gen)
     system_files = detect_system_files(os.path.expanduser("~"), args.workspace, args.app_dir)
@@ -831,8 +860,11 @@ def main():
             "checkpoint_view": checkpoint_view(st),
             "text": render(st, model, system_files, args.width, False),
             "model_id": model_id(gen),
-            "request_budget_tokens": request_budget(gen),
+            "request_budget_tokens": req_budget,
+            "native_limit_tokens": native_limit,
             "used_tokens": st["total"],
+            "raw_estimated_tokens": st.get("raw_total", st["total"]),
+            "calibrated_to_api": bool(st.get("calibrated_to_api")),
             "limit_tokens": limit,
             "used_pct": round(min(100.0, pct(st["total"], limit)), 1),
             "free_tokens": limit - st["total"] if st["total"] < limit else 0,

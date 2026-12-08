@@ -15,7 +15,7 @@ def test_settings_normalize_and_persist_tooltip_prefs(tmp_path: Path) -> None:
     cfg_path = tmp_path / "settings.json"
     defaults = load_settings(cfg_path)
     tt = defaults["uiPrefs"]["tooltips"]
-    assert tt == {"enabled": True, "trigger": "card_hover", "disabledKeys": []}
+    assert tt == {"enabled": True, "trigger": "icon_hover", "disabledKeys": []}
 
     saved = save_settings(
         {
@@ -30,7 +30,7 @@ def test_settings_normalize_and_persist_tooltip_prefs(tmp_path: Path) -> None:
         },
         path=cfg_path,
     )
-    assert saved["popupMode"] == "compact"
+    assert saved["popupMode"] == "full"
     assert saved["uiPrefs"]["appMode"] == "completo"
     assert saved["uiPrefs"]["tooltips"] == {
         "enabled": True,

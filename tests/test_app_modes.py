@@ -13,9 +13,9 @@ from core import settings
 def test_ui_prefs_defaults_and_sanitization(tmp_path: Path) -> None:
     sp = tmp_path / "settings.json"
     cfg = settings.load_settings(sp)
-    assert cfg["uiPrefs"]["appMode"] == "simples"
-    assert cfg["uiPrefs"]["simples"]["blocks"] == []
-    assert cfg["popupMode"] == "compact"
+    assert cfg["uiPrefs"]["appMode"] == "completo"
+    assert len(cfg["uiPrefs"]["simples"]["blocks"]) == 17
+    assert cfg["popupMode"] == "full"
 
     settings.save_settings(
         {

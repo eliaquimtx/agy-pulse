@@ -1172,6 +1172,7 @@ def _load_arms_for_query(
                 shipped_by_model[mid] = sa
 
         local_by_model = {str(item["model_id"]): item for item in blended}
+        local_total_n = sum(int(item.get("sample_count") or 0) for item in blended)
         for mid, sa in shipped_by_model.items():
             sa_alpha = max(1.0, float(sa.get("alpha") or 1.0))
             sa_beta = max(1.0, float(sa.get("beta") or 1.0))
@@ -1180,14 +1181,17 @@ def _load_arms_for_query(
             sa_weight = max(0.0, float(sa.get("weight") or (sa_alpha + sa_beta - 2.0)))
             local_item = local_by_model.get(mid)
             if local_item is None:
+                if local_total_n >= _COLD_START_MIN_SAMPLES:
+                    continue
+                scale = max(0.0, 1.0 - (local_total_n / float(_COLD_START_MIN_SAMPLES)))
                 blended.append(
                     {
                         "task_archetype": archetype,
                         "context_bucket": str(sa.get("context_bucket") or bucket),
                         "tier": str(sa.get("tier") or ""),
                         "model_id": mid,
-                        "alpha": sa_alpha,
-                        "beta": sa_beta,
+                        "alpha": 1.0 + (sa_alpha - 1.0) * scale,
+                        "beta": 1.0 + (sa_beta - 1.0) * scale,
                         "ewma_cost_usd": sa_cost,
                         "ewma_duration_sec": sa_dur,
                         "sample_count": 0,
@@ -1604,6 +1608,7 @@ def _load_hierarchy_arms(
         (scope_level, scope_key, context_bucket),
     ).fetchall()
     result = {str(r["model_id"]): dict(r) for r in rows}
+    local_total_n = sum(int(v.get("n_samples") or 0) for v in result.values())
     shipped_h = priors.load_shipped_priors().get("hierarchy_arms") or []
     for sa in shipped_h:
         if (
@@ -1622,14 +1627,17 @@ def _load_hierarchy_arms(
         sa_weight = max(0.0, float(sa.get("weight") or (sa_alpha + sa_beta - 2.0)))
         local_item = result.get(mid)
         if local_item is None:
+            if local_total_n >= _COLD_START_MIN_SAMPLES:
+                continue
+            scale = max(0.0, 1.0 - (local_total_n / float(_COLD_START_MIN_SAMPLES)))
             result[mid] = {
                 "scope_level": scope_level,
                 "scope_key": scope_key,
                 "context_bucket": context_bucket,
                 "tier": str(sa.get("tier") or ""),
                 "model_id": mid,
-                "alpha": sa_alpha,
-                "beta": sa_beta,
+                "alpha": 1.0 + (sa_alpha - 1.0) * scale,
+                "beta": 1.0 + (sa_beta - 1.0) * scale,
                 "n_samples": 0,
                 "n_direct_votes": 0,
                 "n_inherited_votes": 0,

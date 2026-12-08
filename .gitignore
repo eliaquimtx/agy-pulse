@@ -1,5 +1,7 @@
 # Python
 __pycache__/
+core/__pycache__/
+*.pyc
 *.py[cod]
 *$py.class
 .pytest_cache/
@@ -8,7 +10,8 @@ __pycache__/
 # Node
 node_modules/
 
-# Local runtime artifacts
+# Local planning & runtime artifacts
+docs/superpowers/
 *.db
 *.db-wal
 *.db-shm

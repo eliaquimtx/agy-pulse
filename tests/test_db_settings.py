@@ -50,9 +50,9 @@ class TestDbAndSettings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             sp = Path(tmp) / "settings.json"
             s = settings.load_settings(sp)
-            self.assertEqual(s["inlineFooterMode"], "alerts_only")
-            self.assertFalse(s["autoLaunchPopup"])
-            self.assertFalse(s["globalHotkeyEnabled"])
+            self.assertEqual(s["inlineFooterMode"], "always")
+            self.assertTrue(s["autoLaunchPopup"])
+            self.assertTrue(s["globalHotkeyEnabled"])
             self.assertEqual(s["globalHotkey"], "Ctrl+Alt+P")
             self.assertEqual(s["idleCutoffMinutes"], 10)
             updated = settings.save_settings(

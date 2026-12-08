@@ -268,7 +268,13 @@ def test_kv_cache_breakeven_and_step_advisory(tmp_path: Path):
         conn.close()
 
 
-def test_tier_prior_uses_mean_success_directly_not_beta_ratio(tmp_path: Path) -> None:
+def test_tier_prior_uses_mean_success_directly_not_beta_ratio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core import priors
+
+    monkeypatch.setattr(priors, "DEFAULT_PRIORS_PATH", tmp_path / "no_priors.json")
+    priors._PRIORS_CACHE.clear()
     db_path = tmp_path / "pulse.db"
     db.init_db(db_path)
     conn = db.connect(db_path)

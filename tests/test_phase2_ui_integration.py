@@ -99,6 +99,42 @@ class TestPhase2UiIntegration(unittest.TestCase):
         self.assertIn("bandit-evidence", hud_html)
         self.assertIn("ess-quotas", hud_html)
 
+    def test_model_matrix_subtab_ajustes_shortcut_and_dual_transport(self) -> None:
+        src_dir = _UI_DIR / "src"
+        planejar_js = (src_dir / "views_planejar.js").read_text(encoding="utf-8")
+        ajustes_js = (src_dir / "views_ajustes.js").read_text(encoding="utf-8")
+        transport_js = (src_dir / "transport.js").read_text(encoding="utf-8")
+
+        for token in (
+            'data-planejar-sub="matrix"',
+            'data-planejar-panel="matrix"',
+            "matrix-ai-refresh-btn",
+            "matrix-refresh-prompt-box",
+            "matrix-reset-btn",
+            "matrix-tiers-grid",
+            "matrix-models-tbody",
+        ):
+            self.assertIn(token, planejar_js, f"views_planejar.js missing {token}")
+
+        self.assertIn("set-open-matrix", ajustes_js)
+        self.assertIn("planejar", ajustes_js)
+        self.assertIn("matrix", ajustes_js)
+
+        self.assertIn("app_get_model_matrix", transport_js)
+        self.assertIn("app_reset_model_matrix", transport_js)
+        self.assertIn("/api/model-matrix", transport_js)
+        self.assertIn("/api/model-matrix/reset", transport_js)
+        self.assertGreaterEqual(
+            transport_js.count("getModelMatrix:"),
+            2,
+            "getModelMatrix must be exposed in both MCP and HTTP transports",
+        )
+        self.assertGreaterEqual(
+            transport_js.count("resetModelMatrix:"),
+            2,
+            "resetModelMatrix must be exposed in both MCP and HTTP transports",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

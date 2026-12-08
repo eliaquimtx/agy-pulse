@@ -39,10 +39,14 @@
       '    <section class="p-panel p-stack-lg">' +
       '      <div class="p-panel-head">' +
       '        <div><h2 class="p-panel-title">Catálogo de modelos e preços</h2><p class="p-section-sub">Usado para calcular economia e comparar modelos.</p></div>' +
-      '        <span class="p-pill p-pill-ok" id="matrix-ttl-badge">Atualizado</span>' +
+      '        <div class="p-row-actions" style="gap:6px">' +
+      '          <span class="p-pill p-pill-neutral" id="matrix-source-badge">Padrão</span>' +
+      '          <span class="p-pill p-pill-ok" id="matrix-ttl-badge">Atualizado</span>' +
+      '        </div>' +
       '      </div>' +
       '      <div id="tiers-list" class="p-stack-sm"></div>' +
       '      <div class="p-row-actions">' +
+      '        <button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-open-matrix">Abrir Matriz de Modelos</button>' +
       '        <button type="button" class="p-btn p-btn-sm" id="set-sync-prices">Sincronizar preços</button>' +
       '        <button type="button" class="p-btn p-btn-soft p-btn-sm" id="set-search-models">Pesquisar modelos novos</button>' +
       '      </div>' +
@@ -960,6 +964,21 @@
       });
     }
 
+    var openMatrixBtn = root.querySelector('#set-open-matrix');
+    if (openMatrixBtn) {
+      openMatrixBtn.addEventListener('click', function () {
+        if (ctx.state) ctx.state.planejarSub = 'matrix';
+        if (ctx.navigate) {
+          ctx.navigate('planejar', { sub: 'matrix' });
+        } else if (ctx.setTab) {
+          ctx.setTab('planejar', { sub: 'matrix' });
+        }
+        if (ns.viewsPlanejar && ns.viewsPlanejar.setSubTab) {
+          ns.viewsPlanejar.setSubTab(ctx, 'matrix', { force: true });
+        }
+      });
+    }
+
     var syncBtn = root.querySelector('#set-sync-prices');
     if (syncBtn) syncBtn.addEventListener('click', function () { if (ctx.openPriceSyncModal) ctx.openPriceSyncModal(); });
 
@@ -1221,6 +1240,13 @@
       var needsUpdate = Boolean(mh.ttl_expired || mh.needs_attention);
       ttlBadge.textContent = needsUpdate ? 'Precisa atualizar' : 'Atualizado';
       ttlBadge.className = 'p-pill ' + (needsUpdate ? 'p-pill-warn' : 'p-pill-ok');
+    }
+    var srcBadge = root.querySelector('#matrix-source-badge');
+    if (srcBadge && state.model_matrix_health) {
+      var src = String(state.model_matrix_health.source || 'bundled').toLowerCase();
+      var isCustom = src === 'user_override' || src === 'override' || src === 'custom';
+      srcBadge.textContent = isCustom ? 'Customizada' : 'Padrão';
+      srcBadge.className = 'p-pill ' + (isCustom ? 'p-pill-info' : 'p-pill-neutral');
     }
 
     var tiersList = root.querySelector('#tiers-list');

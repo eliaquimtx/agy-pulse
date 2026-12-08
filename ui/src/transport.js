@@ -199,6 +199,8 @@
       applyPriceSync: (updates) =>
         callTool('app_apply_price_sync', { updates: Array.isArray(updates) ? updates : [] }),
       getRecommendation: (params) => callTool('app_get_recommendation', params || {}),
+      getModelMatrix: (params) => callTool('app_get_model_matrix', params || {}),
+      resetModelMatrix: () => callTool('app_reset_model_matrix', {}),
       getDiagnostics: (params) => callTool('app_get_diagnostics', params || {}),
       getAccountSchedule: () => callTool('app_get_account_schedule', {}),
       snoozeChat: (payload) => callTool('app_snooze_chat', payload || {}),
@@ -357,6 +359,8 @@
           body: JSON.stringify({ updates: Array.isArray(updates) ? updates : [] }),
         }),
       getRecommendation: (params) => req(`/api/recommendation${qs(params)}`),
+      getModelMatrix: (params) => req(`/api/model-matrix${qs(params)}`),
+      resetModelMatrix: () => req('/api/model-matrix/reset', { method: 'POST', body: '{}' }),
       getDiagnostics: (params) => req(`/api/diagnostics${qs(params)}`),
       getAccountSchedule: () => req('/api/scheduler'),
       snoozeChat: (payload) =>

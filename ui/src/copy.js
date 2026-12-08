@@ -12,6 +12,8 @@
     rec: { tab: 'planejar', sub: 'models' },
     roteamento: { tab: 'planejar', sub: 'models' },
     previsoes: { tab: 'planejar', sub: 'runway' },
+    matrix: { tab: 'planejar', sub: 'matrix' },
+    matriz: { tab: 'planejar', sub: 'matrix' },
     planejar: { tab: 'planejar', sub: 'sim' },
     explore: { tab: 'historico' },
     longterm: { tab: 'historico' },
@@ -577,6 +579,30 @@
       why: 'Mostra de relance se um modelo caro realmente acerta mais — ou se existe um mais barato na linha pontilhada (fronteira ideal) que entrega quase o mesmo resultado.',
       how: 'Busque pontos no canto superior esquerdo (Zona ideal). Passe o mouse ou clique em um ponto para comparar com o recomendado, filtre pela legenda ou alterne entre Zoom e escala 0–100%.',
     },
+    th_matrix_prior: {
+      title: 'Prior (Catálogo / Benchmarks)',
+      what: 'Posição inicial do modelo baseada em benchmarks públicos, preço por milhão de tokens e regras da matriz.',
+      why: 'Serve de ponto de partida enquanto o seu histórico pessoal ainda tem poucas amostras.',
+      how: 'Compare com o desempenho real ao lado para ver se o modelo performa acima ou abaixo do esperado no seu fluxo.',
+    },
+    th_matrix_real: {
+      title: 'Desempenho Real (Telemetria)',
+      what: 'Taxa de acerto de primeira, custo médio por tarefa e número de tarefas observadas no seu histórico local.',
+      why: 'Mostra o comportamento real do modelo nos seus repositórios, que tem peso crescente conforme as amostras acumulam.',
+      how: 'Modelos com mais amostras têm recomendação mais confiável pelo bandit contextual.',
+    },
+    th_matrix_status: {
+      title: 'Status na Matriz',
+      what: 'Classificação operacional do modelo: Ativo, Pareto-dominado, Pool restrito ou Sunset / Legado.',
+      why: 'Evita gastar cota em modelos obsoletos ou dominados por alternativas mais baratas e igualmente precisas.',
+      how: 'Use os filtros acima da tabela para inspecionar modelos fora da lista ativa padrão.',
+    },
+    th_matrix_cost: {
+      title: 'Preço API (Entrada / Saída)',
+      what: 'Custo de referência por 1M de tokens de entrada e saída (USD) usado para estimar o custo equivalente.',
+      why: 'Permite comparar o peso relativo de cada modelo mesmo em planos por assinatura.',
+      how: 'Use "Sincronizar Preços" para atualizar valores sem perder calibrações ou notas da matriz.',
+    },
   };
 
   const TOOLTIP_GROUPS = [
@@ -598,6 +624,7 @@
         'th_model', 'th_profile', 'th_cost_typical', 'th_cost_p85', 'th_first_pass',
         'th_verdict', 'th_quota_per_task', 'th_yield_5h', 'th_pool', 'th_runway_now',
         'th_runway_proj', 'th_breach_risk', 'th_cost_est', 'th_impact_5h',
+        'th_matrix_prior', 'th_matrix_real', 'th_matrix_status', 'th_matrix_cost',
       ],
     },
     {

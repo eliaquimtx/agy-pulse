@@ -2030,6 +2030,8 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
     rec: { tab: 'planejar', sub: 'models' },
     roteamento: { tab: 'planejar', sub: 'models' },
     previsoes: { tab: 'planejar', sub: 'runway' },
+    matrix: { tab: 'planejar', sub: 'matrix' },
+    matriz: { tab: 'planejar', sub: 'matrix' },
     planejar: { tab: 'planejar', sub: 'sim' },
     explore: { tab: 'historico' },
     longterm: { tab: 'historico' },
@@ -2595,6 +2597,30 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
       why: 'Mostra de relance se um modelo caro realmente acerta mais — ou se existe um mais barato na linha pontilhada (fronteira ideal) que entrega quase o mesmo resultado.',
       how: 'Busque pontos no canto superior esquerdo (Zona ideal). Passe o mouse ou clique em um ponto para comparar com o recomendado, filtre pela legenda ou alterne entre Zoom e escala 0–100%.',
     },
+    th_matrix_prior: {
+      title: 'Prior (Catálogo / Benchmarks)',
+      what: 'Posição inicial do modelo baseada em benchmarks públicos, preço por milhão de tokens e regras da matriz.',
+      why: 'Serve de ponto de partida enquanto o seu histórico pessoal ainda tem poucas amostras.',
+      how: 'Compare com o desempenho real ao lado para ver se o modelo performa acima ou abaixo do esperado no seu fluxo.',
+    },
+    th_matrix_real: {
+      title: 'Desempenho Real (Telemetria)',
+      what: 'Taxa de acerto de primeira, custo médio por tarefa e número de tarefas observadas no seu histórico local.',
+      why: 'Mostra o comportamento real do modelo nos seus repositórios, que tem peso crescente conforme as amostras acumulam.',
+      how: 'Modelos com mais amostras têm recomendação mais confiável pelo bandit contextual.',
+    },
+    th_matrix_status: {
+      title: 'Status na Matriz',
+      what: 'Classificação operacional do modelo: Ativo, Pareto-dominado, Pool restrito ou Sunset / Legado.',
+      why: 'Evita gastar cota em modelos obsoletos ou dominados por alternativas mais baratas e igualmente precisas.',
+      how: 'Use os filtros acima da tabela para inspecionar modelos fora da lista ativa padrão.',
+    },
+    th_matrix_cost: {
+      title: 'Preço API (Entrada / Saída)',
+      what: 'Custo de referência por 1M de tokens de entrada e saída (USD) usado para estimar o custo equivalente.',
+      why: 'Permite comparar o peso relativo de cada modelo mesmo em planos por assinatura.',
+      how: 'Use "Sincronizar Preços" para atualizar valores sem perder calibrações ou notas da matriz.',
+    },
   };
 
   const TOOLTIP_GROUPS = [
@@ -2616,6 +2642,7 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
         'th_model', 'th_profile', 'th_cost_typical', 'th_cost_p85', 'th_first_pass',
         'th_verdict', 'th_quota_per_task', 'th_yield_5h', 'th_pool', 'th_runway_now',
         'th_runway_proj', 'th_breach_risk', 'th_cost_est', 'th_impact_5h',
+        'th_matrix_prior', 'th_matrix_real', 'th_matrix_status', 'th_matrix_cost',
       ],
     },
     {
@@ -2862,6 +2889,8 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
       applyPriceSync: (updates) =>
         callTool('app_apply_price_sync', { updates: Array.isArray(updates) ? updates : [] }),
       getRecommendation: (params) => callTool('app_get_recommendation', params || {}),
+      getModelMatrix: (params) => callTool('app_get_model_matrix', params || {}),
+      resetModelMatrix: () => callTool('app_reset_model_matrix', {}),
       getDiagnostics: (params) => callTool('app_get_diagnostics', params || {}),
       getAccountSchedule: () => callTool('app_get_account_schedule', {}),
       snoozeChat: (payload) => callTool('app_snooze_chat', payload || {}),
@@ -3020,6 +3049,8 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
           body: JSON.stringify({ updates: Array.isArray(updates) ? updates : [] }),
         }),
       getRecommendation: (params) => req(`/api/recommendation${qs(params)}`),
+      getModelMatrix: (params) => req(`/api/model-matrix${qs(params)}`),
+      resetModelMatrix: () => req('/api/model-matrix/reset', { method: 'POST', body: '{}' }),
       getDiagnostics: (params) => req(`/api/diagnostics${qs(params)}`),
       getAccountSchedule: () => req('/api/scheduler'),
       snoozeChat: (payload) =>
@@ -5450,6 +5481,7 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
           <div class="p-seg" role="tablist" aria-label="Subtelas de Planejar">
             <button type="button" class="p-seg-btn active is-active" data-planejar-sub="sim" role="tab" aria-selected="true">Testar antes de enviar</button>
             <button type="button" class="p-seg-btn" data-planejar-sub="models" role="tab" aria-selected="false">Qual modelo usar</button>
+            <button type="button" class="p-seg-btn" data-planejar-sub="matrix" role="tab" aria-selected="false">Matriz de Modelos</button>
             <button type="button" class="p-seg-btn" data-planejar-sub="runway" role="tab" aria-selected="false">Previsão dos ciclos</button>
             <button type="button" class="p-seg-btn" data-planejar-sub="ai_history" role="tab" aria-selected="false">Histórico IA</button>
           </div>
@@ -5740,11 +5772,81 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
             <div id="ai-hist-list" class="p-stack-sm"></div>
           </section>
         </div>
+
+        <!-- 2E: Matriz de Modelos (Prior × Real) -->
+        <div class="p-subpanel p-stack" data-planejar-panel="matrix" hidden>
+          <section class="p-panel p-stack" data-module-id="planejar_model_matrix">
+            <div class="p-panel-head">
+              <div>
+                <h2 class="p-panel-title">Matriz de Modelos (Prior × Real)</h2>
+                <p class="p-section-sub">Compare o catálogo de tiers e preços com o desempenho empírico observado nas suas tarefas reais.</p>
+              </div>
+              <div class="p-row-actions" style="flex-wrap:wrap;gap:6px">
+                <span id="matrix-verified-pill" class="p-pill p-pill-neutral">Verificado: —</span>
+                <span id="matrix-ttl-pill" class="p-pill p-pill-ok">TTL OK</span>
+                <span id="matrix-source-pill" class="p-pill p-pill-neutral">Fonte: Padrão</span>
+              </div>
+            </div>
+
+            <div class="p-row-between" style="flex-wrap:wrap;gap:8px">
+              <div class="p-row-actions" style="flex-wrap:wrap;gap:6px">
+                <button type="button" class="p-btn p-btn-primary p-btn-sm" id="matrix-ai-refresh-btn">Atualizar Matriz via IA</button>
+                <button type="button" class="p-btn p-btn-sm" id="matrix-price-sync-btn">Sincronizar Preços</button>
+                <button type="button" class="p-btn p-btn-soft p-btn-sm" id="matrix-reset-btn">Restaurar Padrão</button>
+              </div>
+              <input type="search" id="matrix-search-input" class="p-input" style="max-width:260px;height:32px;font-size:12px" placeholder="Filtrar modelo, família ou pool..." aria-label="Filtrar modelos na matriz" />
+            </div>
+
+            <div id="matrix-refresh-prompt-wrap" class="p-sub p-stack-sm" hidden>
+              <div class="p-row-between">
+                <strong style="font-size:12px">Prompt de atualização da Matriz (cole no chat do agente)</strong>
+                <div class="p-row-actions" style="gap:6px">
+                  <button type="button" class="p-btn p-btn-sm" id="matrix-copy-prompt-select-btn">Selecionar tudo</button>
+                  <button type="button" class="p-btn p-btn-soft p-btn-sm" id="matrix-close-prompt-btn">Fechar</button>
+                </div>
+              </div>
+              <textarea id="matrix-refresh-prompt-box" class="p-textarea" rows="5" readonly style="font-family:var(--font-mono,monospace);font-size:11px"></textarea>
+            </div>
+
+            <div id="matrix-tiers-grid" class="p-grid-4"></div>
+
+            <div class="p-row-between" style="flex-wrap:wrap;gap:8px">
+              <div class="p-seg" role="group" aria-label="Filtro de status da matriz">
+                <button type="button" class="p-seg-btn active is-active" data-matrix-filter="active">Ativos</button>
+                <button type="button" class="p-seg-btn" data-matrix-filter="pareto">Pareto-dominados</button>
+                <button type="button" class="p-seg-btn" data-matrix-filter="restricted">Pool restrito</button>
+                <button type="button" class="p-seg-btn" data-matrix-filter="legacy">Sunset / Legado</button>
+              </div>
+              <span id="matrix-models-count" class="p-subtle tabular" style="font-size:12px">—</span>
+            </div>
+
+            <div class="p-table-wrap">
+              <table class="p-table">
+                <thead>
+                  <tr>
+                    <th>Modelo / Família</th>
+                    <th data-tt="th_matrix_prior">Tier / Pool</th>
+                    <th data-tt="th_matrix_cost">Preço API (1M)</th>
+                    <th data-tt="th_matrix_real">Desempenho Real</th>
+                    <th>Teto Seguro</th>
+                    <th data-tt="th_matrix_status">Status</th>
+                  </tr>
+                </thead>
+                <tbody id="matrix-models-tbody">
+                  <tr><td colspan="6" class="p-muted" style="font-size:12px">Abra esta aba para carregar a matriz de modelos.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
       </div>
     `;
   }
 
   let _aiHistInFlight = null;
+  let _matrixInFlight = null;
+  let _matrixResetArmed = false;
+  let _matrixResetTimer = null;
 
   function _aiHistorySignature(data) {
     const d = data || {};
@@ -5765,7 +5867,7 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
     const root = ctx.root;
     if (!root) return;
     const options = opts || {};
-    const target = subKey === 'models' || subKey === 'runway' || subKey === 'ai_history' ? subKey : 'sim';
+    const target = subKey === 'models' || subKey === 'matrix' || subKey === 'runway' || subKey === 'ai_history' ? subKey : 'sim';
     ctx.state.planejarSub = target;
     root.querySelectorAll('[data-planejar-sub]').forEach((btn) => {
       const active = btn.getAttribute('data-planejar-sub') === target;
@@ -5776,6 +5878,12 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
     root.querySelectorAll('[data-planejar-panel]').forEach((panel) => {
       panel.hidden = panel.getAttribute('data-planejar-panel') !== target;
     });
+    if (target === 'matrix') {
+      if (ctx.state.modelMatrixData) {
+        _renderModelMatrix(ctx, root, ctx.state.modelMatrixData);
+      }
+      _loadModelMatrix(ctx, root, { force: Boolean(options.force || options.fromRender) });
+    }
     if (target === 'ai_history') {
       if (ctx.state._aiHistoryLoaded && ctx.state.aiHistory) {
         _renderAiHistory(ctx, root);
@@ -5784,6 +5892,147 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
         if (!ctx.state._aiHistoryLoaded || ctx.state._aiHistoryDirty || options.force) {
           _loadAiHistory(ctx, root, { force: Boolean(options.force) });
         }
+      }
+    }
+  }
+
+  async function _loadModelMatrix(ctx, root, opts) {
+    const options = opts || {};
+    if (!ctx.transport || !ctx.transport.getModelMatrix) return;
+    if (_matrixInFlight && !options.force) return _matrixInFlight;
+    const tbody = root.querySelector('#matrix-models-tbody');
+    if (tbody && !ctx.state.modelMatrixData) {
+      tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="font-size:12px">Carregando matriz de modelos...</td></tr>';
+    }
+    const p = Promise.resolve(ctx.transport.getModelMatrix({ include_legacy: true, days: 60 }))
+      .then((data) => {
+        if (data && typeof data === 'object') {
+          ctx.state.modelMatrixData = data;
+          _renderModelMatrix(ctx, root, data);
+        }
+      })
+      .catch(() => {
+        if (tbody && !ctx.state.modelMatrixData) {
+          tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="font-size:12px">Não foi possível carregar a matriz de modelos.</td></tr>';
+        }
+      })
+      .finally(() => {
+        if (_matrixInFlight === p) _matrixInFlight = null;
+      });
+    _matrixInFlight = p;
+    return p;
+  }
+
+  function _renderModelMatrix(ctx, root, data) {
+    const d = data || {};
+    const health = d.health || {};
+    const verifiedEl = root.querySelector('#matrix-verified-pill');
+    const ttlEl = root.querySelector('#matrix-ttl-pill');
+    const sourceEl = root.querySelector('#matrix-source-pill');
+    if (verifiedEl) {
+      const lv = health.last_verified || '—';
+      const age = Number.isFinite(Number(health.age_days)) ? ` (${Number(health.age_days)}d)` : '';
+      verifiedEl.textContent = `Verificado: ${lv}${age}`;
+    }
+    if (ttlEl) {
+      const expired = Boolean(health.ttl_expired || health.needs_attention);
+      ttlEl.textContent = expired ? 'TTL Expirado' : 'TTL OK';
+      ttlEl.className = 'p-pill ' + (expired ? 'p-pill-warn' : 'p-pill-ok');
+    }
+    if (sourceEl) {
+      const src = String(d.source || health.source || 'bundled').toLowerCase();
+      const isOverride = src === 'user_override' || src === 'override' || src === 'custom';
+      sourceEl.textContent = isOverride ? 'Fonte: Customizada (OTA-safe)' : 'Fonte: Padrão do Plugin';
+      sourceEl.className = 'p-pill ' + (isOverride ? 'p-pill-info' : 'p-pill-neutral');
+    }
+
+    const tiersGrid = root.querySelector('#matrix-tiers-grid');
+    if (tiersGrid) {
+      const tc = d.tiers_comparison || {};
+      const order = ['T1', 'T2', 'T3', 'T4'];
+      tiersGrid.innerHTML = order.map((tk) => {
+        const item = tc[tk] || {};
+        const emp = item.primary_empirical || {};
+        const obs = Number(emp.tasks_observed || 0);
+        const fp = obs > 0 ? `${Number(emp.first_pass_rate_pct || 0).toFixed(0)}% acerto` : 'Sem amostras';
+        const cost = obs > 0 ? `$${Number(emp.avg_cost_usd || 0).toFixed(3)}/tarefa` : 'Prior ativo';
+        const primaryLabel = item.primary ? core.modelLabel(item.primary) : '—';
+        return (
+          '<div class="p-sub p-stack-sm" style="padding:12px">' +
+          '<div class="p-row-between"><strong>' + core.esc(tk) + '</strong><span class="p-subtle" style="font-size:11px">' + core.esc(copy.humanizeTier(tk)) + '</span></div>' +
+          '<div style="font-size:12px;font-weight:600">' + core.esc(primaryLabel) + '</div>' +
+          '<div class="p-muted" style="font-size:11px">' + core.esc(item.role || 'Catálogo padrão') + '</div>' +
+          '<div class="p-row-between" style="font-size:11px;margin-top:4px"><span class="p-pill p-pill-neutral">' + core.esc(fp) + '</span><span class="p-subtle tabular">' + core.esc(cost) + '</span></div>' +
+          '</div>'
+        );
+      }).join('');
+    }
+
+    const filterKey = (ctx.state && ctx.state.matrixFilter) || 'active';
+    const searchQ = String((root.querySelector('#matrix-search-input') || {}).value || '').trim().toLowerCase();
+    const allModels = Array.isArray(d.models) ? d.models : [];
+    const filtered = allModels.filter((m) => {
+      const st = String(m.status || 'active').toLowerCase();
+      const pool = String(m.pool || '').toLowerCase();
+      const isLegacy = st === 'legacy' || st === 'deprecated' || st === 'sunset';
+      const isPareto = Boolean(m.pareto_dominated);
+      const isRestricted = pool.includes('claude') || pool.includes('openai') || pool.includes('restricted') || st === 'restricted';
+      if (filterKey === 'active' && (isLegacy || isPareto)) return false;
+      if (filterKey === 'pareto' && !isPareto) return false;
+      if (filterKey === 'restricted' && !isRestricted) return false;
+      if (filterKey === 'legacy' && !isLegacy) return false;
+      if (searchQ) {
+        const hay = `${m.model_id || ''} ${m.display_name || ''} ${m.model_family || ''} ${m.pool || ''} ${m.tier || ''}`.toLowerCase();
+        if (!hay.includes(searchQ)) return false;
+      }
+      return true;
+    });
+
+    const countEl = root.querySelector('#matrix-models-count');
+    if (countEl) {
+      countEl.textContent = `${filtered.length} de ${allModels.length} modelos`;
+    }
+
+    const tbody = root.querySelector('#matrix-models-tbody');
+    if (tbody) {
+      if (!filtered.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="font-size:12px">Nenhum modelo encontrado para o filtro atual.</td></tr>';
+      } else {
+        tbody.innerHTML = filtered.map((m) => {
+          const emp = m.empirical || {};
+          const obs = Number(emp.tasks_observed || 0);
+          const fpStr = obs > 0
+            ? `${Number(emp.first_pass_rate_pct || 0).toFixed(0)}% (${obs} tarefas)`
+            : 'Sem amostras';
+          const winners = Array.isArray(emp.bandit_winning_categories) ? emp.bandit_winning_categories : [];
+          const winBadge = winners.length
+            ? `<div class="p-subtle" style="font-size:10px;margin-top:2px">Líder em: ${core.esc(winners.slice(0, 3).join(', '))}</div>`
+            : '';
+          const ceil = emp.empirical_safe_ceiling_tokens
+            ? `${Math.round(Number(emp.empirical_safe_ceiling_tokens) / 1000)}k tok`
+            : (m.context_window ? `${Math.round(Number(m.context_window) / 1000)}k janela` : '—');
+          const st = String(m.status || 'active').toLowerCase();
+          let stLabel = 'Ativo';
+          let stCls = 'p-pill-ok';
+          if (st === 'legacy' || st === 'deprecated' || st === 'sunset') {
+            stLabel = 'Legado';
+            stCls = 'p-pill-warn';
+          } else if (m.pareto_dominated) {
+            stLabel = 'Pareto-dominado';
+            stCls = 'p-pill-neutral';
+          }
+          const priceStr = `$${Number(m.input_per_1m || 0).toFixed(2)} / $${Number(m.output_per_1m || 0).toFixed(2)}`;
+          return (
+            '<tr>' +
+            '<td><strong>' + core.esc(m.display_name || m.model_id) + '</strong><div class="p-subtle" style="font-size:11px">' + core.esc(m.model_id) + (m.effort ? ' · ' + core.esc(m.effort) : '') + '</div></td>' +
+            '<td><span class="p-pill p-pill-neutral">' + core.esc(m.tier || 'T2') + '</span> <span class="p-subtle" style="font-size:11px">' + core.esc(m.pool || '—') + '</span></td>' +
+            '<td class="tabular" style="font-size:12px">' + core.esc(priceStr) + '</td>' +
+            '<td style="font-size:12px">' + core.esc(fpStr) + winBadge + '</td>' +
+            '<td class="tabular" style="font-size:12px">' + core.esc(ceil) + '</td>' +
+            '<td><span class="p-pill ' + stCls + '">' + core.esc(stLabel) + '</span></td>' +
+            '</tr>'
+          );
+        }).join('');
       }
     }
   }
@@ -7397,6 +7646,90 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
         return;
       }
 
+      const matrixFilterBtn = ev.target.closest('[data-matrix-filter]');
+      if (matrixFilterBtn) {
+        ctx.state.matrixFilter = matrixFilterBtn.getAttribute('data-matrix-filter') || 'active';
+        root.querySelectorAll('[data-matrix-filter]').forEach((b) => {
+          const act = b === matrixFilterBtn;
+          b.classList.toggle('active', act);
+          b.classList.toggle('is-active', act);
+        });
+        if (ctx.state.modelMatrixData) {
+          _renderModelMatrix(ctx, root, ctx.state.modelMatrixData);
+        }
+        return;
+      }
+
+      if (ev.target.closest('#matrix-ai-refresh-btn')) {
+        const wrap = root.querySelector('#matrix-refresh-prompt-wrap');
+        const box = root.querySelector('#matrix-refresh-prompt-box');
+        let promptText = (ctx.state.modelMatrixData && ctx.state.modelMatrixData.refresh_prompt) || '';
+        if (!promptText && ctx.transport && ctx.transport.refreshModels) {
+          try {
+            const res = await ctx.transport.refreshModels();
+            promptText = (res && (res.fallbackPrompt || res.prompt)) || '';
+          } catch (_) {}
+        }
+        if (box) box.value = promptText || 'Execute update_model_matrix com o catálogo atualizado.';
+        if (wrap) wrap.hidden = false;
+        if (promptText && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(promptText).then(() => {
+            if (ctx.showToast) ctx.showToast({ title: 'Prompt copiado', body: 'Cole no chat do agente para atualizar a Matriz de Modelos.', tone: 'ok' });
+          }).catch(() => {});
+        }
+        return;
+      }
+
+      if (ev.target.closest('#matrix-copy-prompt-select-btn')) {
+        const box = root.querySelector('#matrix-refresh-prompt-box');
+        if (box) {
+          box.focus();
+          box.select();
+          try { document.execCommand('copy'); } catch (_) {}
+          if (ctx.showToast) ctx.showToast({ title: 'Prompt selecionado', body: 'Use Ctrl+C para copiar se necessário.', tone: 'ok' });
+        }
+        return;
+      }
+
+      if (ev.target.closest('#matrix-close-prompt-btn')) {
+        const wrap = root.querySelector('#matrix-refresh-prompt-wrap');
+        if (wrap) wrap.hidden = true;
+        return;
+      }
+
+      if (ev.target.closest('#matrix-price-sync-btn')) {
+        if (ctx.openPriceSyncModal) ctx.openPriceSyncModal();
+        return;
+      }
+
+      const resetBtn = ev.target.closest('#matrix-reset-btn');
+      if (resetBtn) {
+        if (!_matrixResetArmed) {
+          _matrixResetArmed = true;
+          resetBtn.textContent = 'Confirmar restauração?';
+          if (_matrixResetTimer) clearTimeout(_matrixResetTimer);
+          _matrixResetTimer = setTimeout(() => {
+            _matrixResetArmed = false;
+            resetBtn.textContent = 'Restaurar Padrão';
+          }, 5000);
+          return;
+        }
+        _matrixResetArmed = false;
+        if (_matrixResetTimer) clearTimeout(_matrixResetTimer);
+        resetBtn.textContent = 'Restaurar Padrão';
+        if (ctx.transport && ctx.transport.resetModelMatrix) {
+          try {
+            await ctx.transport.resetModelMatrix();
+            if (ctx.showToast) ctx.showToast({ title: 'Matriz restaurada', body: 'Catálogo padrão do plugin reativado.', tone: 'ok' });
+            await _loadModelMatrix(ctx, root, { force: true });
+            if (ctx.refresh) ctx.refresh();
+          } catch (_) {
+            if (ctx.showToast) ctx.showToast('Não foi possível restaurar a matriz padrão', 'warn');
+          }
+        }
+        return;
+      }
+
       const modeBtn = ev.target.closest('[data-sim-mode]');
       if (modeBtn) {
         _setSimMode(ctx, root, modeBtn.getAttribute('data-sim-mode'));
@@ -7972,6 +8305,12 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
       dz.classList.remove('is-dragover');
       if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
         _addSimFiles(ctx, root, ev.dataTransfer.files);
+      }
+    });
+
+    root.addEventListener('input', (ev) => {
+      if (ev.target && ev.target.id === 'matrix-search-input' && ctx.state.modelMatrixData) {
+        _renderModelMatrix(ctx, root, ctx.state.modelMatrixData);
       }
     });
   }
@@ -10191,10 +10530,14 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
       '    <section class="p-panel p-stack-lg">' +
       '      <div class="p-panel-head">' +
       '        <div><h2 class="p-panel-title">Catálogo de modelos e preços</h2><p class="p-section-sub">Usado para calcular economia e comparar modelos.</p></div>' +
-      '        <span class="p-pill p-pill-ok" id="matrix-ttl-badge">Atualizado</span>' +
+      '        <div class="p-row-actions" style="gap:6px">' +
+      '          <span class="p-pill p-pill-neutral" id="matrix-source-badge">Padrão</span>' +
+      '          <span class="p-pill p-pill-ok" id="matrix-ttl-badge">Atualizado</span>' +
+      '        </div>' +
       '      </div>' +
       '      <div id="tiers-list" class="p-stack-sm"></div>' +
       '      <div class="p-row-actions">' +
+      '        <button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-open-matrix">Abrir Matriz de Modelos</button>' +
       '        <button type="button" class="p-btn p-btn-sm" id="set-sync-prices">Sincronizar preços</button>' +
       '        <button type="button" class="p-btn p-btn-soft p-btn-sm" id="set-search-models">Pesquisar modelos novos</button>' +
       '      </div>' +
@@ -11112,6 +11455,21 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
       });
     }
 
+    var openMatrixBtn = root.querySelector('#set-open-matrix');
+    if (openMatrixBtn) {
+      openMatrixBtn.addEventListener('click', function () {
+        if (ctx.state) ctx.state.planejarSub = 'matrix';
+        if (ctx.navigate) {
+          ctx.navigate('planejar', { sub: 'matrix' });
+        } else if (ctx.setTab) {
+          ctx.setTab('planejar', { sub: 'matrix' });
+        }
+        if (ns.viewsPlanejar && ns.viewsPlanejar.setSubTab) {
+          ns.viewsPlanejar.setSubTab(ctx, 'matrix', { force: true });
+        }
+      });
+    }
+
     var syncBtn = root.querySelector('#set-sync-prices');
     if (syncBtn) syncBtn.addEventListener('click', function () { if (ctx.openPriceSyncModal) ctx.openPriceSyncModal(); });
 
@@ -11373,6 +11731,13 @@ html[data-tip-trigger="icon_click"] .p-tip-i:hover,
       var needsUpdate = Boolean(mh.ttl_expired || mh.needs_attention);
       ttlBadge.textContent = needsUpdate ? 'Precisa atualizar' : 'Atualizado';
       ttlBadge.className = 'p-pill ' + (needsUpdate ? 'p-pill-warn' : 'p-pill-ok');
+    }
+    var srcBadge = root.querySelector('#matrix-source-badge');
+    if (srcBadge && state.model_matrix_health) {
+      var src = String(state.model_matrix_health.source || 'bundled').toLowerCase();
+      var isCustom = src === 'user_override' || src === 'override' || src === 'custom';
+      srcBadge.textContent = isCustom ? 'Customizada' : 'Padrão';
+      srcBadge.className = 'p-pill ' + (isCustom ? 'p-pill-info' : 'p-pill-neutral');
     }
 
     var tiersList = root.querySelector('#tiers-list');

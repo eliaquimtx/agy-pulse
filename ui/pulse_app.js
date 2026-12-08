@@ -896,6 +896,19 @@
       refineHistory: () => callTool('app_refine_history', {}),
       listAiAnalyses: (limit) => callTool('app_list_ai_analyses', { limit: Number(limit || 40) }),
       rateAiAnalysis: (id, rating) => callTool('app_rate_ai_analysis', { id: Number(id), rating: Number(rating) }),
+      getUpdateStatus: () => callTool('app_get_update_status', {}),
+      checkUpdates: (opts) => callTool('app_check_update', { force: opts && opts.force !== undefined ? Boolean(opts.force) : true }),
+      applyUpdate: (opts) => callTool('app_apply_update', { zip_url: (opts && opts.zip_url) || '' }),
+      testOsNotification: (payload) => {
+        const p = payload || {};
+        return callTool('app_test_os_notification', {
+          title: p.title || 'Agy Pulse',
+          body: p.body || 'Notificação nativa de teste do sistema operacional.',
+          sound_preset: p.soundPreset || p.sound_preset || 'double',
+          sound_volume: p.soundVolume !== undefined ? Number(p.soundVolume) : 0.55,
+          play_sound: p.playSound !== undefined ? Boolean(p.playSound) : true,
+        });
+      },
       restartPlugin: () => callTool('app_reload_plugin', {}),
     };
     mcpApi.getState = mcpApi.getGlobal;
@@ -1067,6 +1080,22 @@
         req('/api/predict/ai-analyses/rate', {
           method: 'POST',
           body: JSON.stringify({ id: Number(id), rating: Number(rating) }),
+        }),
+      getUpdateStatus: () => req('/api/update/status'),
+      checkUpdates: (opts) =>
+        req('/api/update/check', {
+          method: 'POST',
+          body: JSON.stringify(opts || { force: true }),
+        }),
+      applyUpdate: (opts) =>
+        req('/api/update/apply', {
+          method: 'POST',
+          body: JSON.stringify(opts || {}),
+        }),
+      testOsNotification: (payload) =>
+        req('/api/notifications/test-os', {
+          method: 'POST',
+          body: JSON.stringify(payload || {}),
         }),
       restartPlugin: (opts) =>
         req('/api/plugin/restart', { method: 'POST', body: JSON.stringify(opts || { hard: true }) }),
@@ -3897,10 +3926,12 @@
         if (data && typeof data === 'object') {
           ctx.state.modelMatrixData = data;
           _renderModelMatrix(ctx, root, data);
+        } else if (tbody && !ctx.state.modelMatrixData) {
+          tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="font-size:12px">Resposta vazia ao carregar a matriz de modelos.</td></tr>';
         }
       })
       .catch(() => {
-        if (tbody && !ctx.state.modelMatrixData) {
+        if (tbody) {
           tbody.innerHTML = '<tr><td colspan="6" class="p-muted" style="font-size:12px">Não foi possível carregar a matriz de modelos.</td></tr>';
         }
       })
@@ -3912,6 +3943,8 @@
   }
 
   function _renderModelMatrix(ctx, root, data) {
+    const core = ns.core;
+    const copy = ns.copy;
     const d = data || {};
     const health = d.health || {};
     const verifiedEl = root.querySelector('#matrix-verified-pill');
@@ -8617,7 +8650,7 @@
       '    </div>' +
       '    <div class="p-grid-2" style="gap:10px">' +
       '      <label class="p-field"><span>Provedor</span><select class="p-select" id="set-refiner-provider" aria-label="Provedor"><option value="ollama">Ollama (Local)</option><option value="gemini_api">Gemini API (Google)</option><option value="openrouter">OpenRouter</option><option value="anthropic">Claude (Anthropic)</option><option value="groq">Groq</option><option value="xai">Grok (xAI)</option><option value="huggingface">Hugging Face</option><option value="openai_compatible">OpenAI-compatible</option></select></label>' +
-      '      <label class="p-field"><span>Modelo</span><div class="p-row-nowrap"><input class="p-input" id="set-refiner-model" list="set-refiner-models-list" style="flex:1" placeholder="qwen2.5:1.5b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-list-refiner-models" title="Buscar lista de modelos disponíveis no provedor">Listar</button><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div><datalist id="set-refiner-models-list"></datalist><select class="p-select" id="set-refiner-model-select" aria-label="Selecionar modelo disponível" style="display:none;margin-top:6px;width:100%"></select><div id="set-refiner-models-hint" class="p-subtle" style="font-size:11px;margin-top:3px;display:none"></div></label>' +
+      '      <label class="p-field"><span>Modelo</span><div class="p-row-nowrap"><select class="p-select" id="set-refiner-model-select" aria-label="Selecionar modelo disponível" style="display:none;flex:1;min-width:0"></select><input class="p-input" id="set-refiner-model" list="set-refiner-models-list" style="flex:1;min-width:0" placeholder="qwen2.5:1.5b" aria-label="Modelo" /><button type="button" class="p-btn p-btn-sm" id="set-list-refiner-models" title="Buscar lista de modelos disponíveis no provedor">Listar</button><button type="button" class="p-btn p-btn-sm" id="set-test-refiner">Testar</button></div><datalist id="set-refiner-models-list"></datalist><div id="set-refiner-models-hint" class="p-subtle" style="font-size:11px;margin-top:3px;display:none"></div></label>' +
       '      <label class="p-field" id="set-refiner-endpoint-wrap"><span>Endereço (Ollama / OpenAI-compatible)</span><input class="p-input" id="set-refiner-endpoint" placeholder="127.0.0.1:11434" aria-label="Endereço" /></label>' +
       '      <label class="p-field" id="set-refiner-effort-wrap" style="display:none"><span>Esforço de raciocínio</span><select class="p-select" id="set-refiner-effort" aria-label="Esforço de raciocínio"></select><div id="set-refiner-effort-hint" class="p-subtle" style="font-size:11px;margin-top:3px">Define o quanto o modelo raciocina antes de classificar. Mínimo/Baixo é mais rápido; Alto é mais profundo.</div></label>' +
       '      <div class="p-field" id="set-refiner-apikey-wrap" style="grid-column:1 / -1;display:none">' +
@@ -8907,20 +8940,28 @@
     if (sel) {
       if (infos.length) {
         var freeItems = infos.filter(function (x) { return Boolean(x.free_tier); });
-        sel.innerHTML = _buildRefinerSelectOptions(infos, curVal, { includePlaceholder: true, compact: false });
-        sel.style.display = '';
+        sel.innerHTML =
+          _buildRefinerSelectOptions(infos, curVal, { includePlaceholder: false, compact: false }) +
+          '<option value="__custom__">Outro modelo (digitar manualmente)…</option>';
+        var useCustom = Boolean(root._refinerCustomModelMode);
+        sel.style.display = useCustom ? 'none' : '';
+        if (modelEl) modelEl.style.display = useCustom ? '' : 'none';
         if (hintEl) {
           var curInfo = infoById[curVal];
           hintEl.style.display = '';
-          if (curInfo && curInfo.free_pool) {
+          if (useCustom) {
+            hintEl.innerHTML = 'Modo manual ativo (' + infos.length + ' modelo(s) disponíveis). <button type="button" class="p-link-btn" id="set-refiner-back-to-list" style="font-size:11px">Voltar à lista</button>';
+          } else if (curInfo && curInfo.free_pool) {
             hintEl.textContent = (curInfo.free_tier ? 'Tier gratuito: ' : 'Cota/tier: ') + curInfo.free_pool + ' · ' + infos.length + ' modelo(s) na lista.';
           } else {
-            hintEl.textContent = infos.length + ' modelo(s) carregado(s)' + (freeItems.length ? (' (' + freeItems.length + ' com tier gratuito no topo)') : '') + ' — selecione acima ou digite.';
+            hintEl.textContent = infos.length + ' modelo(s) carregado(s)' + (freeItems.length ? (' (' + freeItems.length + ' com tier gratuito no topo)') : '') + '.';
           }
         }
       } else {
+        root._refinerCustomModelMode = false;
         sel.innerHTML = '';
         sel.style.display = 'none';
+        if (modelEl) modelEl.style.display = '';
         if (hintEl) {
           hintEl.style.display = 'none';
           hintEl.textContent = '';
@@ -9322,17 +9363,46 @@
       modelSel.addEventListener('change', function () {
         if (!modelSel.value) return;
         var modelEl = root.querySelector('#set-refiner-model');
+        var hintEl = root.querySelector('#set-refiner-models-hint');
+        if (modelSel.value === '__custom__') {
+          root._refinerCustomModelMode = true;
+          modelSel.style.display = 'none';
+          if (modelEl) {
+            modelEl.style.display = '';
+            modelEl.focus();
+            modelEl.select();
+          }
+          if (hintEl) {
+            hintEl.style.display = '';
+            hintEl.innerHTML = 'Digite o ID do modelo desejado. <button type="button" class="p-link-btn" id="set-refiner-back-to-list" style="font-size:11px">Voltar à lista</button>';
+          }
+          return;
+        }
+        root._refinerCustomModelMode = false;
         if (modelEl) {
           modelEl.value = modelSel.value;
           root._refinerDirty = true;
         }
-        var hintEl = root.querySelector('#set-refiner-models-hint');
         var info = root._refinerModelInfoMap && root._refinerModelInfoMap[modelSel.value];
         if (hintEl && info && info.free_pool) {
           hintEl.style.display = '';
           hintEl.textContent = (info.free_tier ? 'Tier gratuito: ' : 'Cota/tier: ') + info.free_pool;
         }
         _syncRefinerEffortUI(root, null);
+      });
+    }
+
+    var hintWrap = root.querySelector('#set-refiner-models-hint');
+    if (hintWrap) {
+      hintWrap.addEventListener('click', function (ev) {
+        if (!ev.target || !ev.target.closest('#set-refiner-back-to-list')) return;
+        ev.preventDefault();
+        root._refinerCustomModelMode = false;
+        var provNow = _normalizeProviderId((root.querySelector('#set-refiner-provider') || {}).value);
+        var cached = (root._refinerModelsCache && root._refinerModelsCache[provNow]) || [];
+        if (cached.length) {
+          _populateRefinerModelsUI(root, null, provNow, cached);
+        }
       });
     }
 
@@ -9516,18 +9586,17 @@
         var preset = (root.querySelector('#set-soundPreset') || {}).value || 'double';
         var vol = preset === 'urgent' ? 0.6 : (preset === 'double' ? 0.55 : 0.5);
         var playSound = Boolean((root.querySelector('#set-notif-os-sound') || {}).checked) && preset !== 'none';
-        var apiPost = (ctx.transport && typeof ctx.transport.post === 'function')
-          ? function (u, b) { return ctx.transport.post(u, b); }
-          : (ctx.apiPost || function (u, b) {
-            return fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) }).then(function (r) { return r.json(); });
-          });
-        apiPost('/api/notifications/test-os', {
+        var payload = {
           title: 'Agy Pulse',
           body: 'Notificação nativa de teste do sistema operacional.',
           soundPreset: preset,
           soundVolume: vol,
           playSound: playSound
-        }).then(function (res) {
+        };
+        var sendPromise = (ctx.transport && typeof ctx.transport.testOsNotification === 'function')
+          ? ctx.transport.testOsNotification(payload)
+          : fetch('/api/notifications/test-os', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }).then(function (r) { return r.json(); });
+        Promise.resolve(sendPromise).then(function (res) {
           if (ctx.showToast) {
             ctx.showToast(res && res.ok ? 'Notificação nativa enviada.' : 'Não foi possível enviar notificação nativa.', res && res.ok ? 'ok' : 'warn');
           }
@@ -9553,22 +9622,26 @@
 
     function _renderUpdatePanel(upd) {
       var data = upd || (ctx.state && ctx.state.updateStatus) || {};
+      var fallbackVer = (ctx.state && ctx.state.global && ctx.state.global.plugin_version)
+        || (ctx.state && ctx.state.plugin_version)
+        || '';
+      var curVer = data.current_version || fallbackVer;
       var curEl = root.querySelector('#upd-current-version');
       var latEl = root.querySelector('#upd-latest-version');
       var badge = root.querySelector('#upd-status-badge');
       var notesEl = root.querySelector('#upd-release-notes');
       var applyBtn = root.querySelector('#upd-apply-btn');
-      if (curEl) curEl.textContent = data.current_version ? ('v' + data.current_version) : '—';
-      if (latEl) latEl.textContent = data.latest_version ? ('v' + data.latest_version) : '—';
+      if (curEl) curEl.textContent = curVer ? ('v' + String(curVer).replace(/^v/i, '')) : '—';
+      if (latEl) latEl.textContent = data.latest_version ? ('v' + String(data.latest_version).replace(/^v/i, '')) : '—';
       var avail = Boolean(data.update_available || data.updateAvailable);
       if (badge) {
         if (data.error === 'offline') {
-          badge.textContent = 'Offline';
+          badge.textContent = 'Offline / Sem release';
           badge.className = 'p-pill p-pill-warn';
         } else if (avail) {
           badge.textContent = 'Atualização disponível';
           badge.className = 'p-pill p-pill-brand';
-        } else if (data.current_version) {
+        } else if (data.latest_version) {
           badge.textContent = 'Atualizado';
           badge.className = 'p-pill p-pill-ok';
         }
@@ -9590,23 +9663,21 @@
         updCheckBtn.disabled = true;
         var origLabel = updCheckBtn.textContent;
         updCheckBtn.textContent = 'Verificando...';
-        var doPost = (ctx.transport && typeof ctx.transport.post === 'function')
-          ? function (u, b) { return ctx.transport.post(u, b); }
-          : function (u, b) {
-            return fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) }).then(function (r) { return r.json(); });
-          };
-        doPost('/api/update/check', { force: true }).then(function (res) {
+        var checkPromise = (ctx.transport && typeof ctx.transport.checkUpdates === 'function')
+          ? ctx.transport.checkUpdates({ force: true })
+          : fetch('/api/update/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ force: true }) }).then(function (r) { return r.json(); });
+        Promise.resolve(checkPromise).then(function (res) {
           if (res && typeof res === 'object') {
             ctx.state.updateStatus = res;
             _renderUpdatePanel(res);
             if (ctx.refreshUpdateBanner) ctx.refreshUpdateBanner(res);
             if (ctx.showToast) {
               if (res.error === 'offline') {
-                ctx.showToast('Sem conexão para verificar atualizações.', 'warn');
+                ctx.showToast('Sem conexão ou nenhuma release publicada ainda.', 'warn');
               } else if (res.update_available) {
                 ctx.showToast('Nova versão v' + res.latest_version + ' disponível.', 'ok');
               } else {
-                ctx.showToast('Plugin já está na última versão.', 'ok');
+                ctx.showToast('Plugin já está na última versão (v' + (res.current_version || '') + ').', 'ok');
               }
             }
           }
@@ -9626,15 +9697,16 @@
         var origLabel = updApplyBtn.textContent;
         updApplyBtn.textContent = 'Atualizando...';
         var zipUrl = (ctx.state && ctx.state.updateStatus && ctx.state.updateStatus.zip_url) || '';
-        var doPost = (ctx.transport && typeof ctx.transport.post === 'function')
-          ? function (u, b) { return ctx.transport.post(u, b); }
-          : function (u, b) {
-            return fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) }).then(function (r) { return r.json(); });
-          };
-        doPost('/api/update/apply', { zip_url: zipUrl }).then(function (res) {
+        var applyPromise = (ctx.transport && typeof ctx.transport.applyUpdate === 'function')
+          ? ctx.transport.applyUpdate({ zip_url: zipUrl })
+          : fetch('/api/update/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ zip_url: zipUrl }) }).then(function (r) { return r.json(); });
+        Promise.resolve(applyPromise).then(function (res) {
           if (res && res.ok) {
             if (ctx.showToast) ctx.showToast('Atualizado para v' + (res.new_version || '') + '. Reiniciando...', 'ok');
-            return doPost('/api/plugin/restart', { hard: true }).catch(function () {});
+            if (ctx.transport && typeof ctx.transport.restartPlugin === 'function') {
+              return ctx.transport.restartPlugin({ hard: true }).catch(function () {});
+            }
+            return fetch('/api/plugin/restart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hard: true }) }).catch(function () {});
           }
           if (ctx.showToast) ctx.showToast('Falha na atualização: ' + String((res && res.error) || 'erro desconhecido'), 'warn');
         }).catch(function () {
@@ -9753,8 +9825,10 @@
         : '<div class="p-muted" style="font-size:12px">Catálogo padrão ativo.</div>';
     }
 
-    if (typeof root._renderUpdatePanel === 'function' && ctx.state && ctx.state.updateStatus) {
-      root._renderUpdatePanel(ctx.state.updateStatus);
+    if (typeof root._renderUpdatePanel === 'function') {
+      root._renderUpdatePanel(
+        (ctx.state && ctx.state.updateStatus) || (state.plugin_version ? { current_version: state.plugin_version } : {})
+      );
     }
   }
 
@@ -12524,10 +12598,13 @@
       });
     }
 
-    if (transport.mode === 'http' && typeof transport.get === 'function') {
-      transport.get('/api/update/status').then(function (res) {
+    if (transport && typeof transport.getUpdateStatus === 'function') {
+      transport.getUpdateStatus().then(function (res) {
         if (res && typeof res === 'object') {
           refreshUpdateBanner(res);
+          if (typeof rootEl._renderUpdatePanel === 'function') {
+            rootEl._renderUpdatePanel(res);
+          }
         }
       }).catch(function () {});
     }

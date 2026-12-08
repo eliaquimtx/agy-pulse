@@ -754,6 +754,7 @@ def get_global_state(
             "latest_chat": latest_chat,
             "predictions": predictions_summary,
             "model_matrix_health": matrix_health,
+            "plugin_version": updater.get_installed_version(),
             "tiers": matrix.get("tiers", {}),
             "models": matrix.get("models", {}),
             "settings": settings.sanitize_settings_for_ui(cfg),

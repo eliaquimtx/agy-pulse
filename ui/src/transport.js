@@ -218,6 +218,19 @@
       refineHistory: () => callTool('app_refine_history', {}),
       listAiAnalyses: (limit) => callTool('app_list_ai_analyses', { limit: Number(limit || 40) }),
       rateAiAnalysis: (id, rating) => callTool('app_rate_ai_analysis', { id: Number(id), rating: Number(rating) }),
+      getUpdateStatus: () => callTool('app_get_update_status', {}),
+      checkUpdates: (opts) => callTool('app_check_update', { force: opts && opts.force !== undefined ? Boolean(opts.force) : true }),
+      applyUpdate: (opts) => callTool('app_apply_update', { zip_url: (opts && opts.zip_url) || '' }),
+      testOsNotification: (payload) => {
+        const p = payload || {};
+        return callTool('app_test_os_notification', {
+          title: p.title || 'Agy Pulse',
+          body: p.body || 'Notificação nativa de teste do sistema operacional.',
+          sound_preset: p.soundPreset || p.sound_preset || 'double',
+          sound_volume: p.soundVolume !== undefined ? Number(p.soundVolume) : 0.55,
+          play_sound: p.playSound !== undefined ? Boolean(p.playSound) : true,
+        });
+      },
       restartPlugin: () => callTool('app_reload_plugin', {}),
     };
     mcpApi.getState = mcpApi.getGlobal;
@@ -389,6 +402,22 @@
         req('/api/predict/ai-analyses/rate', {
           method: 'POST',
           body: JSON.stringify({ id: Number(id), rating: Number(rating) }),
+        }),
+      getUpdateStatus: () => req('/api/update/status'),
+      checkUpdates: (opts) =>
+        req('/api/update/check', {
+          method: 'POST',
+          body: JSON.stringify(opts || { force: true }),
+        }),
+      applyUpdate: (opts) =>
+        req('/api/update/apply', {
+          method: 'POST',
+          body: JSON.stringify(opts || {}),
+        }),
+      testOsNotification: (payload) =>
+        req('/api/notifications/test-os', {
+          method: 'POST',
+          body: JSON.stringify(payload || {}),
         }),
       restartPlugin: (opts) =>
         req('/api/plugin/restart', { method: 'POST', body: JSON.stringify(opts || { hard: true }) }),

@@ -63,7 +63,13 @@ def _default_plugin_root() -> Path:
 
 
 def _default_state_path() -> Path:
-    return paths.data_dir() / "update_state.json"
+    return paths.get_data_dir() / "update_state.json"
+
+
+def get_installed_version(plugin_root: Path | None = None) -> str:
+    root = plugin_root or _default_plugin_root()
+    manifest = _read_plugin_manifest(root)
+    return str(manifest.get("version") or "0.0.0").strip()
 
 
 def _read_plugin_manifest(plugin_root: Path) -> dict[str, Any]:

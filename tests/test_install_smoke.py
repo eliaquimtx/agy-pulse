@@ -158,10 +158,14 @@ class TestInstallAndManifestSmoke(unittest.TestCase):
             "inlineFooterMode",
             "globalHotkey",
             "statusLine",
-            "customization://desktop-context",
+            "customization://agy-pulse",
             "model-cost-router",
+            "brainstorming",
+            "writing-plans",
+            "get_planning_context",
         ):
             self.assertIn(needle, text, f"README.md must document '{needle}'")
+        self.assertNotIn("customization://desktop-context", text)
 
 
 if __name__ == "__main__":

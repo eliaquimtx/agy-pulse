@@ -1,14 +1,14 @@
 {
   "name": "agy-pulse",
   "displayName": "Agy Pulse",
-  "description": "Unified local Antigravity telemetry, two-level context HUD, multi-account quota timeline, and model-cost-router.",
+  "description": "Unified local Antigravity telemetry, two-level context HUD, multi-account quota timeline, Enriched Model Matrix, and integrated skill suite (model-cost-router, brainstorming, writing-plans).",
   "version": "1.0.0",
   "logo": "assets/logo.svg",
   "author": "eliaquimtx",
   "repository": "eliaquimtx/agy-pulse",
   "suggestedPrompts": [
     "Show my Agy Pulse usage summary and active account timeline",
-    "Which model tier should I use for this task based on model-cost-router?",
-    "Run --refresh-models to verify the current model matrix and pricing"
+    "Plan this feature with Agy Pulse (brainstorming, writing-plans, and model-cost-router)",
+    "Refresh and calibrate the Enriched Model Matrix using live telemetry"
   ]
 }

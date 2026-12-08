@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "telemetry": {
-      "command": "python",
-      "args": ["${PLUGIN_ROOT}/mcp/server.py"]
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/scripts/run_python.mjs", "${PLUGIN_ROOT}/mcp/server.py"]
     }
   }
 }

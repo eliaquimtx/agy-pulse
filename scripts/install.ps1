@@ -40,6 +40,7 @@ $RuntimeDirs = @(
     "core",
     "hooks",
     "mcp",
+    "scripts",
     "sidecars",
     "skills",
     "ui"

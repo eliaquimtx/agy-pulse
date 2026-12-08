@@ -60,8 +60,11 @@ class TestInstallAndManifestSmoke(unittest.TestCase):
         self.assertTrue(cfg_path.is_file(), "mcp_config.json must exist")
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
         srv = data.get("mcpServers", {}).get("telemetry", {})
-        self.assertEqual(srv.get("command"), "python")
-        self.assertEqual(srv.get("args"), ["${PLUGIN_ROOT}/mcp/server.py"])
+        self.assertEqual(srv.get("command"), "node")
+        self.assertEqual(
+            srv.get("args"),
+            ["${PLUGIN_ROOT}/scripts/run_python.mjs", "${PLUGIN_ROOT}/mcp/server.py"],
+        )
         self.assertTrue((ROOT / "mcp" / "server.py").is_file())
 
     def test_sidecar_is_sole_aux_pane_owner(self) -> None:

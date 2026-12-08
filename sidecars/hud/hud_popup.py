@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-import ctypes.wintypes
 import json
 import shutil
 import subprocess
@@ -11,6 +10,9 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+
+if sys.platform == "win32":
+    import ctypes.wintypes  # type: ignore[import-not-found]
 
 # Ensure plugin root is importable when executed directly.
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent.parent

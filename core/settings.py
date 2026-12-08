@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import secrets
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -13,6 +15,9 @@ from core.paths import get_settings_path
 
 _SECRET_ENTROPY = b"agy-pulse-llm-refiner-v1"
 _DPAPI_PREFIX = "dpapi:"
+_KEYCHAIN_PREFIX = "keychain:"
+_KEYCHAIN_SERVICE = "agy-pulse-llm-refiner"
+_KEYCHAIN_ACCOUNT = "agy-pulse"
 _OBF_PREFIX = "obf1:"
 
 
@@ -119,15 +124,94 @@ def _dpapi_unprotect(cipher: bytes) -> bytes | None:
         return None
 
 
+def _keychain_set(secret: str) -> bool:
+    if sys.platform != "darwin":
+        return False
+    try:
+        proc = subprocess.run(
+            [
+                "/usr/bin/security",
+                "add-generic-password",
+                "-U",
+                "-a",
+                _KEYCHAIN_ACCOUNT,
+                "-s",
+                _KEYCHAIN_SERVICE,
+                "-w",
+                secret,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+def _keychain_get() -> str | None:
+    if sys.platform != "darwin":
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                "/usr/bin/security",
+                "find-generic-password",
+                "-a",
+                _KEYCHAIN_ACCOUNT,
+                "-s",
+                _KEYCHAIN_SERVICE,
+                "-w",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        return (proc.stdout or "").strip()
+    except Exception:
+        return None
+
+
+def _keychain_delete() -> None:
+    if sys.platform != "darwin":
+        return
+    try:
+        subprocess.run(
+            [
+                "/usr/bin/security",
+                "delete-generic-password",
+                "-a",
+                _KEYCHAIN_ACCOUNT,
+                "-s",
+                _KEYCHAIN_SERVICE,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
 def protect_secret(plaintext: str) -> str:
-    """Encrypt (Windows DPAPI) or obfuscate a local user API key before saving to settings.json."""
+    """Encrypt (Windows DPAPI / macOS Keychain) or obfuscate a local user API key before saving."""
     clean = str(plaintext or "").strip()
     if not clean:
         return ""
+    if sys.platform == "darwin":
+        if _keychain_set(clean):
+            return _KEYCHAIN_PREFIX + _KEYCHAIN_SERVICE
+    elif sys.platform == "win32":
+        raw = clean.encode("utf-8")
+        dpapi_bytes = _dpapi_protect(raw)
+        if dpapi_bytes is not None:
+            return _DPAPI_PREFIX + base64.b64encode(dpapi_bytes).decode("ascii")
     raw = clean.encode("utf-8")
-    dpapi_bytes = _dpapi_protect(raw)
-    if dpapi_bytes is not None:
-        return _DPAPI_PREFIX + base64.b64encode(dpapi_bytes).decode("ascii")
     salt = secrets.token_bytes(12)
     ks = _derive_obf_keystream(salt, len(raw))
     xored = bytes(a ^ b for a, b in zip(raw, ks))
@@ -140,6 +224,9 @@ def unprotect_secret(encoded: str) -> str:
     if not token:
         return ""
     try:
+        if token.startswith(_KEYCHAIN_PREFIX):
+            plain_kc = _keychain_get()
+            return plain_kc if plain_kc is not None else ""
         if token.startswith(_DPAPI_PREFIX):
             raw_cipher = base64.b64decode(token[len(_DPAPI_PREFIX) :].encode("ascii"))
             plain = _dpapi_unprotect(raw_cipher)
@@ -172,7 +259,12 @@ def sanitize_settings_for_ui(cfg: dict[str, object]) -> dict[str, object]:
             env_present = bool(env_name and os.environ.get(env_name, "").strip())
             has_saved = bool(enc)
             if has_saved:
-                storage = "dpapi" if enc.startswith(_DPAPI_PREFIX) else "obfuscated"
+                if enc.startswith(_DPAPI_PREFIX):
+                    storage = "dpapi"
+                elif enc.startswith(_KEYCHAIN_PREFIX):
+                    storage = "keychain"
+                else:
+                    storage = "obfuscated"
             elif env_present:
                 storage = "env"
             else:
@@ -401,6 +493,7 @@ def _prepare_patch_secrets(patch: dict[str, object]) -> dict[str, object]:
             ref.pop("apiKeyStorage", None)
             ref.pop("envKeyPresent", None)
             if clear_flag:
+                _keychain_delete()
                 ref["apiKeyEncrypted"] = ""
                 ref["apiKeyHint"] = ""
             elif isinstance(raw_key, str) and raw_key.strip():
@@ -442,6 +535,11 @@ def save_settings(
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_name, target)
+        if os.name != "nt":
+            try:
+                os.chmod(target, 0o600)
+            except OSError:
+                pass
     except Exception:
         try:
             os.unlink(tmp_name)

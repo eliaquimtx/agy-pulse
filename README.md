@@ -2,19 +2,36 @@
 
 Unified local telemetry, two-level context HUD, multi-account quota timeline, and `model-cost-router` plugin for **Google Antigravity**.
 
-## Installation (Windows)
+## Installation (Windows & macOS)
 
-Run the PowerShell installer from the repository root. It creates a plugin-local `.venv` (never touching global Python), installs pinned dependencies from `requirements.txt`, syncs runtime plugin files into a managed real directory at `~/.gemini/config/plugins/agy-pulse` (required on Windows because Antigravity's directory scanner skips top-level NTFS junctions) with a `.venv` NTFS junction back to the repo (no Administrator privileges required), and initializes `~/.gemini/antigravity/plugin_data/agy-pulse/telemetry.db`:
+### Windows (PowerShell)
+
+Run the PowerShell installer from the repository root (or 1-line clone + install). It creates a plugin-local `.venv` (never touching global Python), installs pinned dependencies from `requirements.txt`, syncs runtime plugin files into a managed real directory at `~/.gemini/config/plugins/agy-pulse` (required on Windows because Antigravity's directory scanner skips top-level NTFS junctions) with a `.venv` NTFS junction back to the repo (no Administrator privileges required), and initializes `~/.gemini/antigravity/plugin_data/agy-pulse/telemetry.db`:
 
 ```powershell
+# 1-line install
+git clone https://github.com/eliaquimtx/agy-pulse.git "$env:USERPROFILE\.agy-pulse-src"; powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.agy-pulse-src\scripts\install.ps1"
+
 # Preview actions without modifying the filesystem
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -DryRun
 
-# Install
+# Install from local clone
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1
 ```
 
-> **Note:** `install.ps1` never edits `~/.gemini/config/config.json` and never deletes existing plugins or skills.
+### macOS / Linux (Bash)
+
+```bash
+# 1-line install
+git clone https://github.com/eliaquimtx/agy-pulse.git "$HOME/.agy-pulse-src" && bash "$HOME/.agy-pulse-src/scripts/install.sh"
+
+# Uninstall (preserves plugin_data/)
+bash "$HOME/.agy-pulse-src/scripts/uninstall.sh"
+```
+
+On macOS, API keys for the optional LLM Refiner are stored natively in **macOS Keychain** (`keychain:agy-pulse-llm-refiner`) with automatic fallback to local obfuscation, and `settings.json` is written with `0o600` permissions.
+
+> **Note:** `install.ps1` and `install.sh` never edit `~/.gemini/config/config.json` and never delete existing plugins or skills.
 
 After installation, reload the Antigravity Plugins Manager and open `customization://agy-pulse` to verify discovery.
 
@@ -70,9 +87,29 @@ Once you have validated that `agy-pulse` is running cleanly (Sidecar `aux_pane`,
    - `agy-pulse` bundles `model-cost-router` under `skills/model-cost-router/`.
    - Move (rather than delete) any loose copy at `~/.gemini/config/skills/model-cost-router` to a backup folder outside `~/.gemini/config/skills/` (for example `~/.gemini/archive/model-cost-router`) so Antigravity loads the plugin-bundled skill without ambiguity.
 
+## OTA Updates (GitHub Releases)
+
+Agy Pulse checks `eliaquimtx/agy-pulse` GitHub Releases (6h TTL cache, offline-safe) and displays a non-blocking banner in the header when a newer version is available.
+
+- Open **Ajustes → Atualizações do plugin** (`#ajustes-updates-panel`) to check manually (**Verificar agora**) or apply an update in-place (**Atualizar agora**).
+- The atomic updater replaces only allowlisted runtime files/directories and **never** touches `plugin_data/` or `.venv/`.
+
+## Audio & Native OS Notifications
+
+- Bundled CC0/synthetic WAV presets live in `assets/sounds/` (`soft.wav`, `chime.wav`, `double.wav`, `glass.wav`, `bong.wav`, `urgent.wav`) with zero external network dependencies.
+- Native OS notifications work on **Windows** (Toast / WinRT) and **macOS** (`osascript` + `afplay`), configurable under **Ajustes → Alertas e notificações**.
+
+## Maintainer Release & Distilled Priors Workflow
+
+Before tagging a public release, run the automated release gate (exports anonymized priors from local telemetry with strict anti-PII validation, verifies UI bundle sync, runs `pytest` and `test_sidecar_api.mjs`):
+
+```powershell
+.\.venv\Scripts\python.exe scripts/prepare_release.py --bump 1.1.0
+```
+
 ## Testing
 
 ```powershell
-python -m unittest discover -s tests -v
-node --test tests/test_sidecar_api.mjs
+.\.venv\Scripts\python.exe -m pytest -q
+node tests/test_sidecar_api.mjs
 ```

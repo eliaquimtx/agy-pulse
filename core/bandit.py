@@ -2197,8 +2197,10 @@ def recommend_hierarchical(
             else:
                 unit_usd = obs_usd
             # Cross-pool quota calculation: 30% planner pool + 70% executor pool
-            q_p = quota.estimate_task_quota_deltas(conn, active_acc_id, p_spec.pool, unit_usd * 0.30, model_id=p_spec.model_id)
-            q_e = quota.estimate_task_quota_deltas(conn, active_acc_id, e_spec.pool, unit_usd * 0.70, model_id=e_spec.model_id)
+            # Use common pool burn rate (omit model_id) so per-model Ridge noise never
+            # inverts relative API cost ($1.50 Hydrogen vs $3.00 Neon) within the same pool.
+            q_p = quota.estimate_task_quota_deltas(conn, active_acc_id, p_spec.pool, unit_usd * 0.30)
+            q_e = quota.estimate_task_quota_deltas(conn, active_acc_id, e_spec.pool, unit_usd * 0.70)
             q_pct = round(float(q_p.get("pct_5h") or 0.0) + float(q_e.get("pct_5h") or 0.0), 4)
             if q_pct <= 0.0 and d_arm:
                 q_pct = float(d_arm.get("ewma_quota_5h_pct") or 0.0)
@@ -2242,7 +2244,9 @@ def recommend_hierarchical(
                 if (d_arm and float(d_arm.get("ewma_cost_usd") or 0.0) > 0.0)
                 else float(p_arm.get("ewma_cost_usd") or 0.0) if p_arm else 0.0
             )
-            q_info = quota.estimate_task_quota_deltas(conn, active_acc_id, spec.pool, unit_usd, model_id=mid)
+            # Use common pool burn rate (omit model_id) when ranking models inside the
+            # same pool so unit_usd faithfully reflects API pricing without Ridge inversion.
+            q_info = quota.estimate_task_quota_deltas(conn, active_acc_id, spec.pool, unit_usd)
             q_pct = float(q_info.get("pct_5h") or 0.0)
             if q_pct <= 0.0 and d_arm:
                 q_pct = float(d_arm.get("ewma_quota_5h_pct") or 0.0)
@@ -2387,7 +2391,9 @@ def recommend_hierarchical(
                 if key in ("plan_design", "plan", "security_audit"):
                     # Planning/auditing rarely triggers tool-call errors (markdown output),
                     # so never let low technical error rate override the Horizon Cliff Gate.
-                    horizon_cliff_penalty = 0.24 if arm_tier == "T3" else 0.14
+                    horizon_cliff_penalty = (
+                        0.38 if arm_tier == "T3" else (0.36 if profile == "frugal" else 0.28)
+                    )
                 elif key in ("debug_fix", "debug", "review"):
                     horizon_cliff_penalty = 0.16 if arm_tier == "T3" else 0.10
                 if int(context_tokens or 0) >= 100_000 or avg_steps >= 8.0:

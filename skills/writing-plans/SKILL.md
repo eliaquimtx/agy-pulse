@@ -34,13 +34,15 @@ Use the returned planning context to ground every decision:
    - `test_verify`
    - `git_release`
    - `debug_fix`
-2. **Viterbi-Optimized Execution Blocks & Empirical Ceilings:**
+2. **Viterbi-Optimized Execution Blocks, Workload Split & Horizon Cliff Sizing:**
    - Group contiguous tasks into Execution Blocks using the plugin's live **HierTS** recommendations + **Viterbi DP** block grouping (never breaking KV cache for tiny savings).
+   - **Workload Split (`T2` Execution vs Deep Reasoning/Debug):** Assign well-specified implementation blocks with locked interfaces/tests (`backend_logic`, `ui_frontend`, `db_schema`, `deploy_infra`) to the `T2` workhorse (`Hydrogen High/Xhigh` when active in `model-matrix.md`), and keep `plan_design`, dense `debug_fix`, `security_audit`, and open-ended refactors on `Neon Medium/High` (`T2`/`T1`).
+   - **Horizon Cliff Block Sizing:** Keep any block assigned to `Hydrogen` bounded (`<= 6` focused tasks, `< 100k` context, explicit file paths & signatures). If a block exceeds `>= 8` tasks, `>= 100k` context, or requires open exploration/debugging, either split it or route it to `Neon Medium/High`.
    - Size each block safely below the target model's **empirical safe context ceiling** (`context_rot_ceilings`, falling back to `140k–150k` if unavailable).
    - Include the estimated **`% 5h quota`** per block in the **Execution Blocks & Tiers** table.
 3. **ACE / Reflexion Error-Guided Guardrails (`adjustment_insights`):**
    - For recurring **`cause == "instruction"`** items (e.g., shell syntax traps, missing asset rebuilds, imprecise edit targets, unverified paths): synthesize **concise, actionable preventive rules** into **Global Constraints**, **Review Focus**, and the relevant **block handoff prompts** (only where prompt guidance prevents the error — never bloat with irrelevant history).
-   - For recurring **`cause == "model"`** items in a category: respect the elevated tier/model floor recommended by HierTS and note the **2-Failure Circuit Breaker** explicitly.
+   - For recurring **`cause == "model"`** items in a category: respect the elevated tier/model floor recommended by HierTS and include the **Think-Then-Escalate (Stop & Escalate) Circuit Breaker** explicitly (`Hydrogen Low -> Hydrogen High / Neon Medium`; `Hydrogen High -> Neon Medium / High`; `Neon Medium -> Neon High`): after 2 identical failures or horizon degradation, stop tool calls, report root error + touched files, and emit a copyable handoff prompt for a New Chat or post-`/compact` escalation.
    - Ignore **`cause == "infra"`** and transient **`cause == "environment"`** noise in prompt rules (optionally noting a 1-line preflight check if persistent).
 4. **Repo Friction Hotspots (`repo_friction_hotspots`):**
    - Flag any target file appearing in `repo_friction_hotspots` with extra boundary-test scrutiny in **Review Focus**.
@@ -78,4 +80,4 @@ Before finalizing self-review:
 
 - **Default Execution Mode:** **Native by Blocks** (`1 Feature = 1 Worktree + 1 Branch + 1 PR`). Heavy modes (`EGM`, `subagent-driven-development`, `/swarm`, `/teamwork`, `/boost`) are **100% opt-in** — never push them unprompted.
 - **TDD Granularity:** Every code task starts with a failing test, verifies failure, implements the minimal change, verifies pass, and commits with explicit `git add <files>`.
-- **Automatic Handoff Block:** End every plan with a copy-pasteable `text` handoff block for the first execution block (grounded in live `agy-pulse_telemetry` model + effort recommendations, worktree path, branch, plan path + line range/stage file, base SHA, and block guardrails).
+- **Automatic Handoff Block:** End every plan with a copy-pasteable `text` handoff block for the first execution block (grounded in live `agy-pulse_telemetry` model + effort recommendations, worktree path, branch, plan path + line range/stage file, base SHA, Horizon Cliff boundary if applicable, and Stop & Escalate fallback target).

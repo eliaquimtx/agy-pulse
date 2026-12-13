@@ -45,9 +45,12 @@ _ARCHETYPE_DEFAULT_TIER: dict[str, str] = {
 _REFRESH_MODELS_PROMPT = (
     "Execute the --refresh-models protocol described in "
     "skills/model-cost-router/references/refresh-models-protocol.md: "
-    "verify current model availability, pricing, Pareto frontier, and update both "
+    "verify current model availability, pricing, workload-split Pareto frontier "
+    "(Artificial Analysis + Terminal-Bench + practical coding leaderboards like aicodingdaily.com/leaderboard "
+    "+ tool-call error rates + local HierTS telemetry), and persist via "
+    "agy-pulse_telemetry:update_model_matrix (or update both "
     "skills/model-cost-router/references/model-matrix.md and "
-    "skills/model-cost-router/references/model-matrix.json."
+    "skills/model-cost-router/references/model-matrix.json in lockstep)."
 )
 
 

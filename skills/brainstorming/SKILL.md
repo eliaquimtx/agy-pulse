@@ -55,7 +55,7 @@ Once requirements and user constraints are clear:
 1. **Play It Back in Chunks:** Once the user picks a direction, walk through the design in digestible sections (architecture, data/interfaces, edge cases & failure modes, verification), confirming alignment as you go.
 2. **Size the Work:** Match doc weight to scope:
    - *Small / contained:* a short, crisp design summary.
-   - *Multi-component / project:* a full Written Design saved to `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md` (or a user-chosen path).
+   - *Multi-component / project:* a full Written Design saved to `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md` (or a user-chosen path) with explicit file/interface contracts so downstream well-specified implementation blocks can safely execute on `T2` workhorse models (`Hydrogen High/Xhigh`, `<= 6` tasks / `< 100k` ctx) while reserving `Neon` for open-ended design, debugging, and long horizons.
 3. **Builder Check (for multi-step projects):** Spawn a fresh subagent using `builder-check-prompt.md` to review the written design for hidden assumptions, missing failure modes, or unimplementable gaps, and resolve any real blockers before final sign-off.
 
 ---

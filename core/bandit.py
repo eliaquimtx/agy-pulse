@@ -2094,8 +2094,12 @@ def recommend_hierarchical(
     # on multi-step categories so Orchestrators compete directly on the Pareto frontier
     _MULTISTEP_CATS = {"backend_logic", "ui_frontend", "db_schema", "debug_fix", "code_edit", "refactor"}
     if key in _MULTISTEP_CATS:
-        warm_orchs = ["orch:gemini-4-neon-high+gemini-4-hydrogen-low"]
+        warm_orchs = [
+            "orch:gemini-4-neon-high+gemini-4-hydrogen-high",
+            "orch:gemini-4-neon-high+gemini-4-hydrogen-low",
+        ]
         if pool_pref != "gemini_first" or all_gemini_exhausted:
+            warm_orchs.append("orch:claude-opus-5.5-high+gemini-4-hydrogen-high")
             warm_orchs.append("orch:claude-opus-5.5-high+gemini-4-hydrogen-low")
         for warm_orch in warm_orchs:
             if _is_model_eligible(warm_orch, matrix):
@@ -2355,9 +2359,15 @@ def recommend_hierarchical(
         lam_eff = lam * eff_bwk_pressure
         norm_cost = eff_q / quota_scale_ref
 
-        # Domain suitability & cold-arm guardrails:
-        # Prevent T3 fast/small models (or zero-sample warm-start arms) from winning
-        # high-reasoning/architecture/coding categories purely via low micro-step cost.
+        avg_steps = float(d_arm["avg_steps_per_unit"]) if d_arm else (float(p_arm["avg_steps_per_unit"]) if p_arm else 1.0)
+        avg_turns = float(d_arm["avg_turns_per_unit"]) if d_arm else (float(p_arm["avg_turns_per_unit"]) if p_arm else 1.0)
+
+        # Domain suitability, Horizon Cliff Gate & cold-arm guardrails:
+        # 1) Prevent T3 fast/small models from winning high-reasoning/architecture/coding
+        #    categories purely via low micro-step cost.
+        # 2) Horizon Cliff Gate (LiveBench 2.0 / SWE-sweep): Hydrogen excels on bounded
+        #    well-specified execution, but degrades sharply on planning, dense debugging,
+        #    security audits, long multi-step horizons (>=8 steps), or high context (>=100k).
         tier_mismatch_penalty = 0.0
         _COMPLEX_COGNITIVE_KEYS = {"plan_design", "plan", "debug_fix", "debug", "db_schema", "security_audit"}
         _PRODUCTION_CODE_KEYS = {"backend_logic", "ui_frontend", "deploy_infra", "code_edit", "refactor"}
@@ -2369,11 +2379,32 @@ def recommend_hierarchical(
             elif key in _PRODUCTION_CODE_KEYS and level != "step_category" and not has_good_t3_proof:
                 tier_mismatch_penalty = 0.03 if profile == "frugal" else 0.12
 
-        cold_arm_penalty = 0.08 if (d_n == 0 and key in (_COMPLEX_COGNITIVE_KEYS | _PRODUCTION_CODE_KEYS)) else 0.0
-        score = conservative_success - lam_eff * norm_cost - tier_mismatch_penalty - cold_arm_penalty
+        horizon_cliff_penalty = 0.0
+        if arm_kind == "single":
+            arm_spec = pricing.resolve_model(mid, matrix)
+            is_hydrogen = arm_spec.model_family == "gemini-4-hydrogen" or "hydrogen" in mid.lower()
+            if is_hydrogen:
+                if key in ("plan_design", "plan", "security_audit"):
+                    # Planning/auditing rarely triggers tool-call errors (markdown output),
+                    # so never let low technical error rate override the Horizon Cliff Gate.
+                    horizon_cliff_penalty = 0.24 if arm_tier == "T3" else 0.14
+                elif key in ("debug_fix", "debug", "review"):
+                    horizon_cliff_penalty = 0.16 if arm_tier == "T3" else 0.10
+                if int(context_tokens or 0) >= 100_000 or avg_steps >= 8.0:
+                    horizon_cliff_penalty = max(
+                        horizon_cliff_penalty,
+                        0.16 if arm_tier == "T3" else 0.10,
+                    )
 
-        avg_steps = float(d_arm["avg_steps_per_unit"]) if d_arm else (float(p_arm["avg_steps_per_unit"]) if p_arm else 1.0)
-        avg_turns = float(d_arm["avg_turns_per_unit"]) if d_arm else (float(p_arm["avg_turns_per_unit"]) if p_arm else 1.0)
+        cold_arm_penalty = 0.08 if (d_n == 0 and key in (_COMPLEX_COGNITIVE_KEYS | _PRODUCTION_CODE_KEYS)) else 0.0
+        score = (
+            conservative_success
+            - lam_eff * norm_cost
+            - tier_mismatch_penalty
+            - horizon_cliff_penalty
+            - cold_arm_penalty
+        )
+
         q_per_resolved = round(q_pct / max(0.20, post_mean), 3) if q_pct > 0 else 0.0
 
         is_fallback_only = bool(pool_pref == "gemini_first" and all_gemini_exhausted and _is_claude_arm(mid))
@@ -2412,6 +2443,7 @@ def recommend_hierarchical(
                 "avg_turns_per_unit": round(avg_turns, 1),
                 "has_direct": 1 if d_n >= 2 else 0,
                 "is_warm_start": d_n == 0 and arm_kind == "orchestrator",
+                "horizon_cliff_penalty": round(horizon_cliff_penalty, 3),
                 "fallback_only": is_fallback_only,
                 "_alpha_eff": alpha_eff,
                 "_beta_eff": beta_eff,

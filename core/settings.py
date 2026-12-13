@@ -418,6 +418,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "lambdaProfile": "auto",
     "poolPreference": "gemini_first",
     "circuitBreakerAgentNudge": True,
+    "stopEscalateNudgeEnabled": False,
     "snoozedConversations": {},
     "proactiveNotificationMode": "always",
     "cliEmailAccountMap": {},

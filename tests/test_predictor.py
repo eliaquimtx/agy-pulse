@@ -1032,4 +1032,46 @@ def test_active_plans_burndown_passes_model_id_to_quota_estimator(tmp_path: Path
         conn.close()
 
 
+def test_predictor_horizon_cliff_penalizes_hydrogen_on_plan_and_high_context(tmp_path: Path) -> None:
+    conn = _make_conn(tmp_path)
+    try:
+        bounded = predictor._model_success_posterior(
+            conn,
+            category="backend_logic",
+            context_bucket="mid",
+            model_id="gemini-4-hydrogen-high",
+            tier="T2",
+            scale="M",
+            effort="high",
+            estimated_steps=4.0,
+            context_tokens=45_000,
+        )
+        cliff = predictor._model_success_posterior(
+            conn,
+            category="plan_design",
+            context_bucket="high",
+            model_id="gemini-4-hydrogen-high",
+            tier="T2",
+            scale="L",
+            effort="high",
+            estimated_steps=10.0,
+            context_tokens=120_000,
+        )
+        neon_cliff = predictor._model_success_posterior(
+            conn,
+            category="plan_design",
+            context_bucket="high",
+            model_id="gemini-4-neon-high",
+            tier="T1",
+            scale="L",
+            effort="high",
+            estimated_steps=10.0,
+            context_tokens=120_000,
+        )
+        assert bounded - cliff >= 10.0
+        assert neon_cliff > cliff + 10.0
+    finally:
+        conn.close()
+
+
 

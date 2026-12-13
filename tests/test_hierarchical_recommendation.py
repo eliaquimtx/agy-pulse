@@ -384,5 +384,60 @@ def test_warmstart_claude_orchestrator_has_explicit_high_effort(tmp_path: Path) 
         model_ids = [r["model_id"] for r in rec["rankings"]]
         assert "orch:claude-opus-5.5+gemini-4-hydrogen-low" not in model_ids
         assert "orch:claude-opus-5.5-high+gemini-4-hydrogen-low" in model_ids
+        assert "orch:gemini-4-neon-high+gemini-4-hydrogen-high" in model_ids
+    finally:
+        conn.close()
+
+
+def test_horizon_cliff_gate_penalizes_hydrogen_on_plan_design_even_with_low_tool_errors(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "pulse.db"
+    db.init_db(db_path)
+    conn = db.connect(db_path)
+    try:
+        matrix = pricing.load_matrix()
+        # Even if Hydrogen Low has 14 tool-error-free planning tasks (markdown output),
+        # Horizon Cliff Gate must prevent it from beating Neon on plan_design.
+        for i in range(14):
+            conn.execute(
+                """
+                INSERT INTO tasks(
+                    conversation_id, task_seq, account_id, model_id, tier, task_archetype,
+                    task_category, context_after_tokens, usd_equivalent, started_at, ended_at,
+                    inference_calls, tool_error_count
+                ) VALUES (
+                    'conv-hc-h', ?, 'acc-1', 'gemini-4-hydrogen-low', 'T3', 'plan',
+                    'plan_design', 40000, 0.08, '2026-12-06T12:00:00Z', '2026-12-06T12:01:00Z', 2, 0
+                )
+                """,
+                (i + 1,),
+            )
+        for i in range(12):
+            conn.execute(
+                """
+                INSERT INTO tasks(
+                    conversation_id, task_seq, account_id, model_id, tier, task_archetype,
+                    task_category, context_after_tokens, usd_equivalent, started_at, ended_at,
+                    inference_calls, tool_error_count
+                ) VALUES (
+                    'conv-hc-n', ?, 'acc-1', 'gemini-4-neon-medium', 'T2', 'plan',
+                    'plan_design', 40000, 0.30, '2026-12-06T12:00:00Z', '2026-12-06T12:01:00Z', 2, 0
+                )
+                """,
+                (i + 1,),
+            )
+        conn.commit()
+        rec = bandit.recommend_hierarchical(
+            conn,
+            matrix,
+            scope_level="task_category",
+            scope_key="plan_design",
+            context_tokens=50_000,
+            min_tasks=1,
+        )
+        assert rec["recommended_model_id"] == "gemini-4-neon-medium"
+        h_row = next(r for r in rec["rankings"] if r["model_id"] == "gemini-4-hydrogen-low")
+        assert float(h_row["horizon_cliff_penalty"]) >= 0.20
     finally:
         conn.close()

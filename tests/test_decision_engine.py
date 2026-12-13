@@ -162,3 +162,37 @@ def test_last_checklist_step_suppresses_compact_handoff(
         settings_cfg={"poolPreference": "gemini_first"},
     )
     assert rec["severity"] != "compact_handoff"
+
+
+def test_horizon_cliff_gate_prefers_hydrogen_high_on_bounded_code_and_neon_on_long_or_debug(
+    conn: sqlite3.Connection, matrix: dict[str, object]
+):
+    # Bounded 3-step backend_logic at 25k ctx -> Hydrogen High wins on cost
+    bounded = decision_engine.optimize_checklist_models(
+        conn,
+        matrix,
+        steps=[{"step_category": "backend_logic"}] * 3,
+        current_model_id="",
+        context_tokens=25_000,
+    )
+    assert bounded["recommended_model_id"] == "gemini-4-hydrogen-high"
+
+    # Dense debug_fix -> Horizon Cliff Gate penalizes Hydrogen, Neon wins
+    debug_res = decision_engine.optimize_checklist_models(
+        conn,
+        matrix,
+        steps=[{"step_category": "debug_fix"}] * 3,
+        current_model_id="",
+        context_tokens=25_000,
+    )
+    assert "neon" in str(debug_res["recommended_model_id"])
+
+    # Long horizon (>= 8 steps) -> Horizon Cliff Gate penalizes Hydrogen, Neon wins
+    long_res = decision_engine.optimize_checklist_models(
+        conn,
+        matrix,
+        steps=[{"step_category": "backend_logic"}] * 8,
+        current_model_id="",
+        context_tokens=25_000,
+    )
+    assert "neon" in str(long_res["recommended_model_id"])

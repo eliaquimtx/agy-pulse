@@ -148,3 +148,121 @@ def test_edit_fail_oscillation_and_search_spin_scored_accurately(conn: sqlite3.C
     res_b = doom_loop.detect_doom_loop(conn, "conv-spin")
     assert int(res_b["risk_score"]) >= 20
     assert res_b["signals"]["search_spin_steps"] >= 7
+
+
+def test_stop_and_escalate_handoff_and_ladder(conn: sqlite3.Connection) -> None:
+    # Hydrogen High burning >20k output tokens across 9 steps with repeated errors -> horizon_cliff + overthinking_burn
+    conn.execute(
+        """
+        INSERT INTO tasks(
+            conversation_id, task_seq, started_at, model_id, task_archetype,
+            output_tokens, tool_error_count, context_after_tokens, extra_json
+        ) VALUES ('conv-h-esc', 1, '2026-12-13T10:00:00Z', 'gemini-4-hydrogen-high', 'debug', 24000, 3, 110000, '{}')
+        """
+    )
+    for idx in range(1, 10):
+        terr = 1 if idx >= 7 else 0
+        tname = "run_command" if idx >= 7 else "read_file"
+        conn.execute(
+            """
+            INSERT INTO steps_rollup(
+                conversation_id, task_seq, step_index, ts, model_id,
+                input_tokens, output_tokens, context_tokens, tool_name, tool_error
+            ) VALUES ('conv-h-esc', 1, ?, '2026-12-13T10:00:05Z', 'gemini-4-hydrogen-high', 3000, 3000, 110000, ?, ?)
+            """,
+            (idx, tname, terr),
+        )
+    conn.commit()
+
+    res = doom_loop.detect_doom_loop(conn, "conv-h-esc")
+    assert res["trigger_circuit_breaker"] is True
+    assert res["signals"]["horizon_cliff"] is True
+    assert res["signals"]["overthinking_burn"] is True
+
+    inj = doom_loop.build_circuit_breaker_injection(res, agent_nudge_enabled=True, project_name="agy-pulse")
+    assert inj is not None
+    step_msg = inj["injectSteps"][0]["systemMessage"]
+    sys_txt = step_msg["systemMessage"]
+    usr_txt = step_msg["metadata"]["user_markdown"]
+    esc = step_msg["metadata"]["escalation"]
+
+    assert esc["target_model_id"] == "gemini-4-neon-medium"
+    assert esc["prefer_new_chat"] is True
+    assert "INTERROMPA" in sys_txt
+    assert "Novo Chat" in sys_txt
+    assert "/compact" in sys_txt
+    assert "Gemini 4 Neon (Medium)" in sys_txt
+    assert "Gemini 4 Neon (Medium)" in usr_txt
+    assert "agy-pulse" in usr_txt
+
+    # Ladder checks across tiers
+    esc_h_low_code = doom_loop.resolve_escalation_target(
+        "gemini-4-hydrogen-low", dominant_pattern="identical_error_streak", task_archetype="code_edit", context_tokens=30_000
+    )
+    assert esc_h_low_code["target_model_id"] == "gemini-4-hydrogen-high"
+
+    esc_h_low_debug = doom_loop.resolve_escalation_target(
+        "gemini-4-hydrogen-low", dominant_pattern="horizon_cliff", task_archetype="debug", context_tokens=105_000
+    )
+    assert esc_h_low_debug["target_model_id"] == "gemini-4-neon-medium"
+
+    esc_n_med = doom_loop.resolve_escalation_target("gemini-4-neon-medium")
+    assert esc_n_med["target_model_id"] == "gemini-4-neon-high"
+
+    esc_n_high = doom_loop.resolve_escalation_target("gemini-4-neon-high")
+    assert esc_n_high["target_model_id"] == "gemini-4-neon-xhigh"
+
+
+def test_stop_escalate_is_disabled_by_default_and_gated_in_collect(tmp_path: Path, monkeypatch) -> None:
+    from core import settings
+    from hooks import collect
+
+    db_path = tmp_path / "pulse.db"
+    settings_path = tmp_path / "settings.json"
+    db.init_db(db_path)
+    cfg = settings.load_settings(settings_path)
+    assert cfg["stopEscalateNudgeEnabled"] is False
+
+    conn = db.connect(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO tasks(
+                conversation_id, task_seq, started_at, model_id, task_archetype,
+                tool_error_count, extra_json
+            ) VALUES ('conv-optin', 1, '2026-12-13T10:00:00Z', 'gemini-4-hydrogen-high', 'debug', 3, '{}')
+            """
+        )
+        for s in range(1, 4):
+            conn.execute(
+                """
+                INSERT INTO steps_rollup(
+                    conversation_id, task_seq, step_index, ts, model_id,
+                    input_tokens, output_tokens, context_tokens, tool_name, tool_error
+                ) VALUES ('conv-optin', 1, ?, '2026-12-13T10:00:05Z', 'gemini-4-hydrogen-high', 2000, 1000, 20000, 'run_command', 1)
+                """,
+                (s,),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setenv("AGY_PULSE_DB", str(db_path))
+    monkeypatch.setenv("AGY_PULSE_SETTINGS", str(settings_path))
+    monkeypatch.setattr(collect, "_load_runtime_state", lambda: {})
+    monkeypatch.setattr(collect, "_save_runtime_state", lambda _s: None)
+
+    payload = {
+        "hookEventName": "PreInvocation",
+        "conversationId": "conv-optin",
+    }
+    # Default OFF -> zero injection
+    out_off = collect._handle_event(payload)
+    assert out_off == {}
+
+    # Explicitly enabled by user -> injects Stop & Escalate handoff
+    settings.save_settings({"stopEscalateNudgeEnabled": True}, settings_path)
+    out_on = collect._handle_event(payload)
+    assert "injectSteps" in out_on
+    sys_msg = out_on["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "INTERROMPA" in sys_msg

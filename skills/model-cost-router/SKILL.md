@@ -13,7 +13,7 @@ Never choose a model by raw **price per token** alone. In coding agents, reasoni
 
 $$\text{Real Cost} = \frac{\sum (\text{Turns} \times \text{Context} + \text{Thinking} + \text{Retries})}{\text{First-Pass Verified Tasks}}$$
 
-A stronger model at `low` effort that succeeds on the first pass frequently costs **less** (in dollars and in `% 5h quota`) than a smaller model at `medium`/`high` stuck in a fix loop. **Never** select a Pareto-dominated or sunset configuration from the active matrix.
+A stronger model at `low` effort that succeeds on the first pass frequently costs **less** (in dollars and in `% 5h quota`) than a smaller model at `medium` stuck in a fix loop; conversely, on **well-specified coding tasks**, a fast workhorse model at `high` effort with near-zero tool-call error rate can beat heavier models on real cost and weekly quota when thinking-token inflation stays bounded. **Never** select a Pareto-dominated or sunset configuration from the active matrix.
 
 ---
 
@@ -40,7 +40,7 @@ These rules **never** hardcode model names. Resolve each Tier to the active `mod
 | Tier | Functional Role | When to Use |
 | :---: | :--- | :--- |
 | **`T1`** | **Architect & Reviewer** | Design Docs, surgical Implementation Plans (`writing-plans`), security/RLS audits, algorithmic deadlocks, and final branch diff review. Used **1x per phase**. Includes **`T1-Escalation`** for critical security or deadlocks after standard `T1` fails. |
-| **`T2`** | **Surgical Engineer** | SQL migrations + rollbacks + triggers/RLS, auth/S2S tokens, state machines, multi-file integration, and non-trivial debugging. Zone where a **strong model at `low`/`medium`** beats a smaller model with retries. |
+| **`T2`** | **Surgical Engineer** | SQL migrations + rollbacks + triggers/RLS, auth/S2S tokens, state machines, multi-file integration, and non-trivial debugging. Uses either a **strong model at `low`/`medium`** (for dense debugging/bug-finding) or a **high-efficiency workhorse at `high`/`xhigh`** (for well-specified coding blocks with low retry risk), guided by live telemetry. |
 | **`T3`** | **Volume Executor** | Predictable CRUD with locked interfaces, well-specified UI components, repetitive unit tests, copy/presets/fixtures. Maximum speed and minimum quota burn. |
 | **`T4`** | **Helper / Subagent** | Read-only codebase research, documentation reading, log inspection, browser automation, and isolated checks (`flash` / `flash_lite`). |
 

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "last_verified": "2026-12-05",
+  "last_verified": "2026-12-13",
   "ttl_days": 30,
   "tiers": {
     "T1": {
@@ -11,12 +11,12 @@
     "T2": {
       "role": "Engenheiro Cirúrgico",
       "primary": "gemini-4-neon-low",
-      "escalation": ["gemini-4-neon-medium"]
+      "escalation": ["gemini-4-hydrogen-high", "gemini-4-neon-medium"]
     },
     "T3": {
       "role": "Executor de Volume",
       "primary": "gemini-4-hydrogen-low",
-      "escalation": ["gemini-4-neon-low"]
+      "escalation": ["gemini-4-hydrogen-high", "gemini-4-neon-low"]
     },
     "T4": {
       "role": "Auxiliar / Subagente",
@@ -55,27 +55,40 @@
       "display_name": "Gemini 4 Hydrogen (High)",
       "model_family": "gemini-4-hydrogen",
       "effort": "high",
-      "tier": "T3",
+      "tier": "T2",
       "pool": "gemini",
       "input_per_1m": 1.5,
       "cached_per_1m": 0.075,
       "output_per_1m": 7.5,
       "context_window": 1000000,
       "status": "active",
-      "pareto_dominated": true
+      "pareto_dominated": false
+    },
+    "gemini-4-hydrogen-tiered-high": {
+      "display_name": "Gemini 4 Hydrogen (High)",
+      "model_family": "gemini-4-hydrogen",
+      "effort": "high",
+      "tier": "T2",
+      "pool": "gemini",
+      "input_per_1m": 1.5,
+      "cached_per_1m": 0.075,
+      "output_per_1m": 7.5,
+      "context_window": 1000000,
+      "status": "active",
+      "pareto_dominated": false
     },
     "gemini-4-hydrogen-xhigh": {
       "display_name": "Gemini 4 Hydrogen (Xhigh)",
       "model_family": "gemini-4-hydrogen",
       "effort": "xhigh",
-      "tier": "T3",
+      "tier": "T2",
       "pool": "gemini",
       "input_per_1m": 1.5,
       "cached_per_1m": 0.075,
       "output_per_1m": 7.5,
       "context_window": 1000000,
       "status": "active",
-      "pareto_dominated": true
+      "pareto_dominated": false
     },
     "gemini-4-neon-low": {
       "display_name": "Gemini 4 Neon (Low)",
@@ -168,19 +181,6 @@
       "status": "active",
       "pareto_dominated": false
     },
-    "gemini-4-carbon-xhigh": {
-      "display_name": "Gemini 4 Carbon (Xhigh)",
-      "model_family": "gemini-4-carbon",
-      "effort": "xhigh",
-      "tier": "T1",
-      "pool": "gemini",
-      "input_per_1m": 4.0,
-      "cached_per_1m": 0.2,
-      "output_per_1m": 20.0,
-      "context_window": 1000000,
-      "status": "active",
-      "pareto_dominated": false
-    },
     "gemini-4-argon-low": {
       "display_name": "Gemini 4 Argon (Low)",
       "model_family": "gemini-4-argon",
@@ -256,7 +256,7 @@
       "cached_per_1m": 0.03,
       "output_per_1m": 2.5,
       "context_window": 1048576,
-      "status": "active",
+      "status": "legacy",
       "pareto_dominated": false
     },
     "gemini-3.5-flash": {
@@ -269,7 +269,7 @@
       "cached_per_1m": 0.15,
       "output_per_1m": 9.0,
       "context_window": 1048576,
-      "status": "active",
+      "status": "legacy",
       "pareto_dominated": false
     },
     "gemini-3.1-pro": {
@@ -282,7 +282,7 @@
       "cached_per_1m": 0.2,
       "output_per_1m": 12.0,
       "context_window": 1048576,
-      "status": "active",
+      "status": "legacy",
       "pareto_dominated": false
     },
     "gemini-3.1-pro-high": {
@@ -295,7 +295,7 @@
       "cached_per_1m": 0.2,
       "output_per_1m": 12.0,
       "context_window": 1048576,
-      "status": "active",
+      "status": "legacy",
       "pareto_dominated": false
     },
     "gemini-2.5-flash-lite": {
@@ -308,7 +308,7 @@
       "cached_per_1m": 0.01,
       "output_per_1m": 0.4,
       "context_window": 1000000,
-      "status": "active",
+      "status": "legacy",
       "pareto_dominated": false
     },
     "gemini-2.5-flash": {
@@ -321,7 +321,7 @@
       "cached_per_1m": 0.03,
       "output_per_1m": 2.5,
       "context_window": 1000000,
-      "status": "active",
+      "status": "legacy",
       "pareto_dominated": false
     },
     "gemini-2.5-pro": {
@@ -334,7 +334,7 @@
       "cached_per_1m": 0.125,
       "output_per_1m": 10.0,
       "context_window": 1000000,
-      "status": "active",
+      "status": "legacy",
       "pareto_dominated": false
     },
     "gemini-3-flash": {
@@ -347,7 +347,7 @@
       "cached_per_1m": 0.05,
       "output_per_1m": 3.0,
       "context_window": 1000000,
-      "status": "active",
+      "status": "legacy",
       "pareto_dominated": false
     },
     "gemini-3-pro": {
@@ -360,7 +360,7 @@
       "cached_per_1m": 0.2,
       "output_per_1m": 12.0,
       "context_window": 1000000,
-      "status": "active",
+      "status": "legacy",
       "pareto_dominated": false
     },
     "claude-haiku-4.5": {
@@ -382,10 +382,10 @@
       "effort": "low",
       "tier": "T2",
       "pool": "claude_gpt",
-      "input_per_1m": 3.0,
-      "cached_per_1m": 0.3,
-      "output_per_1m": 15.0,
-      "context_window": 200000,
+      "input_per_1m": 2.0,
+      "cached_per_1m": 0.1,
+      "output_per_1m": 10.0,
+      "context_window": 1000000,
       "status": "restricted",
       "pareto_dominated": false
     },
@@ -395,10 +395,23 @@
       "effort": "medium",
       "tier": "T2",
       "pool": "claude_gpt",
-      "input_per_1m": 3.0,
-      "cached_per_1m": 0.3,
-      "output_per_1m": 15.0,
-      "context_window": 200000,
+      "input_per_1m": 2.0,
+      "cached_per_1m": 0.1,
+      "output_per_1m": 10.0,
+      "context_window": 1000000,
+      "status": "restricted",
+      "pareto_dominated": false
+    },
+    "claude-sonnet-5-5-medium": {
+      "display_name": "Claude Sonnet 5.5 (Medium)",
+      "model_family": "claude-sonnet-5.5",
+      "effort": "medium",
+      "tier": "T2",
+      "pool": "claude_gpt",
+      "input_per_1m": 2.0,
+      "cached_per_1m": 0.1,
+      "output_per_1m": 10.0,
+      "context_window": 1000000,
       "status": "restricted",
       "pareto_dominated": false
     },
@@ -408,10 +421,10 @@
       "effort": "high",
       "tier": "T1",
       "pool": "claude_gpt",
-      "input_per_1m": 3.0,
-      "cached_per_1m": 0.3,
-      "output_per_1m": 15.0,
-      "context_window": 200000,
+      "input_per_1m": 2.0,
+      "cached_per_1m": 0.1,
+      "output_per_1m": 10.0,
+      "context_window": 1000000,
       "status": "restricted",
       "pareto_dominated": false
     },
@@ -421,10 +434,10 @@
       "effort": "xhigh",
       "tier": "T1",
       "pool": "claude_gpt",
-      "input_per_1m": 3.0,
-      "cached_per_1m": 0.3,
-      "output_per_1m": 15.0,
-      "context_window": 200000,
+      "input_per_1m": 2.0,
+      "cached_per_1m": 0.1,
+      "output_per_1m": 10.0,
+      "context_window": 1000000,
       "status": "restricted",
       "pareto_dominated": false
     },
@@ -434,10 +447,10 @@
       "effort": "low",
       "tier": "T1",
       "pool": "claude_gpt",
-      "input_per_1m": 15.0,
-      "cached_per_1m": 1.5,
-      "output_per_1m": 75.0,
-      "context_window": 200000,
+      "input_per_1m": 4.0,
+      "cached_per_1m": 0.2,
+      "output_per_1m": 20.0,
+      "context_window": 1000000,
       "status": "restricted",
       "pareto_dominated": false
     },
@@ -447,10 +460,10 @@
       "effort": "medium",
       "tier": "T1",
       "pool": "claude_gpt",
-      "input_per_1m": 15.0,
-      "cached_per_1m": 1.5,
-      "output_per_1m": 75.0,
-      "context_window": 200000,
+      "input_per_1m": 4.0,
+      "cached_per_1m": 0.2,
+      "output_per_1m": 20.0,
+      "context_window": 1000000,
       "status": "restricted",
       "pareto_dominated": false
     },
@@ -460,10 +473,23 @@
       "effort": "high",
       "tier": "T1",
       "pool": "claude_gpt",
-      "input_per_1m": 15.0,
-      "cached_per_1m": 1.5,
-      "output_per_1m": 75.0,
-      "context_window": 200000,
+      "input_per_1m": 4.0,
+      "cached_per_1m": 0.2,
+      "output_per_1m": 20.0,
+      "context_window": 1000000,
+      "status": "restricted",
+      "pareto_dominated": false
+    },
+    "claude-opus-5-5-high": {
+      "display_name": "Claude Opus 5.5 (High)",
+      "model_family": "claude-opus-5.5",
+      "effort": "high",
+      "tier": "T1",
+      "pool": "claude_gpt",
+      "input_per_1m": 4.0,
+      "cached_per_1m": 0.2,
+      "output_per_1m": 20.0,
+      "context_window": 1000000,
       "status": "restricted",
       "pareto_dominated": false
     },
@@ -473,10 +499,10 @@
       "effort": "xhigh",
       "tier": "T1",
       "pool": "claude_gpt",
-      "input_per_1m": 15.0,
-      "cached_per_1m": 1.5,
-      "output_per_1m": 75.0,
-      "context_window": 200000,
+      "input_per_1m": 4.0,
+      "cached_per_1m": 0.2,
+      "output_per_1m": 20.0,
+      "context_window": 1000000,
       "status": "restricted",
       "pareto_dominated": false
     },

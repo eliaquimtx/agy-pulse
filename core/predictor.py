@@ -1140,6 +1140,7 @@ def _model_success_posterior(
     scale: str | None = None,
     effort: str = "",
     estimated_steps: float | None = None,
+    context_tokens: int = 0,
 ) -> float:
     """Empirical Bayes posterior success probability anchored on _TIER_PRIOR_SUCCESS.
 
@@ -1150,7 +1151,25 @@ def _model_success_posterior(
     """
     prior_pct = _TIER_PRIOR_SUCCESS.get(tier, 78.0)
     delta = _complexity_success_delta(tier, effort, scale, category, estimated_steps)
-    p0 = _clamp((prior_pct + delta) / 100.0, 0.25, 0.98)
+
+    # Horizon Cliff Gate (LiveBench 2.0 / SWE-sweep): Hydrogen excels on bounded S/M
+    # coding execution, but degrades sharply on planning, dense debugging, security audits,
+    # large/long horizons (scale L/XL or >=8 steps), or high context (>=100k).
+    horizon_delta = 0.0
+    if "hydrogen" in str(model_id or "").strip().lower():
+        if category in ("plan_design", "debug_fix", "security_audit"):
+            horizon_delta -= 12.0 if tier == "T3" else 8.0
+        if (
+            scale in ("L", "XL")
+            or (estimated_steps is not None and float(estimated_steps) >= 8.0)
+            or int(context_tokens or 0) >= 100_000
+            or context_bucket in ("high", "100k_150k", "gt_150k")
+        ):
+            horizon_delta -= 7.0 if tier == "T3" else 5.0
+        horizon_delta = max(-16.0, horizon_delta)
+
+    effective_delta = delta + horizon_delta
+    p0 = _clamp((prior_pct + effective_delta) / 100.0, 0.25, 0.98)
     k_prior = 6.0
     try:
         row = conn.execute(
@@ -1169,14 +1188,14 @@ def _model_success_posterior(
             b = max(0.5, _safe_float(row["beta"], 1.0))
             if n_samp >= 10:
                 raw_pct = (a / (a + b)) * 100.0
-                return round(_clamp(raw_pct + delta, 10.0, 99.0), 1)
+                return round(_clamp(raw_pct + effective_delta, 10.0, 99.0), 1)
             s_obs = max(0.0, a - 1.0)
             f_obs = max(0.0, b - 1.0)
             post = (s_obs + k_prior * p0) / (s_obs + f_obs + k_prior)
             return round(_clamp(post * 100.0, 15.0, 99.0), 1)
     except sqlite3.OperationalError:
         pass
-    return round(_clamp(prior_pct + delta, 15.0, 99.0), 1)
+    return round(_clamp(prior_pct + effective_delta, 15.0, 99.0), 1)
 
 
 _EFFORT_OUTPUT_MULTIPLIERS: dict[str, float] = {
@@ -1528,6 +1547,7 @@ def simulate_prompt(
             scale=scale,
             effort=spec.effort,
             estimated_steps=base_steps,
+            context_tokens=effective_context_tokens,
         )
         dur_p50 = max(8.0, prior_dur * mode_speed_mult * (1.15 if spec.tier == "T1" else (0.75 if spec.tier == "T3" else 1.0)))
 

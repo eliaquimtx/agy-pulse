@@ -120,6 +120,20 @@ def _candidate_models_for_dp(
                     if spec.priced and (pool_preference != "gemini_first" or spec.pool != "claude_gpt"):
                         if primary not in models:
                             models.append(primary)
+                if t == "T2":
+                    esc_list = entry.get("escalation")
+                    if isinstance(esc_list, list):
+                        for esc in esc_list:
+                            em_id = str(esc or "").strip()
+                            if em_id and em_id not in models:
+                                spec = pricing.resolve_model(em_id, matrix)
+                                if (
+                                    spec.priced
+                                    and spec.status == "active"
+                                    and not spec.pareto_dominated
+                                    and (pool_preference != "gemini_first" or spec.pool != "claude_gpt")
+                                ):
+                                    models.append(em_id)
     for extra in (extra_models or []):
         em = str(extra or "").strip()
         if em and em not in models:
@@ -182,6 +196,9 @@ def optimize_checklist_models(
     if not cold_start:
         warm_set.add(cur_mid)
 
+    k_len = len(steps)
+    step_cats = [str(s.get("step_category") or "backend_logic").strip().lower() for s in steps]
+
     def _step_cost(mid: str, step_cat: str, ctx: int) -> float:
         spec = specs[mid]
         # Typical checklist step takes ~3 turns (cached read + delta input + output)
@@ -199,8 +216,19 @@ def optimize_checklist_models(
         if not is_hierts_winner and m_rank < req_rank:
             # Penalize underpowered model heavily so DP avoids unsafe downgrades
             mismatch_penalty = 3.5 * (req_rank - m_rank)
-        tie_breaker = -0.05 if is_hierts_winner else 0.0
-        return base_pct + mismatch_penalty + tie_breaker
+        # Horizon Cliff Gate: Hydrogen excels on bounded execution but degrades on
+        # long open-ended horizons (>=8 steps), high context (>=100k), or dense debug/plan.
+        horizon_penalty = 0.0
+        if spec.model_family == "gemini-4-hydrogen":
+            if (
+                step_cat in ("plan_design", "security_audit")
+                or k_len >= 8
+                or ctx >= 100_000
+                or (not is_hierts_winner and step_cat == "debug_fix")
+            ):
+                horizon_penalty = 1.25
+        tie_breaker = -0.85 if is_hierts_winner else 0.0
+        return base_pct + mismatch_penalty + horizon_penalty + tie_breaker
 
     def _switch_cost(prev_mid: str, next_mid: str, ctx: int) -> float:
         if prev_mid == next_mid:
@@ -211,9 +239,6 @@ def optimize_checklist_models(
         if next_mid in warm_set:
             pct *= 0.15
         return pct
-
-    k_len = len(steps)
-    step_cats = [str(s.get("step_category") or "backend_logic").strip().lower() for s in steps]
 
     # Cost of staying on current_model_id for all K steps (0.0 on cold start)
     stay_cost = (

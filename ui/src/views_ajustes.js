@@ -150,6 +150,23 @@
       '      </div>' +
       '    </details>' +
       '  </section>' +
+      '  <section class="p-panel p-stack" id="ajustes-stop-escalate-panel" data-module-id="ajustes_stop_escalate">' +
+      '    <div class="p-panel-head">' +
+      '      <div><h2 class="p-panel-title">Interrupção automática em loops (Stop &amp; Escalate)</h2><p class="p-section-sub">Desativado por padrão. Quando ligado, instrui o agente em execução a pausar a tarefa, explicar o erro e gerar um prompt de handoff (Novo Chat ou /compact) com o modelo sugerido.</p></div>' +
+      '      <div class="p-row-nowrap" style="gap:8px;align-items:center">' +
+      '        <span class="p-pill p-pill-neutral" id="set-stop-escalate-badge">Desativado</span>' +
+      '        <label class="p-switch" title="Ativar/desativar interrupção automática em loops"><input type="checkbox" id="set-stop-escalate-enabled" aria-label="Ativar interrupção automática em loops" /><span class="p-switch-track"></span></label>' +
+      '      </div>' +
+      '    </div>' +
+      '    <div id="set-stop-escalate-confirm" class="p-sub p-stack" hidden style="border:1px solid var(--warn, #d97706);background:rgba(217,119,6,0.08);padding:10px 12px;border-radius:8px;gap:8px">' +
+      '      <div style="font-size:12px;line-height:1.45"><strong>Atenção antes de ativar:</strong> o plugin pode interpretar sinais locais de erro ou gasto alto de tokens como loop e pedir ao agente que <strong>interrompa o chat atual</strong> e sugira migrar para outro modelo. Falsos positivos podem pausar conversas que não precisavam ser encerradas.</div>' +
+      '      <div class="p-row-actions" style="gap:8px">' +
+      '        <button type="button" class="p-btn p-btn-primary p-btn-sm" id="set-stop-escalate-confirm-btn">Entendi os riscos — ativar</button>' +
+      '        <button type="button" class="p-btn p-btn-soft p-btn-sm" id="set-stop-escalate-cancel-btn">Cancelar</button>' +
+      '      </div>' +
+      '    </div>' +
+      '    <div id="set-stop-escalate-active-note" class="p-subtle" hidden style="font-size:11.5px">Ativo: em loops críticos de erro, oscilação de edições ou perda de convergência, o agente será instruído a pausar e gerar o prompt de escalação. Desative aqui se notar interrupções indevidas.</div>' +
+      '  </section>' +
       '  <section class="p-panel p-stack" id="ajustes-aa-panel" data-module-id="ajustes_benchmarks_aa">' +
       '    <div class="p-panel-head">' +
       '      <div><h2 class="p-panel-title">Benchmarks externos · Artificial Analysis API v2</h2><p class="p-section-sub">Opcional (tier gratuito em artificialanalysis.ai). Preenche o Intelligence Index e Coding Index na Matriz de Modelos e no Sincronizador de Preços.</p></div>' +
@@ -1186,6 +1203,49 @@
       });
     }
 
+    var stopEscChk = root.querySelector('#set-stop-escalate-enabled');
+    var stopEscConfirmBox = root.querySelector('#set-stop-escalate-confirm');
+    var stopEscConfirmBtn = root.querySelector('#set-stop-escalate-confirm-btn');
+    var stopEscCancelBtn = root.querySelector('#set-stop-escalate-cancel-btn');
+    if (stopEscChk) {
+      stopEscChk.addEventListener('change', function () {
+        if (!ctx.transport || !ctx.transport.updateSettings) return;
+        if (stopEscChk.checked) {
+          stopEscChk.checked = false;
+          if (stopEscConfirmBox) stopEscConfirmBox.hidden = false;
+          return;
+        }
+        if (stopEscConfirmBox) stopEscConfirmBox.hidden = true;
+        ctx.transport.updateSettings({ stopEscalateNudgeEnabled: false }).then(function () {
+          if (ctx.showToast) ctx.showToast({ title: 'Stop & Escalate desativado', body: 'O plugin não enviará instruções de interrupção automática aos agentes.', tone: 'ok' });
+          if (ctx.refresh) ctx.refresh();
+        }).catch(function () {
+          stopEscChk.checked = true;
+          if (ctx.showToast) ctx.showToast({ title: 'Erro ao salvar ajuste', body: 'Não foi possível atualizar a configuração.', tone: 'danger' });
+        });
+      });
+    }
+    if (stopEscConfirmBtn) {
+      stopEscConfirmBtn.addEventListener('click', function () {
+        if (!ctx.transport || !ctx.transport.updateSettings) return;
+        if (stopEscConfirmBox) stopEscConfirmBox.hidden = true;
+        ctx.transport.updateSettings({ stopEscalateNudgeEnabled: true }).then(function () {
+          if (stopEscChk) stopEscChk.checked = true;
+          if (ctx.showToast) ctx.showToast({ title: 'Stop & Escalate ativado', body: 'O agente será instruído a pausar e sugerir escalação em loops críticos.', tone: 'warn' });
+          if (ctx.refresh) ctx.refresh();
+        }).catch(function () {
+          if (stopEscChk) stopEscChk.checked = false;
+          if (ctx.showToast) ctx.showToast({ title: 'Erro ao ativar', body: 'Não foi possível salvar a configuração.', tone: 'danger' });
+        });
+      });
+    }
+    if (stopEscCancelBtn) {
+      stopEscCancelBtn.addEventListener('click', function () {
+        if (stopEscConfirmBox) stopEscConfirmBox.hidden = true;
+        if (stopEscChk) stopEscChk.checked = false;
+      });
+    }
+
     var aaEnabledChk = root.querySelector('#set-aa-enabled');
     if (aaEnabledChk) {
       aaEnabledChk.addEventListener('change', function () {
@@ -1394,6 +1454,19 @@
         }).join('')
         : '<div class="p-muted" style="font-size:12px">Catálogo padrão ativo.</div>';
     }
+
+    var stopEscOn = Boolean(s.stopEscalateNudgeEnabled);
+    var stopEscEl = root.querySelector('#set-stop-escalate-enabled');
+    if (stopEscEl) stopEscEl.checked = stopEscOn;
+    var stopEscBadge = root.querySelector('#set-stop-escalate-badge');
+    if (stopEscBadge) {
+      stopEscBadge.textContent = stopEscOn ? 'Ativado · Experimental' : 'Desativado';
+      stopEscBadge.className = stopEscOn ? 'p-pill p-pill-warn' : 'p-pill p-pill-neutral';
+    }
+    var stopEscNote = root.querySelector('#set-stop-escalate-active-note');
+    if (stopEscNote) stopEscNote.hidden = !stopEscOn;
+    var stopEscBox = root.querySelector('#set-stop-escalate-confirm');
+    if (stopEscBox && stopEscOn) stopEscBox.hidden = true;
 
     var bmCfg = s.benchmarks || {};
     var aaOn = bmCfg.artificialAnalysisEnabled !== false;

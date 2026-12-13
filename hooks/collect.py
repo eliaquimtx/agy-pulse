@@ -184,39 +184,42 @@ def _handle_event(payload: dict[str, object]) -> dict[str, object]:
                     rt_state["last_turn_fp"] = last_fps
                     _save_runtime_state(rt_state)
 
-            # PreInvocation NEVER emits model-switch spam; ONLY Circuit Breaker on critical doom loop
-            try:
-                loop_res = doom_loop.detect_doom_loop(conn, conv_id)
-                if loop_res.get("trigger_circuit_breaker"):
-                    now_ts = time.time()
-                    step_cnt_row = conn.execute(
-                        "SELECT COUNT(*) AS c FROM steps_rollup WHERE conversation_id = ?",
-                        (conv_id,),
-                    ).fetchone()
-                    cur_steps = int(step_cnt_row["c"] or 0) if step_cnt_row else 0
-                    rt_state = _load_runtime_state()
-                    cb_cd = rt_state.get("cb_cooldown")
-                    if not isinstance(cb_cd, dict):
-                        cb_cd = {}
-                    prev_cd = cb_cd.get(conv_id)
-                    in_cooldown = False
-                    if isinstance(prev_cd, dict):
-                        elapsed = now_ts - float(prev_cd.get("ts") or 0.0)
-                        step_diff = cur_steps - int(prev_cd.get("steps") or 0)
-                        if elapsed < 180.0 and step_diff < 5:
-                            in_cooldown = True
-                    if not in_cooldown:
-                        cb_cd[conv_id] = {"ts": now_ts, "steps": cur_steps}
-                        rt_state["cb_cooldown"] = cb_cd
-                        _save_runtime_state(rt_state)
-                        inj = doom_loop.build_circuit_breaker_injection(
-                            loop_res,
-                            agent_nudge_enabled=bool(cfg.get("circuitBreakerAgentNudge", True)),
-                        )
-                        if inj is not None:
-                            return inj
-            except Exception:
-                pass
+            # PreInvocation NEVER emits model-switch spam; Stop & Escalate Circuit Breaker is strictly opt-in (default OFF)
+            if bool(cfg.get("stopEscalateNudgeEnabled", False)):
+                try:
+                    loop_res = doom_loop.detect_doom_loop(conn, conv_id)
+                    if loop_res.get("trigger_circuit_breaker"):
+                        now_ts = time.time()
+                        step_cnt_row = conn.execute(
+                            "SELECT COUNT(*) AS c FROM steps_rollup WHERE conversation_id = ?",
+                            (conv_id,),
+                        ).fetchone()
+                        cur_steps = int(step_cnt_row["c"] or 0) if step_cnt_row else 0
+                        rt_state = _load_runtime_state()
+                        cb_cd = rt_state.get("cb_cooldown")
+                        if not isinstance(cb_cd, dict):
+                            cb_cd = {}
+                        prev_cd = cb_cd.get(conv_id)
+                        in_cooldown = False
+                        if isinstance(prev_cd, dict):
+                            elapsed = now_ts - float(prev_cd.get("ts") or 0.0)
+                            step_diff = cur_steps - int(prev_cd.get("steps") or 0)
+                            if elapsed < 180.0 and step_diff < 5:
+                                in_cooldown = True
+                        if not in_cooldown:
+                            cb_cd[conv_id] = {"ts": now_ts, "steps": cur_steps}
+                            rt_state["cb_cooldown"] = cb_cd
+                            _save_runtime_state(rt_state)
+                            inj = doom_loop.build_circuit_breaker_injection(
+                                loop_res,
+                                agent_nudge_enabled=bool(cfg.get("circuitBreakerAgentNudge", True)),
+                                matrix=pricing.load_matrix(),
+                                project_name=project_name,
+                            )
+                            if inj is not None:
+                                return inj
+                except Exception:
+                    pass
             return {}
 
         if event_name in ("PostInvocation", "Stop") and transcript_raw:

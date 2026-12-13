@@ -16,11 +16,15 @@ Never rely on static model memory for prices, availability, or benchmarks. Run p
 
 1. **Antigravity Availability & Changelog:**
    - Check active models, supported effort levels (`low`/`medium`/`high`/`xhigh`), 5h/weekly quota policy changes, and sunset/deprecated models (`antigravity.google/docs/changelog.md` + recent search).
-2. **Independent Benchmarks (Artificial Analysis & Coding Leaderboards):**
+2. **Independent Benchmarks (Artificial Analysis, Practical Coding Leaderboards & Reliability):**
    - Check **Artificial Analysis** (Coding Agent Index, Intelligence Index, Cost per Task, Token Efficiency / Thinking Tokens, Speed) plus SWE-bench / Terminal-Bench / LiveCodeBench.
-3. **Real Cost per Resolved Task (Pareto Frontier):**
-   - Explicitly compare **raw token price** vs. **real cost per resolved task** (including thinking tokens and first-pass success rate).
-   - Always test the core hypothesis: *"Is the smarter model at `low` cheaper and more quota-efficient per resolved task than the smaller model at `medium`/`high`?"*
+   - Cross-check **practical real-world coding leaderboards** (such as **AI Coding Daily** `aicodingdaily.com/leaderboard` for real Antigravity workflows: score, cost/prompt, weekly allowance %, edge-case testing, bug-finding) and **provider reliability telemetry** (OpenRouter / Vertex structured-output and tool-call error rates).
+3. **Real Cost per Resolved Task (Workload-Split Pareto Frontier):**
+   - Explicitly compare **raw token price** vs. **real cost per resolved task** (including thinking tokens, tool-call error rate, and first-pass success rate).
+   - **Separate workload regimes before flagging `pareto_dominated`:**
+     - *Deep Reasoning / Architecture / Bug-Finding / Hard Debugging* (governed by AA Intelligence Index, Coding Agent Index, Terminal-Bench, and bug-finding scores).
+     - *Well-Specified Coding Execution* (governed by practical coding leaderboards like AI Coding Daily, cost/prompt, weekly allowance %, and tool-call error rate).
+   - Never mark a fast/workhorse model at `high`/`xhigh` as `pareto_dominated` solely from academic reasoning evals if it beats heavier models on practical coding cost-per-task and quota efficiency; promote it to `T2` so local `HierTS` telemetry can verify its real first-pass rate and quota burn.
 4. **Community Field Reports:**
    - Check recent reports (`r/google_antigravity`, developer forums) on actual 5h quota burn, low-effort loop/hallucination bugs, and diminishing returns at maximum effort (`xhigh`/`max`).
 
@@ -34,7 +38,7 @@ Never rely on static model memory for prices, availability, or benchmarks. Run p
 Map findings to the **4 stable Tiers** without changing tier definitions in `SKILL.md`:
 
 - **`T1` (Architect & Reviewer):** Highest architectural reasoning & Coding Agent Index without falling into extreme diminishing returns (`xhigh` only with proven gain).
-- **`T2` (Surgical Engineer):** Best Pareto frontier point for **multi-file code and high reliability** (prefer high-intelligence model at `low`/`medium` that minimizes *retry tax*).
+- **`T2` (Surgical Engineer):** Best Pareto frontier points for **multi-file code and high reliability** — distinguish **deep debugging / dense multi-file reasoning** (strong model at `low`/`medium` minimizing *retry tax*) from **well-specified coding execution** (where a high-efficiency workhorse at `high`/`xhigh` with low tool-call error rate can beat heavier models on cost and weekly quota).
 - **`T3` (Volume Executor):** Lowest real cost per task with acceptable first-pass rate on **100% specified tasks** (CRUD, UI, repetitive tests, copy/fixtures).
 - **`T4` (Helper / Subagent):** Lowest latency and quota footprint for read-only research, docs, and browser tasks.
 

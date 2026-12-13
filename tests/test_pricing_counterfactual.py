@@ -20,6 +20,12 @@ class TestPricingAndCounterfactual(unittest.TestCase):
         self.assertTrue(
             pricing.resolve_model("gemini-4-hydrogen-medium", matrix).pareto_dominated
         )
+        self.assertFalse(
+            pricing.resolve_model("gemini-4-hydrogen-high", matrix).pareto_dominated
+        )
+        self.assertFalse(
+            pricing.resolve_model("gemini-4-hydrogen-xhigh", matrix).pareto_dominated
+        )
         self.assertEqual(
             pricing.resolve_model("gemini-4-argon-high", matrix).status, "sunset"
         )
@@ -63,7 +69,9 @@ class TestPricingAndCounterfactual(unittest.TestCase):
             ("gemini-3.1-pro-high", "T1", "gemini", True),
             ("gemini-2.5-flash-lite", "T4", "gemini", True),
             ("gemini-2.5-pro", "T2", "gemini", True),
-            ("gemini-4-hydrogen-tiered-high", "T3", "gemini", True),
+            ("gemini-4-hydrogen-tiered-high", "T2", "gemini", True),
+            ("gemini-4-hydrogen-high", "T2", "gemini", True),
+            ("gemini-4-hydrogen-xhigh", "T2", "gemini", True),
         ]
         for mid, exp_tier, exp_pool, exp_priced in cases:
             spec = pricing.resolve_model(mid, matrix)

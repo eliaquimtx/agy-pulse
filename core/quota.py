@@ -1311,23 +1311,31 @@ def estimate_model_burn_rates(
     # Hierarchical Multi-Factor Ridge with projected coordinate descent (30 iters)
     mu0 = max(0.05, float(base_rate))
     w = {m: mu0 for m in models}
-    w_long = {m: min(mu0 * 4.5, mu0 * 1.5) for m in models}
+    hi_long = mu0 * 3.5
+    w_long = {m: min(hi_long, mu0 * 1.5) for m in models}
     beta_out = 0.0
     beta_calls = 0.0
 
-    lam = 2.0
+    lam = 8.0 if len(models) >= 2 else 2.0
     lam_long = 3.0
     lam_out = 4.0
     lam_calls = 5.0
-    lo, hi = mu0 * 0.25, mu0 * 4.5
+    # Bound <=200k per-model rates tightly [0.80x, 1.35x] when multiple models share
+    # calibration intervals (prevents collinearity from inverting tier costs), while
+    # allowing single-model pools wider [0.45x, 2.5x] separation for <=200k vs >200k.
+    if len(models) >= 2:
+        lo, hi = mu0 * 0.80, mu0 * 1.35
+    else:
+        lo, hi = mu0 * 0.45, mu0 * 2.50
     if window_type == "weekly":
         rate_5h_ref, _ = _resolve_burn_rate(conn, account_id, pool, "5h")
         if rate_5h_ref > 0.0:
             hi = min(hi, rate_5h_ref * 0.55)
+            hi_long = min(hi_long, rate_5h_ref * 0.85)
             lo = min(lo, hi)
             mu0 = min(mu0, hi)
             w = {m: mu0 for m in models}
-            w_long = {m: min(hi, mu0 * 1.5) for m in models}
+            w_long = {m: min(hi_long, mu0 * 1.5) for m in models}
 
     n_blocks = len(blocks)
     # Pre-extract per-block dicts/scalars once instead of copying dicts inside 30xM inner loops
@@ -1366,7 +1374,7 @@ def estimate_model_burn_rates(
 
         # 2) Update w_long[m] (>200k rate anchored to 1.5 * w[m])
         for m in models:
-            prior_long = min(hi, w[m] * 1.5)
+            prior_long = min(hi_long, w[m] * 1.5)
             num = lam_long * prior_long
             den = lam_long
             for le, gt, pct_drop, out_m, calls_c, wt in pre_blocks:
@@ -1381,7 +1389,7 @@ def estimate_model_burn_rates(
                 )
                 num += wt * xm * (pct_drop - pred_other)
                 den += wt * xm * xm
-            w_long[m] = max(lo, min(hi, num / den)) if den > 0.0 else prior_long
+            w_long[m] = max(lo, min(hi_long, num / den)) if den > 0.0 else prior_long
 
         # 3) Update beta_out (%/MTok output, anchored to 0.0)
         num_o = 0.0

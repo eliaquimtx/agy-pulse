@@ -15,9 +15,11 @@ def test_preinvocation_dedup_20_calls_concurrent_chats_and_no_model_switch_spam(
     state_path = tmp_path / "runtime_state.json"
     db.init_db(db_path)
 
+    cfg = settings.load_settings(settings_path)
+    cfg["stopEscalateNudgeEnabled"] = True
     with (
         mock.patch.object(collect.paths, "get_db_path", return_value=db_path),
-        mock.patch.object(collect.settings, "load_settings", return_value=settings.load_settings(settings_path)),
+        mock.patch.object(collect.settings, "load_settings", return_value=cfg),
         mock.patch.object(collect.paths, "get_state_path", return_value=state_path, create=True),
         mock.patch.object(collect.intent, "save_live_advisory", return_value=None),
     ):
@@ -91,9 +93,11 @@ def test_preinvocation_circuit_breaker_fires_on_critical_doom_loop_and_respects_
     finally:
         conn.close()
 
+    cfg = settings.load_settings(settings_path)
+    cfg["stopEscalateNudgeEnabled"] = True
     with (
         mock.patch.object(collect.paths, "get_db_path", return_value=db_path),
-        mock.patch.object(collect.settings, "load_settings", return_value=settings.load_settings(settings_path)),
+        mock.patch.object(collect.settings, "load_settings", return_value=cfg),
         mock.patch.object(collect.paths, "get_state_path", return_value=state_path, create=True),
         mock.patch.object(collect.intent, "save_live_advisory", return_value=None),
     ):

@@ -1,7 +1,7 @@
 {
   "bandit_arms": [
     {
-      "alpha": 1.9953,
+      "alpha": 1.9947,
       "archetype": "chat",
       "avg_cost_usd": 0.0,
       "avg_duration_sec": 2.0,
@@ -10,10 +10,10 @@
       "context_bucket": "large",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 0.9953
+      "weight": 0.9947
     },
     {
-      "alpha": 2.5331,
+      "alpha": 2.5322,
       "archetype": "chat",
       "avg_cost_usd": 0.313728,
       "avg_duration_sec": 1.0,
@@ -22,13 +22,13 @@
       "context_bucket": "large",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 1.5331
+      "weight": 1.5322
     },
     {
       "alpha": 9.0,
       "archetype": "chat",
-      "avg_cost_usd": 0.093398,
-      "avg_duration_sec": 23.37,
+      "avg_cost_usd": 0.088728,
+      "avg_duration_sec": 22.25,
       "avg_quota_pct": 0.0,
       "beta": 1.0,
       "context_bucket": "large",
@@ -37,7 +37,7 @@
       "weight": 8.0
     },
     {
-      "alpha": 5.8239,
+      "alpha": 5.8211,
       "archetype": "chat",
       "avg_cost_usd": 0.040541,
       "avg_duration_sec": 7.36,
@@ -46,7 +46,7 @@
       "context_bucket": "large",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 4.8239
+      "weight": 4.8211
     },
     {
       "alpha": 9.0,
@@ -61,7 +61,7 @@
       "weight": 8.0
     },
     {
-      "alpha": 7.8083,
+      "alpha": 7.8044,
       "archetype": "chat",
       "avg_cost_usd": 0.014577,
       "avg_duration_sec": 2.21,
@@ -70,10 +70,10 @@
       "context_bucket": "medium",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 6.8083
+      "weight": 6.8044
     },
     {
-      "alpha": 1.8251,
+      "alpha": 1.8247,
       "archetype": "chat",
       "avg_cost_usd": 0.121224,
       "avg_duration_sec": 9.0,
@@ -82,7 +82,7 @@
       "context_bucket": "medium",
       "model_id": "gemini-4-hydrogen-medium",
       "tier": "T3",
-      "weight": 0.8251
+      "weight": 0.8247
     },
     {
       "alpha": 9.0,
@@ -121,7 +121,7 @@
       "weight": 8.0
     },
     {
-      "alpha": 4.0882,
+      "alpha": 4.0864,
       "archetype": "chat",
       "avg_cost_usd": 0.486063,
       "avg_duration_sec": 0.0,
@@ -130,22 +130,22 @@
       "context_bucket": "small",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 3.0882
+      "weight": 3.0864
     },
     {
-      "alpha": 3.8478,
+      "alpha": 3.8462,
       "archetype": "chat",
       "avg_cost_usd": 0.031357,
       "avg_duration_sec": 21.51,
       "avg_quota_pct": 0.0,
-      "beta": 1.2023,
+      "beta": 1.2022,
       "context_bucket": "small",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 3.0501
+      "weight": 3.0483
     },
     {
-      "alpha": 2.7425,
+      "alpha": 2.7415,
       "archetype": "chat",
       "avg_cost_usd": 0.095716,
       "avg_duration_sec": 1.68,
@@ -154,10 +154,10 @@
       "context_bucket": "small",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 1.7425
+      "weight": 1.7415
     },
     {
-      "alpha": 1.8513,
+      "alpha": 1.8509,
       "archetype": "chat",
       "avg_cost_usd": 0.0,
       "avg_duration_sec": 0.0,
@@ -166,10 +166,10 @@
       "context_bucket": "small",
       "model_id": "unknown",
       "tier": "",
-      "weight": 0.8513
+      "weight": 0.8509
     },
     {
-      "alpha": 1.9941,
+      "alpha": 1.9935,
       "archetype": "chat",
       "avg_cost_usd": 0.056153,
       "avg_duration_sec": 2.0,
@@ -178,10 +178,10 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 0.9941
+      "weight": 0.9935
     },
     {
-      "alpha": 7.3438,
+      "alpha": 7.3402,
       "archetype": "chat",
       "avg_cost_usd": 0.773108,
       "avg_duration_sec": 26.47,
@@ -190,10 +190,10 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 6.3438
+      "weight": 6.3402
     },
     {
-      "alpha": 2.4533,
+      "alpha": 2.4525,
       "archetype": "chat",
       "avg_cost_usd": 0.071748,
       "avg_duration_sec": 17.4,
@@ -202,7 +202,7 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 1.4533
+      "weight": 1.4525
     },
     {
       "alpha": 9.0,
@@ -217,7 +217,7 @@
       "weight": 8.0
     },
     {
-      "alpha": 1.9931,
+      "alpha": 1.9926,
       "archetype": "chat",
       "avg_cost_usd": 5.453703,
       "avg_duration_sec": 4.0,
@@ -226,27 +226,27 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 0.9931
+      "weight": 0.9926
     },
     {
-      "alpha": 2.7629,
+      "alpha": 2.7618,
       "archetype": "code_edit",
       "avg_cost_usd": 0.054487,
       "avg_duration_sec": 23.62,
       "avg_quota_pct": 0.0,
-      "beta": 1.4545,
+      "beta": 1.4543,
       "context_bucket": "large",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 2.2174
+      "weight": 2.2161
     },
     {
-      "alpha": 8.9637,
+      "alpha": 8.8851,
       "archetype": "code_edit",
-      "avg_cost_usd": 0.142951,
-      "avg_duration_sec": 54.96,
+      "avg_cost_usd": 0.141773,
+      "avg_duration_sec": 53.65,
       "avg_quota_pct": 0.0,
-      "beta": 1.0363,
+      "beta": 1.1149,
       "context_bucket": "large",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
@@ -265,19 +265,19 @@
       "weight": 8.0
     },
     {
-      "alpha": 8.7137,
+      "alpha": 8.729,
       "archetype": "code_edit",
-      "avg_cost_usd": 0.076014,
-      "avg_duration_sec": 45.32,
+      "avg_cost_usd": 0.074097,
+      "avg_duration_sec": 44.69,
       "avg_quota_pct": 0.0,
-      "beta": 1.2863,
+      "beta": 1.271,
       "context_bucket": "large",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
       "weight": 8.0
     },
     {
-      "alpha": 2.6575,
+      "alpha": 2.6566,
       "archetype": "code_edit",
       "avg_cost_usd": 1.052183,
       "avg_duration_sec": 86.56,
@@ -286,43 +286,43 @@
       "context_bucket": "large",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 1.6575
+      "weight": 1.6566
     },
     {
-      "alpha": 6.6056,
+      "alpha": 6.6024,
       "archetype": "code_edit",
       "avg_cost_usd": 0.025654,
       "avg_duration_sec": 22.75,
       "avg_quota_pct": 0.0,
-      "beta": 1.4049,
+      "beta": 1.4047,
       "context_bucket": "medium",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 6.0106
+      "weight": 6.0071
     },
     {
-      "alpha": 6.297,
+      "alpha": 6.294,
       "archetype": "code_edit",
       "avg_cost_usd": 0.017486,
       "avg_duration_sec": 15.71,
       "avg_quota_pct": 0.0,
-      "beta": 1.2672,
+      "beta": 1.2671,
       "context_bucket": "medium",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 5.5643
+      "weight": 5.5611
     },
     {
-      "alpha": 4.0826,
+      "alpha": 4.0808,
       "archetype": "code_edit",
       "avg_cost_usd": 0.024652,
       "avg_duration_sec": 12.51,
       "avg_quota_pct": 0.0,
-      "beta": 1.4207,
+      "beta": 1.4205,
       "context_bucket": "medium",
       "model_id": "gemini-4-hydrogen-tiered-high",
       "tier": "T3",
-      "weight": 3.5033
+      "weight": 3.5013
     },
     {
       "alpha": 8.8154,
@@ -361,7 +361,7 @@
       "weight": 8.0
     },
     {
-      "alpha": 1.8007,
+      "alpha": 1.8002,
       "archetype": "code_edit",
       "avg_cost_usd": 0.017336,
       "avg_duration_sec": 119.5,
@@ -370,22 +370,22 @@
       "context_bucket": "medium",
       "model_id": "model_placeholder_m532",
       "tier": "",
-      "weight": 0.8007
+      "weight": 0.8002
     },
     {
-      "alpha": 4.5848,
+      "alpha": 4.5827,
       "archetype": "code_edit",
       "avg_cost_usd": 0.025212,
       "avg_duration_sec": 20.07,
       "avg_quota_pct": 0.0,
-      "beta": 1.3423,
+      "beta": 1.3421,
       "context_bucket": "small",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 3.9271
+      "weight": 3.9248
     },
     {
-      "alpha": 2.2323,
+      "alpha": 2.2316,
       "archetype": "code_edit",
       "avg_cost_usd": 0.10694,
       "avg_duration_sec": 27.4,
@@ -394,22 +394,22 @@
       "context_bucket": "small",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 1.3365
+      "weight": 1.3357
     },
     {
-      "alpha": 3.7266,
+      "alpha": 3.7251,
       "archetype": "code_edit",
       "avg_cost_usd": 0.2113,
       "avg_duration_sec": 27.52,
       "avg_quota_pct": 0.0,
-      "beta": 1.7412,
+      "beta": 1.7408,
       "context_bucket": "small",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 3.4679
+      "weight": 3.4659
     },
     {
-      "alpha": 4.64,
+      "alpha": 4.6379,
       "archetype": "code_edit",
       "avg_cost_usd": 0.085192,
       "avg_duration_sec": 83.43,
@@ -418,10 +418,10 @@
       "context_bucket": "small",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 3.6692
+      "weight": 3.6671
     },
     {
-      "alpha": 2.4805,
+      "alpha": 2.4796,
       "archetype": "code_edit",
       "avg_cost_usd": 0.145899,
       "avg_duration_sec": 84.37,
@@ -430,22 +430,22 @@
       "context_bucket": "xlarge",
       "model_id": "claude-sonnet-5-5-medium",
       "tier": "T2",
-      "weight": 1.4805
+      "weight": 1.4796
     },
     {
-      "alpha": 3.9106,
+      "alpha": 3.9089,
       "archetype": "code_edit",
       "avg_cost_usd": 0.050425,
       "avg_duration_sec": 21.84,
       "avg_quota_pct": 0.0,
-      "beta": 1.7745,
+      "beta": 1.774,
       "context_bucket": "xlarge",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T3",
-      "weight": 3.6851
+      "weight": 3.6829
     },
     {
-      "alpha": 2.5031,
+      "alpha": 2.5023,
       "archetype": "code_edit",
       "avg_cost_usd": 0.163963,
       "avg_duration_sec": 146.27,
@@ -454,7 +454,7 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 1.5031
+      "weight": 1.5023
     },
     {
       "alpha": 8.5781,
@@ -493,7 +493,7 @@
       "weight": 8.0
     },
     {
-      "alpha": 3.3543,
+      "alpha": 3.3529,
       "archetype": "code_edit",
       "avg_cost_usd": 0.124812,
       "avg_duration_sec": 74.96,
@@ -502,22 +502,22 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 2.3543
+      "weight": 2.3529
     },
     {
-      "alpha": 4.7372,
+      "alpha": 4.735,
       "archetype": "debug",
       "avg_cost_usd": 0.069552,
       "avg_duration_sec": 33.06,
       "avg_quota_pct": 0.0,
-      "beta": 1.4657,
+      "beta": 1.4654,
       "context_bucket": "large",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 4.2029
+      "weight": 4.2004
     },
     {
-      "alpha": 1.7732,
+      "alpha": 1.7727,
       "archetype": "debug",
       "avg_cost_usd": 0.037897,
       "avg_duration_sec": 38.07,
@@ -526,10 +526,10 @@
       "context_bucket": "large",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 0.8139
+      "weight": 0.8134
     },
     {
-      "alpha": 1.815,
+      "alpha": 1.8145,
       "archetype": "debug",
       "avg_cost_usd": 0.041216,
       "avg_duration_sec": 30.79,
@@ -538,10 +538,10 @@
       "context_bucket": "medium",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 0.815
+      "weight": 0.8145
     },
     {
-      "alpha": 2.6074,
+      "alpha": 2.6065,
       "archetype": "debug",
       "avg_cost_usd": 0.05166,
       "avg_duration_sec": 41.68,
@@ -550,22 +550,22 @@
       "context_bucket": "medium",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 1.6074
+      "weight": 1.6065
     },
     {
-      "alpha": 1.2444,
+      "alpha": 1.2442,
       "archetype": "debug",
       "avg_cost_usd": 0.016607,
       "avg_duration_sec": 22.93,
       "avg_quota_pct": 0.0,
-      "beta": 1.5702,
+      "beta": 1.5699,
       "context_bucket": "small",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 0.8146
+      "weight": 0.8141
     },
     {
-      "alpha": 1.9948,
+      "alpha": 1.9942,
       "archetype": "ops",
       "avg_cost_usd": 0.024139,
       "avg_duration_sec": 8.5,
@@ -574,10 +574,10 @@
       "context_bucket": "large",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 0.9948
+      "weight": 0.9942
     },
     {
-      "alpha": 3.834,
+      "alpha": 3.8324,
       "archetype": "ops",
       "avg_cost_usd": 0.049768,
       "avg_duration_sec": 127.37,
@@ -586,7 +586,7 @@
       "context_bucket": "large",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 2.834
+      "weight": 2.8324
     },
     {
       "alpha": 8.8696,
@@ -601,7 +601,7 @@
       "weight": 8.0
     },
     {
-      "alpha": 7.8819,
+      "alpha": 7.878,
       "archetype": "ops",
       "avg_cost_usd": 0.047829,
       "avg_duration_sec": 29.26,
@@ -610,22 +610,22 @@
       "context_bucket": "large",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 6.8819
+      "weight": 6.878
     },
     {
-      "alpha": 8.9661,
+      "alpha": 8.9698,
       "archetype": "ops",
-      "avg_cost_usd": 0.064768,
-      "avg_duration_sec": 17.93,
+      "avg_cost_usd": 0.062926,
+      "avg_duration_sec": 18.3,
       "avg_quota_pct": 0.0,
-      "beta": 1.0339,
+      "beta": 1.0302,
       "context_bucket": "large",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
       "weight": 8.0
     },
     {
-      "alpha": 7.7128,
+      "alpha": 7.7089,
       "archetype": "ops",
       "avg_cost_usd": 0.018445,
       "avg_duration_sec": 7.55,
@@ -634,7 +634,7 @@
       "context_bucket": "medium",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 6.7128
+      "weight": 6.7089
     },
     {
       "alpha": 9.0,
@@ -649,16 +649,16 @@
       "weight": 8.0
     },
     {
-      "alpha": 4.3787,
+      "alpha": 4.3767,
       "archetype": "ops",
       "avg_cost_usd": 0.04312,
       "avg_duration_sec": 42.58,
       "avg_quota_pct": 0.0,
-      "beta": 1.2616,
+      "beta": 1.2614,
       "context_bucket": "medium",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 3.6402
+      "weight": 3.6381
     },
     {
       "alpha": 9.0,
@@ -685,7 +685,7 @@
       "weight": 8.0
     },
     {
-      "alpha": 7.5633,
+      "alpha": 7.5595,
       "archetype": "ops",
       "avg_cost_usd": 0.023825,
       "avg_duration_sec": 7.4,
@@ -694,10 +694,10 @@
       "context_bucket": "small",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 6.5633
+      "weight": 6.5595
     },
     {
-      "alpha": 1.8004,
+      "alpha": 1.8,
       "archetype": "ops",
       "avg_cost_usd": 0.077096,
       "avg_duration_sec": 38.33,
@@ -706,7 +706,7 @@
       "context_bucket": "small",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 0.8004
+      "weight": 0.8
     },
     {
       "alpha": 9.0,
@@ -721,7 +721,7 @@
       "weight": 8.0
     },
     {
-      "alpha": 4.0774,
+      "alpha": 4.0756,
       "archetype": "ops",
       "avg_cost_usd": 0.062422,
       "avg_duration_sec": 195.62,
@@ -730,10 +730,10 @@
       "context_bucket": "small",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 3.0774
+      "weight": 3.0756
     },
     {
-      "alpha": 2.4389,
+      "alpha": 2.4381,
       "archetype": "ops",
       "avg_cost_usd": 0.170083,
       "avg_duration_sec": 15.8,
@@ -742,10 +742,10 @@
       "context_bucket": "xlarge",
       "model_id": "claude-sonnet-5-5-medium",
       "tier": "T2",
-      "weight": 1.4389
+      "weight": 1.4381
     },
     {
-      "alpha": 7.687,
+      "alpha": 7.6831,
       "archetype": "ops",
       "avg_cost_usd": 0.034047,
       "avg_duration_sec": 12.34,
@@ -754,10 +754,10 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T3",
-      "weight": 6.687
+      "weight": 6.6831
     },
     {
-      "alpha": 6.1938,
+      "alpha": 6.1908,
       "archetype": "ops",
       "avg_cost_usd": 0.232097,
       "avg_duration_sec": 48.89,
@@ -766,10 +766,10 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 5.1938
+      "weight": 5.1908
     },
     {
-      "alpha": 6.4412,
+      "alpha": 6.438,
       "archetype": "ops",
       "avg_cost_usd": 0.418012,
       "avg_duration_sec": 19.87,
@@ -778,10 +778,10 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 5.5225
+      "weight": 5.5193
     },
     {
-      "alpha": 3.6617,
+      "alpha": 3.6601,
       "archetype": "ops",
       "avg_cost_usd": 0.11143,
       "avg_duration_sec": 46.4,
@@ -790,7 +790,7 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 2.6617
+      "weight": 2.6601
     },
     {
       "alpha": 9.0,
@@ -805,7 +805,7 @@
       "weight": 8.0
     },
     {
-      "alpha": 1.8124,
+      "alpha": 1.8119,
       "archetype": "ops",
       "avg_cost_usd": 0.068146,
       "avg_duration_sec": 158.5,
@@ -814,10 +814,10 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 0.8124
+      "weight": 0.8119
     },
     {
-      "alpha": 3.4986,
+      "alpha": 3.4972,
       "archetype": "plan",
       "avg_cost_usd": 0.263818,
       "avg_duration_sec": 18.71,
@@ -826,10 +826,10 @@
       "context_bucket": "large",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 2.4986
+      "weight": 2.4972
     },
     {
-      "alpha": 3.2735,
+      "alpha": 3.2722,
       "archetype": "plan",
       "avg_cost_usd": 0.045155,
       "avg_duration_sec": 17.3,
@@ -838,7 +838,7 @@
       "context_bucket": "large",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 2.2735
+      "weight": 2.2722
     },
     {
       "alpha": 9.0,
@@ -853,7 +853,7 @@
       "weight": 8.0
     },
     {
-      "alpha": 3.2968,
+      "alpha": 3.2954,
       "archetype": "plan",
       "avg_cost_usd": 0.022941,
       "avg_duration_sec": 9.01,
@@ -862,10 +862,10 @@
       "context_bucket": "medium",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 2.2968
+      "weight": 2.2954
     },
     {
-      "alpha": 2.5744,
+      "alpha": 2.5735,
       "archetype": "plan",
       "avg_cost_usd": 0.036392,
       "avg_duration_sec": 12.93,
@@ -874,10 +874,10 @@
       "context_bucket": "medium",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 1.5744
+      "weight": 1.5735
     },
     {
-      "alpha": 1.7773,
+      "alpha": 1.7768,
       "archetype": "plan",
       "avg_cost_usd": 0.06432,
       "avg_duration_sec": 178.0,
@@ -886,10 +886,10 @@
       "context_bucket": "small",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 0.7773
+      "weight": 0.7768
     },
     {
-      "alpha": 1.8151,
+      "alpha": 1.8147,
       "archetype": "plan",
       "avg_cost_usd": 0.025582,
       "avg_duration_sec": 18.5,
@@ -898,10 +898,10 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 0.8151
+      "weight": 0.8147
     },
     {
-      "alpha": 3.9734,
+      "alpha": 3.9716,
       "archetype": "plan",
       "avg_cost_usd": 0.061738,
       "avg_duration_sec": 15.37,
@@ -910,22 +910,22 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 2.9734
+      "weight": 2.9716
     },
     {
-      "alpha": 1.528,
+      "alpha": 1.5277,
       "archetype": "refactor",
       "avg_cost_usd": 0.156281,
       "avg_duration_sec": 53.4,
       "avg_quota_pct": 0.0,
-      "beta": 1.1667,
+      "beta": 1.1666,
       "context_bucket": "large",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 0.6947
+      "weight": 0.6943
     },
     {
-      "alpha": 1.7859,
+      "alpha": 1.7854,
       "archetype": "refactor",
       "avg_cost_usd": 0.5346,
       "avg_duration_sec": 87.0,
@@ -934,10 +934,10 @@
       "context_bucket": "large",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 0.7859
+      "weight": 0.7854
     },
     {
-      "alpha": 1.8443,
+      "alpha": 1.8438,
       "archetype": "refactor",
       "avg_cost_usd": 0.070269,
       "avg_duration_sec": 34.33,
@@ -946,10 +946,10 @@
       "context_bucket": "medium",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 0.8443
+      "weight": 0.8438
     },
     {
-      "alpha": 1.7194,
+      "alpha": 1.7189,
       "archetype": "research",
       "avg_cost_usd": 0.103264,
       "avg_duration_sec": 16.0,
@@ -958,19 +958,19 @@
       "context_bucket": "large",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 0.7194
+      "weight": 0.7189
     },
     {
-      "alpha": 8.2451,
+      "alpha": 8.2409,
       "archetype": "research",
       "avg_cost_usd": 0.104984,
       "avg_duration_sec": 32.01,
       "avg_quota_pct": 0.0,
-      "beta": 1.1064,
+      "beta": 1.1063,
       "context_bucket": "large",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 7.3514
+      "weight": 7.3472
     },
     {
       "alpha": 8.9749,
@@ -985,7 +985,7 @@
       "weight": 8.0
     },
     {
-      "alpha": 2.9457,
+      "alpha": 2.9445,
       "archetype": "research",
       "avg_cost_usd": 0.094915,
       "avg_duration_sec": 8.3,
@@ -994,10 +994,10 @@
       "context_bucket": "medium",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 1.9457
+      "weight": 1.9445
     },
     {
-      "alpha": 2.5877,
+      "alpha": 2.5868,
       "archetype": "research",
       "avg_cost_usd": 0.019753,
       "avg_duration_sec": 13.78,
@@ -1006,34 +1006,34 @@
       "context_bucket": "medium",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 1.5877
+      "weight": 1.5868
     },
     {
-      "alpha": 4.29,
+      "alpha": 4.2881,
       "archetype": "research",
       "avg_cost_usd": 0.027193,
       "avg_duration_sec": 11.72,
       "avg_quota_pct": 0.0,
-      "beta": 1.2216,
+      "beta": 1.2215,
       "context_bucket": "medium",
       "model_id": "gemini-4-hydrogen-tiered-high",
       "tier": "T3",
-      "weight": 3.5116
+      "weight": 3.5096
     },
     {
-      "alpha": 8.3542,
+      "alpha": 8.4214,
       "archetype": "research",
-      "avg_cost_usd": 0.04806,
-      "avg_duration_sec": 31.78,
+      "avg_cost_usd": 0.060674,
+      "avg_duration_sec": 31.46,
       "avg_quota_pct": 0.0,
-      "beta": 1.6458,
+      "beta": 1.5786,
       "context_bucket": "medium",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
       "weight": 8.0
     },
     {
-      "alpha": 3.4228,
+      "alpha": 3.4214,
       "archetype": "research",
       "avg_cost_usd": 0.034532,
       "avg_duration_sec": 7.28,
@@ -1042,7 +1042,7 @@
       "context_bucket": "medium",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 2.4228
+      "weight": 2.4214
     },
     {
       "alpha": 8.8353,
@@ -1057,19 +1057,19 @@
       "weight": 8.0
     },
     {
-      "alpha": 3.069,
+      "alpha": 3.0678,
       "archetype": "research",
       "avg_cost_usd": 0.014828,
       "avg_duration_sec": 15.47,
       "avg_quota_pct": 0.0,
-      "beta": 1.3592,
+      "beta": 1.359,
       "context_bucket": "small",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 2.4281
+      "weight": 2.4267
     },
     {
-      "alpha": 6.3831,
+      "alpha": 6.38,
       "archetype": "research",
       "avg_cost_usd": 0.051421,
       "avg_duration_sec": 11.22,
@@ -1078,10 +1078,10 @@
       "context_bucket": "small",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 5.3831
+      "weight": 5.38
     },
     {
-      "alpha": 7.4899,
+      "alpha": 7.4862,
       "archetype": "research",
       "avg_cost_usd": 0.032574,
       "avg_duration_sec": 15.99,
@@ -1090,10 +1090,10 @@
       "context_bucket": "small",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 6.4899
+      "weight": 6.4862
     },
     {
-      "alpha": 5.9467,
+      "alpha": 5.9438,
       "archetype": "research",
       "avg_cost_usd": 0.075651,
       "avg_duration_sec": 20.3,
@@ -1102,10 +1102,10 @@
       "context_bucket": "small",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 4.9467
+      "weight": 4.9438
     },
     {
-      "alpha": 2.937,
+      "alpha": 2.9359,
       "archetype": "research",
       "avg_cost_usd": 0.034615,
       "avg_duration_sec": 18.38,
@@ -1114,10 +1114,10 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T3",
-      "weight": 1.937
+      "weight": 1.9359
     },
     {
-      "alpha": 2.496,
+      "alpha": 2.4951,
       "archetype": "research",
       "avg_cost_usd": 0.030534,
       "avg_duration_sec": 64.73,
@@ -1126,10 +1126,10 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 1.496
+      "weight": 1.4951
     },
     {
-      "alpha": 6.5374,
+      "alpha": 6.5342,
       "archetype": "research",
       "avg_cost_usd": 0.203253,
       "avg_duration_sec": 380.04,
@@ -1138,10 +1138,10 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 5.5374
+      "weight": 5.5342
     },
     {
-      "alpha": 1.7772,
+      "alpha": 1.7768,
       "archetype": "research",
       "avg_cost_usd": 0.209581,
       "avg_duration_sec": 117.56,
@@ -1150,10 +1150,10 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 0.7772
+      "weight": 0.7768
     },
     {
-      "alpha": 3.2559,
+      "alpha": 3.2546,
       "archetype": "research",
       "avg_cost_usd": 0.321505,
       "avg_duration_sec": 14.03,
@@ -1162,18 +1162,18 @@
       "context_bucket": "xlarge",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 2.2559
+      "weight": 2.2546
     }
   ],
   "category_priors": {
     "backend_logic": {
-      "p50_cost_usd": 0.464398,
-      "p50_duration_sec": 230.5,
-      "p50_quota_pct": 1.7005,
-      "p50_tokens": 927387.0,
-      "p90_cost_usd": 2.087306,
-      "p90_tokens": 5117475.4,
-      "sample_count": 298
+      "p50_cost_usd": 0.459662,
+      "p50_duration_sec": 230.0,
+      "p50_quota_pct": 1.676,
+      "p50_tokens": 913240.0,
+      "p90_cost_usd": 2.110906,
+      "p90_tokens": 5028343.0,
+      "sample_count": 301
     },
     "db_schema": {
       "p50_cost_usd": 0.484503,
@@ -1194,13 +1194,13 @@
       "sample_count": 35
     },
     "deploy_infra": {
-      "p50_cost_usd": 0.089528,
-      "p50_duration_sec": 50.0,
-      "p50_quota_pct": 0.284,
-      "p50_tokens": 367161.0,
-      "p90_cost_usd": 0.538608,
-      "p90_tokens": 1176724.0,
-      "sample_count": 241
+      "p50_cost_usd": 0.089907,
+      "p50_duration_sec": 51.0,
+      "p50_quota_pct": 0.286,
+      "p50_tokens": 376162.0,
+      "p90_cost_usd": 0.532965,
+      "p90_tokens": 1175789.6,
+      "sample_count": 243
     },
     "git_release": {
       "p50_cost_usd": 0.518782,
@@ -1212,13 +1212,13 @@
       "sample_count": 85
     },
     "plan_design": {
-      "p50_cost_usd": 0.218542,
-      "p50_duration_sec": 40.0,
-      "p50_quota_pct": 0.463,
-      "p50_tokens": 326772.0,
-      "p90_cost_usd": 1.002103,
-      "p90_tokens": 1675743.8,
-      "sample_count": 223
+      "p50_cost_usd": 0.219054,
+      "p50_duration_sec": 40.5,
+      "p50_quota_pct": 0.4715,
+      "p50_tokens": 323748.0,
+      "p90_cost_usd": 1.041564,
+      "p90_tokens": 1675633.2,
+      "sample_count": 224
     },
     "test_verify": {
       "p50_cost_usd": 0.480045,
@@ -1242,23 +1242,23 @@
   "generated_at": "2026-12-13",
   "hierarchy_arms": [
     {
-      "alpha": 2.6488,
+      "alpha": 2.6478,
       "avg_cost_usd": 0.053345,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2356,
+      "avg_quota_pct": 0.1501,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 1.6488
+      "weight": 1.6478
     },
     {
       "alpha": 9.0,
       "avg_cost_usd": 0.187969,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.4485,
+      "avg_quota_pct": 0.4497,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "chat",
@@ -1268,23 +1268,23 @@
       "weight": 8.0
     },
     {
-      "alpha": 1.7014,
+      "alpha": 1.701,
       "avg_cost_usd": 0.242448,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.578,
+      "avg_quota_pct": 0.58,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-medium",
       "tier": "T3",
-      "weight": 0.7014
+      "weight": 0.701
     },
     {
       "alpha": 9.0,
-      "avg_cost_usd": 0.376948,
+      "avg_cost_usd": 0.358101,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2248,
+      "avg_quota_pct": 0.6855,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "chat",
@@ -1297,7 +1297,7 @@
       "alpha": 8.9601,
       "avg_cost_usd": 0.074122,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2207,
+      "avg_quota_pct": 0.2093,
       "beta": 1.0399,
       "context_bucket": "all",
       "key": "chat",
@@ -1310,7 +1310,7 @@
       "alpha": 9.0,
       "avg_cost_usd": 0.469718,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.7525,
+      "avg_quota_pct": 0.8991,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "chat",
@@ -1320,20 +1320,20 @@
       "weight": 8.0
     },
     {
-      "alpha": 1.8442,
+      "alpha": 1.8437,
       "avg_cost_usd": 5.453703,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 9.758,
+      "avg_quota_pct": 12.178,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 0.8442
+      "weight": 0.8437
     },
     {
-      "alpha": 1.7236,
+      "alpha": 1.7232,
       "avg_cost_usd": 0.0,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 0.0,
@@ -1343,10 +1343,10 @@
       "level": "archetype",
       "model_id": "unknown",
       "tier": "",
-      "weight": 0.7236
+      "weight": 0.7232
     },
     {
-      "alpha": 1.846,
+      "alpha": 1.8455,
       "avg_cost_usd": 0.0,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 0.0,
@@ -1356,52 +1356,52 @@
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 0.846
+      "weight": 0.8455
     },
     {
-      "alpha": 2.3031,
+      "alpha": 2.3024,
       "avg_cost_usd": 0.313728,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.7486,
+      "avg_quota_pct": 0.7505,
       "beta": 1.0,
       "context_bucket": "large",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 1.3031
+      "weight": 1.3024
     },
     {
-      "alpha": 8.1789,
-      "avg_cost_usd": 0.099117,
+      "alpha": 8.6656,
+      "avg_cost_usd": 0.094161,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.0588,
+      "avg_quota_pct": 0.1801,
       "beta": 1.0,
       "context_bucket": "large",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 7.1789
+      "weight": 7.6656
     },
     {
-      "alpha": 4.8494,
+      "alpha": 4.8472,
       "avg_cost_usd": 0.040541,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.1206,
+      "avg_quota_pct": 0.1146,
       "beta": 1.0,
       "context_bucket": "large",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 3.8494
+      "weight": 3.8472
     },
     {
       "alpha": 9.0,
       "avg_cost_usd": 0.437226,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.7005,
+      "avg_quota_pct": 0.8369,
       "beta": 1.0,
       "context_bucket": "large",
       "key": "chat",
@@ -1411,62 +1411,62 @@
       "weight": 8.0
     },
     {
-      "alpha": 6.7871,
+      "alpha": 6.7838,
       "avg_cost_usd": 0.014577,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.0348,
+      "avg_quota_pct": 0.0349,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 5.7871
+      "weight": 5.7838
     },
     {
-      "alpha": 1.7014,
+      "alpha": 1.701,
       "avg_cost_usd": 0.242448,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.578,
+      "avg_quota_pct": 0.58,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-medium",
       "tier": "T3",
-      "weight": 0.7014
+      "weight": 0.701
     },
     {
-      "alpha": 8.3967,
+      "alpha": 8.3924,
       "avg_cost_usd": 0.198615,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.1187,
+      "avg_quota_pct": 0.3804,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 7.3967
+      "weight": 7.3924
     },
     {
-      "alpha": 8.7202,
+      "alpha": 8.7157,
       "avg_cost_usd": 0.077977,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2322,
+      "avg_quota_pct": 0.2205,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 7.7202
+      "weight": 7.7157
     },
     {
       "alpha": 9.0,
       "avg_cost_usd": 0.248998,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.3987,
+      "avg_quota_pct": 0.4765,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "chat",
@@ -1476,46 +1476,46 @@
       "weight": 8.0
     },
     {
-      "alpha": 3.625,
+      "alpha": 3.6235,
       "avg_cost_usd": 0.486063,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.1596,
+      "avg_quota_pct": 1.1631,
       "beta": 1.0,
       "context_bucket": "small",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 2.625
+      "weight": 2.6235
     },
     {
-      "alpha": 3.4206,
+      "alpha": 3.4192,
       "avg_cost_usd": 0.209341,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.6232,
-      "beta": 1.1719,
+      "avg_quota_pct": 0.5912,
+      "beta": 1.1718,
       "context_bucket": "small",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 2.5926
+      "weight": 2.5911
     },
     {
-      "alpha": 2.4812,
+      "alpha": 2.4803,
       "avg_cost_usd": 0.099237,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.1585,
+      "avg_quota_pct": 0.1902,
       "beta": 1.0,
       "context_bucket": "small",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 1.4812
+      "weight": 1.4803
     },
     {
-      "alpha": 1.7236,
+      "alpha": 1.7232,
       "avg_cost_usd": 0.0,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 0.0,
@@ -1525,75 +1525,75 @@
       "level": "archetype",
       "model_id": "unknown",
       "tier": "",
-      "weight": 0.7236
+      "weight": 0.7232
     },
     {
-      "alpha": 1.845,
+      "alpha": 1.8445,
       "avg_cost_usd": 0.056153,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.248,
+      "avg_quota_pct": 0.158,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 0.845
+      "weight": 0.8445
     },
     {
-      "alpha": 6.3922,
+      "alpha": 6.3891,
       "avg_cost_usd": 0.789113,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.4707,
+      "avg_quota_pct": 1.5106,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 5.3922
+      "weight": 5.3891
     },
     {
-      "alpha": 2.2353,
+      "alpha": 2.2346,
       "avg_cost_usd": 0.071748,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2137,
+      "avg_quota_pct": 0.2023,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 1.2353
+      "weight": 1.2346
     },
     {
-      "alpha": 8.947,
+      "alpha": 8.9424,
       "avg_cost_usd": 0.158497,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.254,
+      "avg_quota_pct": 0.3034,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 7.947
+      "weight": 7.9424
     },
     {
-      "alpha": 1.8442,
+      "alpha": 1.8437,
       "avg_cost_usd": 5.453703,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 9.758,
+      "avg_quota_pct": 12.178,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "chat",
       "level": "archetype",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 0.8442
+      "weight": 0.8437
     },
     {
-      "alpha": 2.2584,
+      "alpha": 2.2577,
       "avg_cost_usd": 2.772087,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 9.702,
@@ -1603,26 +1603,26 @@
       "level": "archetype",
       "model_id": "claude-sonnet-5-5-medium",
       "tier": "T2",
-      "weight": 1.2584
+      "weight": 1.2577
     },
     {
-      "alpha": 7.4925,
+      "alpha": 7.4887,
       "avg_cost_usd": 1.804286,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 7.9715,
-      "beta": 1.8039,
+      "avg_quota_pct": 5.0723,
+      "beta": 1.8034,
       "context_bucket": "all",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T3",
-      "weight": 7.2964
+      "weight": 7.2922
     },
     {
       "alpha": 8.3808,
       "avg_cost_usd": 0.435462,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.0391,
+      "avg_quota_pct": 1.0418,
       "beta": 1.6192,
       "context_bucket": "all",
       "key": "code_edit",
@@ -1632,24 +1632,24 @@
       "weight": 8.0
     },
     {
-      "alpha": 3.6202,
+      "alpha": 3.6187,
       "avg_cost_usd": 0.457061,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.09,
-      "beta": 1.3576,
+      "avg_quota_pct": 1.0938,
+      "beta": 1.3574,
       "context_bucket": "all",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-tiered-high",
       "tier": "T3",
-      "weight": 2.9778
+      "weight": 2.9761
     },
     {
-      "alpha": 8.9179,
-      "avg_cost_usd": 0.931806,
+      "alpha": 8.8552,
+      "avg_cost_usd": 1.022532,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.5557,
-      "beta": 1.0821,
+      "avg_quota_pct": 1.9571,
+      "beta": 1.1448,
       "context_bucket": "all",
       "key": "code_edit",
       "level": "archetype",
@@ -1661,7 +1661,7 @@
       "alpha": 8.4431,
       "avg_cost_usd": 0.660794,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.9679,
+      "avg_quota_pct": 1.8673,
       "beta": 1.5569,
       "context_bucket": "all",
       "key": "code_edit",
@@ -1671,11 +1671,11 @@
       "weight": 8.0
     },
     {
-      "alpha": 8.7952,
-      "avg_cost_usd": 0.59089,
+      "alpha": 8.8059,
+      "avg_cost_usd": 0.575474,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.9466,
-      "beta": 1.2048,
+      "avg_quota_pct": 1.1014,
+      "beta": 1.1941,
       "context_bucket": "all",
       "key": "code_edit",
       "level": "archetype",
@@ -1684,20 +1684,20 @@
       "weight": 8.0
     },
     {
-      "alpha": 4.2149,
+      "alpha": 4.2131,
       "avg_cost_usd": 2.025281,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 3.6234,
+      "avg_quota_pct": 4.5224,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 3.2149
+      "weight": 3.2131
     },
     {
-      "alpha": 1.6806,
+      "alpha": 1.6802,
       "avg_cost_usd": 0.034671,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 0.083,
@@ -1707,27 +1707,27 @@
       "level": "archetype",
       "model_id": "model_placeholder_m532",
       "tier": "",
-      "weight": 0.6806
+      "weight": 0.6802
     },
     {
-      "alpha": 2.4984,
+      "alpha": 2.4976,
       "avg_cost_usd": 0.598153,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.4274,
-      "beta": 1.3863,
+      "avg_quota_pct": 1.4313,
+      "beta": 1.3861,
       "context_bucket": "large",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 1.8848
+      "weight": 1.8837
     },
     {
-      "alpha": 8.9636,
-      "avg_cost_usd": 0.982665,
+      "alpha": 8.8847,
+      "avg_cost_usd": 1.070847,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.5861,
-      "beta": 1.0364,
+      "avg_quota_pct": 2.0496,
+      "beta": 1.1153,
       "context_bucket": "large",
       "key": "code_edit",
       "level": "archetype",
@@ -1736,24 +1736,24 @@
       "weight": 8.0
     },
     {
-      "alpha": 7.8607,
+      "alpha": 7.8567,
       "avg_cost_usd": 1.041003,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 3.1004,
-      "beta": 1.5013,
+      "avg_quota_pct": 2.9418,
+      "beta": 1.501,
       "context_bucket": "large",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 7.362
+      "weight": 7.3577
     },
     {
-      "alpha": 8.7138,
-      "avg_cost_usd": 0.632962,
+      "alpha": 8.7291,
+      "avg_cost_usd": 0.615442,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.014,
-      "beta": 1.2862,
+      "avg_quota_pct": 1.1779,
+      "beta": 1.2709,
       "context_bucket": "large",
       "key": "code_edit",
       "level": "archetype",
@@ -1762,62 +1762,62 @@
       "weight": 8.0
     },
     {
-      "alpha": 2.4089,
+      "alpha": 2.4081,
       "avg_cost_usd": 6.290118,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 11.2549,
+      "avg_quota_pct": 14.0457,
       "beta": 1.0,
       "context_bucket": "large",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 1.4089
+      "weight": 1.4081
     },
     {
-      "alpha": 5.7648,
+      "alpha": 5.762,
       "avg_cost_usd": 0.967,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 4.272,
-      "beta": 1.3442,
+      "avg_quota_pct": 2.7182,
+      "beta": 1.344,
       "context_bucket": "medium",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 5.109
+      "weight": 5.106
     },
     {
-      "alpha": 5.5025,
+      "alpha": 5.4999,
       "avg_cost_usd": 0.520567,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.2422,
-      "beta": 1.2271,
+      "avg_quota_pct": 1.2453,
+      "beta": 1.227,
       "context_bucket": "medium",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 4.7296
+      "weight": 4.7269
     },
     {
-      "alpha": 3.6202,
+      "alpha": 3.6187,
       "avg_cost_usd": 0.457061,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.09,
-      "beta": 1.3576,
+      "avg_quota_pct": 1.0938,
+      "beta": 1.3574,
       "context_bucket": "medium",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-tiered-high",
       "tier": "T3",
-      "weight": 2.9778
+      "weight": 2.9761
     },
     {
       "alpha": 8.8154,
       "avg_cost_usd": 0.809481,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.4826,
+      "avg_quota_pct": 1.5495,
       "beta": 1.1846,
       "context_bucket": "medium",
       "key": "code_edit",
@@ -1830,7 +1830,7 @@
       "alpha": 8.3675,
       "avg_cost_usd": 0.637227,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.8978,
+      "avg_quota_pct": 1.8006,
       "beta": 1.6325,
       "context_bucket": "medium",
       "key": "code_edit",
@@ -1843,7 +1843,7 @@
       "alpha": 8.6753,
       "avg_cost_usd": 0.573381,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.9186,
+      "avg_quota_pct": 1.0974,
       "beta": 1.3247,
       "context_bucket": "medium",
       "key": "code_edit",
@@ -1853,7 +1853,7 @@
       "weight": 8.0
     },
     {
-      "alpha": 1.6806,
+      "alpha": 1.6802,
       "avg_cost_usd": 0.034671,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 0.083,
@@ -1863,62 +1863,62 @@
       "level": "archetype",
       "model_id": "model_placeholder_m532",
       "tier": "",
-      "weight": 0.6806
+      "weight": 0.6802
     },
     {
-      "alpha": 4.0471,
+      "alpha": 4.0453,
       "avg_cost_usd": 0.270676,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.6454,
-      "beta": 1.291,
+      "avg_quota_pct": 0.6472,
+      "beta": 1.2908,
       "context_bucket": "small",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 3.338
+      "weight": 3.3361
     },
     {
-      "alpha": 2.0475,
+      "alpha": 2.0469,
       "avg_cost_usd": 0.973829,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.5807,
+      "avg_quota_pct": 1.8639,
       "beta": 1.0885,
       "context_bucket": "small",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 1.136
+      "weight": 1.1353
     },
     {
-      "alpha": 3.3177,
+      "alpha": 3.3163,
       "avg_cost_usd": 3.584275,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 10.6746,
-      "beta": 1.63,
+      "avg_quota_pct": 10.1282,
+      "beta": 1.6297,
       "context_bucket": "small",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 2.9477
+      "weight": 2.946
     },
     {
-      "alpha": 3.805,
+      "alpha": 3.8033,
       "avg_cost_usd": 0.448742,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.7187,
+      "avg_quota_pct": 0.8591,
       "beta": 1.0248,
       "context_bucket": "small",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 2.8298
+      "weight": 2.8281
     },
     {
-      "alpha": 2.2584,
+      "alpha": 2.2577,
       "avg_cost_usd": 2.772087,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 9.702,
@@ -1928,39 +1928,39 @@
       "level": "archetype",
       "model_id": "claude-sonnet-5-5-medium",
       "tier": "T2",
-      "weight": 1.2584
+      "weight": 1.2577
     },
     {
-      "alpha": 3.474,
+      "alpha": 3.4726,
       "avg_cost_usd": 2.428774,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 10.7306,
-      "beta": 1.6583,
+      "avg_quota_pct": 6.828,
+      "beta": 1.6579,
       "context_bucket": "xlarge",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T3",
-      "weight": 3.1323
+      "weight": 3.1305
     },
     {
-      "alpha": 2.2777,
+      "alpha": 2.2769,
       "avg_cost_usd": 1.604058,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 3.8271,
+      "avg_quota_pct": 3.8377,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 1.2777
+      "weight": 1.2769
     },
     {
       "alpha": 8.5781,
       "avg_cost_usd": 1.832194,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.0927,
+      "avg_quota_pct": 3.5068,
       "beta": 1.4219,
       "context_bucket": "xlarge",
       "key": "code_edit",
@@ -1970,23 +1970,23 @@
       "weight": 8.0
     },
     {
-      "alpha": 6.6576,
+      "alpha": 6.6544,
       "avg_cost_usd": 2.946049,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 8.7735,
-      "beta": 3.2734,
+      "avg_quota_pct": 8.3246,
+      "beta": 3.2721,
       "context_bucket": "xlarge",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 7.931
+      "weight": 7.9264
     },
     {
       "alpha": 8.6676,
       "avg_cost_usd": 2.038358,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 3.2656,
+      "avg_quota_pct": 3.9013,
       "beta": 1.3324,
       "context_bucket": "xlarge",
       "key": "code_edit",
@@ -1996,137 +1996,137 @@
       "weight": 8.0
     },
     {
-      "alpha": 3.0011,
+      "alpha": 3.0,
       "avg_cost_usd": 1.884862,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 3.3721,
+      "avg_quota_pct": 4.2089,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "code_edit",
       "level": "archetype",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 2.0011
+      "weight": 2.0
     },
     {
-      "alpha": 1.2077,
+      "alpha": 1.2076,
       "avg_cost_usd": 0.249098,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.594,
-      "beta": 1.4847,
+      "avg_quota_pct": 0.596,
+      "beta": 1.4844,
       "context_bucket": "all",
       "key": "debug",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 0.6924
+      "weight": 0.692
     },
     {
-      "alpha": 4.7283,
+      "alpha": 4.7262,
       "avg_cost_usd": 1.288495,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.7688,
-      "beta": 1.3805,
+      "avg_quota_pct": 2.4664,
+      "beta": 1.3803,
       "context_bucket": "all",
       "key": "debug",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 4.1089
+      "weight": 4.1065
     },
     {
-      "alpha": 1.6572,
+      "alpha": 1.6568,
       "avg_cost_usd": 2.084357,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 6.207,
+      "avg_quota_pct": 5.89,
       "beta": 1.0346,
       "context_bucket": "all",
       "key": "debug",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 0.6918
+      "weight": 0.6914
     },
     {
-      "alpha": 2.3663,
+      "alpha": 2.3655,
       "avg_cost_usd": 0.875119,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.4018,
+      "avg_quota_pct": 1.675,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "debug",
       "level": "archetype",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 1.3663
+      "weight": 1.3655
     },
     {
-      "alpha": 4.1766,
+      "alpha": 4.1748,
       "avg_cost_usd": 1.295856,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.7732,
-      "beta": 1.3958,
+      "avg_quota_pct": 2.4805,
+      "beta": 1.3956,
       "context_bucket": "large",
       "key": "debug",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 3.5724
+      "weight": 3.5704
     },
     {
-      "alpha": 1.6572,
+      "alpha": 1.6568,
       "avg_cost_usd": 2.084357,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 6.207,
+      "avg_quota_pct": 5.89,
       "beta": 1.0346,
       "context_bucket": "large",
       "key": "debug",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 0.6918
+      "weight": 0.6914
     },
     {
-      "alpha": 1.6927,
+      "alpha": 1.6923,
       "avg_cost_usd": 1.195257,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.713,
+      "avg_quota_pct": 2.288,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "debug",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 0.6927
+      "weight": 0.6923
     },
     {
-      "alpha": 2.3663,
+      "alpha": 2.3655,
       "avg_cost_usd": 0.875119,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.4018,
+      "avg_quota_pct": 1.675,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "debug",
       "level": "archetype",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 1.3663
+      "weight": 1.3655
     },
     {
-      "alpha": 1.2077,
+      "alpha": 1.2076,
       "avg_cost_usd": 0.249098,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.594,
-      "beta": 1.4847,
+      "avg_quota_pct": 0.596,
+      "beta": 1.4844,
       "context_bucket": "small",
       "key": "debug",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 0.6924
+      "weight": 0.692
     },
     {
-      "alpha": 2.2231,
+      "alpha": 2.2223,
       "avg_cost_usd": 0.850416,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 2.976,
@@ -2136,13 +2136,13 @@
       "level": "archetype",
       "model_id": "claude-sonnet-5-5-medium",
       "tier": "T2",
-      "weight": 1.2231
+      "weight": 1.2223
     },
     {
       "alpha": 9.0,
       "avg_cost_usd": 0.060705,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2681,
+      "avg_quota_pct": 0.1706,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "ops",
@@ -2155,7 +2155,7 @@
       "alpha": 9.0,
       "avg_cost_usd": 0.12982,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.3098,
+      "avg_quota_pct": 0.3105,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "ops",
@@ -2168,7 +2168,7 @@
       "alpha": 8.8815,
       "avg_cost_usd": 0.367862,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2193,
+      "avg_quota_pct": 0.7041,
       "beta": 1.1185,
       "context_bucket": "all",
       "key": "ops",
@@ -2181,7 +2181,7 @@
       "alpha": 9.0,
       "avg_cost_usd": 0.127063,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.3784,
+      "avg_quota_pct": 0.3591,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "ops",
@@ -2191,11 +2191,11 @@
       "weight": 8.0
     },
     {
-      "alpha": 8.9827,
-      "avg_cost_usd": 0.179203,
+      "alpha": 8.9845,
+      "avg_cost_usd": 0.182068,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2871,
-      "beta": 1.0173,
+      "avg_quota_pct": 0.3485,
+      "beta": 1.0155,
       "context_bucket": "all",
       "key": "ops",
       "level": "archetype",
@@ -2204,76 +2204,76 @@
       "weight": 8.0
     },
     {
-      "alpha": 1.6905,
+      "alpha": 1.6901,
       "avg_cost_usd": 1.09034,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.951,
+      "avg_quota_pct": 2.435,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "ops",
       "level": "archetype",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 0.6905
+      "weight": 0.6901
     },
     {
-      "alpha": 1.8456,
+      "alpha": 1.8451,
       "avg_cost_usd": 0.048277,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.213,
+      "avg_quota_pct": 0.136,
       "beta": 1.0,
       "context_bucket": "large",
       "key": "ops",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 0.8456
+      "weight": 0.8451
     },
     {
-      "alpha": 3.4089,
+      "alpha": 3.4075,
       "avg_cost_usd": 0.329795,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.7872,
+      "avg_quota_pct": 0.7891,
       "beta": 1.0,
       "context_bucket": "large",
       "key": "ops",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 2.4089
+      "weight": 2.4075
     },
     {
-      "alpha": 8.7474,
+      "alpha": 8.743,
       "avg_cost_usd": 0.704955,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.4203,
-      "beta": 1.1284,
+      "avg_quota_pct": 1.3491,
+      "beta": 1.1283,
       "context_bucket": "large",
       "key": "ops",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 7.8758
+      "weight": 7.8713
     },
     {
-      "alpha": 6.7551,
+      "alpha": 6.7518,
       "avg_cost_usd": 0.115136,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.3427,
+      "avg_quota_pct": 0.3253,
       "beta": 1.0,
       "context_bucket": "large",
       "key": "ops",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 5.7551
+      "weight": 5.7518
     },
     {
-      "alpha": 8.9661,
-      "avg_cost_usd": 0.217248,
+      "alpha": 8.9698,
+      "avg_cost_usd": 0.216403,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.3481,
-      "beta": 1.0339,
+      "avg_quota_pct": 0.4142,
+      "beta": 1.0302,
       "context_bucket": "large",
       "key": "ops",
       "level": "archetype",
@@ -2282,49 +2282,49 @@
       "weight": 8.0
     },
     {
-      "alpha": 6.7059,
+      "alpha": 6.7026,
       "avg_cost_usd": 0.03689,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.1633,
+      "avg_quota_pct": 0.1035,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "ops",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 5.7059
+      "weight": 5.7026
     },
     {
-      "alpha": 8.6012,
+      "alpha": 8.5968,
       "avg_cost_usd": 0.085521,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2041,
+      "avg_quota_pct": 0.2047,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "ops",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 7.6012
+      "weight": 7.5968
     },
     {
-      "alpha": 3.8719,
+      "alpha": 3.8702,
       "avg_cost_usd": 0.253606,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.151,
-      "beta": 1.2223,
+      "avg_quota_pct": 0.4855,
+      "beta": 1.2222,
       "context_bucket": "medium",
       "key": "ops",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 3.0942
+      "weight": 3.0924
     },
     {
       "alpha": 9.0,
       "avg_cost_usd": 0.208736,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.6216,
+      "avg_quota_pct": 0.5898,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "ops",
@@ -2337,7 +2337,7 @@
       "alpha": 8.9833,
       "avg_cost_usd": 0.118605,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.19,
+      "avg_quota_pct": 0.227,
       "beta": 1.0167,
       "context_bucket": "medium",
       "key": "ops",
@@ -2347,7 +2347,7 @@
       "weight": 8.0
     },
     {
-      "alpha": 6.5788,
+      "alpha": 6.5756,
       "avg_cost_usd": 0.068417,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 0.1635,
@@ -2357,26 +2357,26 @@
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 5.5788
+      "weight": 5.5756
     },
     {
-      "alpha": 1.6804,
+      "alpha": 1.68,
       "avg_cost_usd": 0.231288,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.138,
+      "avg_quota_pct": 0.443,
       "beta": 1.0,
       "context_bucket": "small",
       "key": "ops",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 0.6804
+      "weight": 0.68
     },
     {
       "alpha": 9.0,
       "avg_cost_usd": 0.048447,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.1441,
+      "avg_quota_pct": 0.1368,
       "beta": 1.0,
       "context_bucket": "small",
       "key": "ops",
@@ -2386,20 +2386,20 @@
       "weight": 8.0
     },
     {
-      "alpha": 3.475,
+      "alpha": 3.4735,
       "avg_cost_usd": 0.201761,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.3236,
+      "avg_quota_pct": 0.386,
       "beta": 1.0,
       "context_bucket": "small",
       "key": "ops",
       "level": "archetype",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 2.475
+      "weight": 2.4735
     },
     {
-      "alpha": 2.2231,
+      "alpha": 2.2223,
       "avg_cost_usd": 0.850416,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 2.976,
@@ -2409,65 +2409,65 @@
       "level": "archetype",
       "model_id": "claude-sonnet-5-5-medium",
       "tier": "T2",
-      "weight": 1.2231
+      "weight": 1.2223
     },
     {
-      "alpha": 6.6839,
+      "alpha": 6.6806,
       "avg_cost_usd": 0.078771,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.3477,
+      "avg_quota_pct": 0.2213,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "ops",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T3",
-      "weight": 5.6839
+      "weight": 5.6806
     },
     {
-      "alpha": 5.4147,
+      "alpha": 5.4121,
       "avg_cost_usd": 0.578057,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.379,
+      "avg_quota_pct": 1.3833,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "ops",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 4.4147
+      "weight": 4.4121
     },
     {
-      "alpha": 5.625,
+      "alpha": 5.6223,
       "avg_cost_usd": 1.348863,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.8044,
+      "avg_quota_pct": 2.5817,
       "beta": 1.0691,
       "context_bucket": "xlarge",
       "key": "ops",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 4.6941
+      "weight": 4.6914
     },
     {
-      "alpha": 3.2624,
+      "alpha": 3.2611,
       "avg_cost_usd": 0.303357,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.9038,
+      "avg_quota_pct": 0.8572,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "ops",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 2.2624
+      "weight": 2.2611
     },
     {
       "alpha": 9.0,
       "avg_cost_usd": 0.692573,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.1094,
+      "avg_quota_pct": 1.3256,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "ops",
@@ -2477,20 +2477,20 @@
       "weight": 8.0
     },
     {
-      "alpha": 1.6905,
+      "alpha": 1.6901,
       "avg_cost_usd": 1.09034,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.951,
+      "avg_quota_pct": 2.435,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "ops",
       "level": "archetype",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 0.6905
+      "weight": 0.6901
     },
     {
-      "alpha": 1.6929,
+      "alpha": 1.6925,
       "avg_cost_usd": 0.051163,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 0.122,
@@ -2500,39 +2500,39 @@
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 0.6929
+      "weight": 0.6925
     },
     {
-      "alpha": 3.1239,
+      "alpha": 3.1226,
       "avg_cost_usd": 0.527637,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.3147,
+      "avg_quota_pct": 1.0103,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "plan",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 2.1239
+      "weight": 2.1226
     },
     {
-      "alpha": 5.0954,
+      "alpha": 5.0931,
       "avg_cost_usd": 0.114924,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.3422,
+      "avg_quota_pct": 0.3244,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "plan",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 4.0954
+      "weight": 4.0931
     },
     {
       "alpha": 9.0,
       "avg_cost_usd": 0.097397,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.156,
+      "avg_quota_pct": 0.1865,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "plan",
@@ -2542,85 +2542,85 @@
       "weight": 8.0
     },
     {
-      "alpha": 3.1239,
+      "alpha": 3.1226,
       "avg_cost_usd": 0.527637,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.3147,
+      "avg_quota_pct": 1.0103,
       "beta": 1.0,
       "context_bucket": "large",
       "key": "plan",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 2.1239
+      "weight": 2.1226
     },
     {
-      "alpha": 2.9325,
+      "alpha": 2.9313,
       "avg_cost_usd": 0.09031,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2686,
+      "avg_quota_pct": 0.2554,
       "beta": 1.0,
       "context_bucket": "large",
       "key": "plan",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 1.9325
+      "weight": 1.9313
     },
     {
-      "alpha": 7.8871,
+      "alpha": 7.8832,
       "avg_cost_usd": 0.093891,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.1504,
+      "avg_quota_pct": 0.1799,
       "beta": 1.0,
       "context_bucket": "large",
       "key": "plan",
       "level": "archetype",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 6.8871
+      "weight": 6.8832
     },
     {
-      "alpha": 2.9523,
+      "alpha": 2.9511,
       "avg_cost_usd": 0.045882,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.1362,
+      "avg_quota_pct": 0.1298,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "plan",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 1.9523
+      "weight": 1.9511
     },
     {
-      "alpha": 2.3383,
+      "alpha": 2.3375,
       "avg_cost_usd": 0.072785,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.1164,
+      "avg_quota_pct": 0.1395,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "plan",
       "level": "archetype",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 1.3383
+      "weight": 1.3375
     },
     {
-      "alpha": 1.6607,
+      "alpha": 1.6603,
       "avg_cost_usd": 0.128639,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.383,
+      "avg_quota_pct": 0.363,
       "beta": 1.0,
       "context_bucket": "small",
       "key": "plan",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 0.6607
+      "weight": 0.6603
     },
     {
-      "alpha": 1.6929,
+      "alpha": 1.6925,
       "avg_cost_usd": 0.051163,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 0.122,
@@ -2630,131 +2630,131 @@
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 0.6929
+      "weight": 0.6925
     },
     {
-      "alpha": 3.5274,
+      "alpha": 3.5259,
       "avg_cost_usd": 0.123476,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.1982,
+      "avg_quota_pct": 0.2367,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "plan",
       "level": "archetype",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 2.5274
+      "weight": 2.5259
     },
     {
-      "alpha": 1.4488,
+      "alpha": 1.4485,
       "avg_cost_usd": 0.781406,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.466,
-      "beta": 1.1417,
+      "avg_quota_pct": 1.496,
+      "beta": 1.1416,
       "context_bucket": "all",
       "key": "refactor",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 0.5905
+      "weight": 0.5901
     },
     {
-      "alpha": 2.3523,
+      "alpha": 2.3515,
       "avg_cost_usd": 0.539491,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.8639,
+      "avg_quota_pct": 1.0323,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "refactor",
       "level": "archetype",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 1.3523
+      "weight": 1.3515
     },
     {
-      "alpha": 1.4488,
+      "alpha": 1.4485,
       "avg_cost_usd": 0.781406,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.466,
-      "beta": 1.1417,
+      "avg_quota_pct": 1.496,
+      "beta": 1.1416,
       "context_bucket": "large",
       "key": "refactor",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 0.5905
+      "weight": 0.5901
     },
     {
-      "alpha": 1.668,
+      "alpha": 1.6676,
       "avg_cost_usd": 0.5346,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.856,
+      "avg_quota_pct": 1.023,
       "beta": 1.0,
       "context_bucket": "large",
       "key": "refactor",
       "level": "archetype",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 0.668
+      "weight": 0.6676
     },
     {
-      "alpha": 1.7176,
+      "alpha": 1.7172,
       "avg_cost_usd": 0.632424,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.013,
+      "avg_quota_pct": 1.21,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "refactor",
       "level": "archetype",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 0.7176
+      "weight": 0.7172
     },
     {
-      "alpha": 4.1397,
+      "alpha": 4.1379,
       "avg_cost_usd": 0.207705,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.9178,
+      "avg_quota_pct": 0.584,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T3",
-      "weight": 3.1397
+      "weight": 3.1379
     },
     {
-      "alpha": 5.3406,
+      "alpha": 5.338,
       "avg_cost_usd": 0.146221,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.349,
-      "beta": 1.3053,
+      "avg_quota_pct": 0.35,
+      "beta": 1.3051,
       "context_bucket": "all",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 4.6458
+      "weight": 4.6432
     },
     {
-      "alpha": 3.7965,
+      "alpha": 3.7949,
       "avg_cost_usd": 0.372775,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.8892,
-      "beta": 1.1884,
+      "avg_quota_pct": 0.892,
+      "beta": 1.1883,
       "context_bucket": "all",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-tiered-high",
       "tier": "T3",
-      "weight": 2.9849
+      "weight": 2.9832
     },
     {
-      "alpha": 8.6647,
-      "avg_cost_usd": 0.598039,
+      "alpha": 8.687,
+      "avg_cost_usd": 0.628207,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.3566,
-      "beta": 1.3353,
+      "avg_quota_pct": 1.2024,
+      "beta": 1.313,
       "context_bucket": "all",
       "key": "research",
       "level": "archetype",
@@ -2763,23 +2763,23 @@
       "weight": 8.0
     },
     {
-      "alpha": 8.1318,
+      "alpha": 8.1277,
       "avg_cost_usd": 0.423066,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.2598,
+      "avg_quota_pct": 1.1955,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 7.1318
+      "weight": 7.1277
     },
     {
       "alpha": 8.9053,
       "avg_cost_usd": 0.370405,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.5935,
+      "avg_quota_pct": 0.7089,
       "beta": 1.0947,
       "context_bucket": "all",
       "key": "research",
@@ -2789,36 +2789,36 @@
       "weight": 8.0
     },
     {
-      "alpha": 1.6115,
+      "alpha": 1.6111,
       "avg_cost_usd": 0.309793,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.739,
+      "avg_quota_pct": 0.741,
       "beta": 1.0,
       "context_bucket": "large",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 0.6115
+      "weight": 0.6111
     },
     {
-      "alpha": 7.1583,
+      "alpha": 7.1548,
       "avg_cost_usd": 1.043114,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.6222,
-      "beta": 1.0904,
+      "avg_quota_pct": 1.9964,
+      "beta": 1.0903,
       "context_bucket": "large",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 6.2487
+      "weight": 6.2451
     },
     {
       "alpha": 8.9751,
       "avg_cost_usd": 0.655073,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.0497,
+      "avg_quota_pct": 1.2537,
       "beta": 1.0249,
       "context_bucket": "large",
       "key": "research",
@@ -2828,75 +2828,75 @@
       "weight": 8.0
     },
     {
-      "alpha": 2.6538,
+      "alpha": 2.6529,
       "avg_cost_usd": 0.19561,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.8641,
+      "avg_quota_pct": 0.5501,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 1.6538
+      "weight": 1.6529
     },
     {
-      "alpha": 2.3495,
+      "alpha": 2.3488,
       "avg_cost_usd": 0.105426,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2512,
+      "avg_quota_pct": 0.2522,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 1.3495
+      "weight": 1.3488
     },
     {
-      "alpha": 3.7965,
+      "alpha": 3.7949,
       "avg_cost_usd": 0.372775,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.8892,
-      "beta": 1.1884,
+      "avg_quota_pct": 0.892,
+      "beta": 1.1883,
       "context_bucket": "medium",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-tiered-high",
       "tier": "T3",
-      "weight": 2.9849
+      "weight": 2.9832
     },
     {
-      "alpha": 8.0837,
-      "avg_cost_usd": 0.342991,
+      "alpha": 8.4214,
+      "avg_cost_usd": 0.385912,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2044,
-      "beta": 1.6221,
+      "avg_quota_pct": 0.7387,
+      "beta": 1.5786,
       "context_bucket": "medium",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 7.7057
+      "weight": 8.0
     },
     {
-      "alpha": 3.0594,
+      "alpha": 3.0582,
       "avg_cost_usd": 0.070162,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2087,
+      "avg_quota_pct": 0.1979,
       "beta": 1.0,
       "context_bucket": "medium",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 2.0594
+      "weight": 2.0582
     },
     {
       "alpha": 8.8353,
       "avg_cost_usd": 0.294305,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.4716,
+      "avg_quota_pct": 0.5632,
       "beta": 1.1647,
       "context_bucket": "medium",
       "key": "research",
@@ -2906,140 +2906,140 @@
       "weight": 8.0
     },
     {
-      "alpha": 2.7586,
+      "alpha": 2.7576,
       "avg_cost_usd": 0.141931,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.3389,
-      "beta": 1.3053,
+      "avg_quota_pct": 0.3398,
+      "beta": 1.3051,
       "context_bucket": "small",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 2.0639
+      "weight": 2.0627
     },
     {
-      "alpha": 5.5756,
+      "alpha": 5.573,
       "avg_cost_usd": 0.121141,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.0725,
+      "avg_quota_pct": 0.2319,
       "beta": 1.0,
       "context_bucket": "small",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 4.5756
+      "weight": 4.573
     },
     {
-      "alpha": 6.5164,
+      "alpha": 6.5133,
       "avg_cost_usd": 0.442472,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.3175,
+      "avg_quota_pct": 1.2504,
       "beta": 1.0,
       "context_bucket": "small",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 5.5164
+      "weight": 5.5133
     },
     {
-      "alpha": 5.2047,
+      "alpha": 5.2022,
       "avg_cost_usd": 0.280331,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.4492,
+      "avg_quota_pct": 0.5366,
       "beta": 1.0,
       "context_bucket": "small",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 4.2047
+      "weight": 4.2022
     },
     {
-      "alpha": 2.6465,
+      "alpha": 2.6455,
       "avg_cost_usd": 0.211485,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.9345,
+      "avg_quota_pct": 0.5947,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T3",
-      "weight": 1.6465
+      "weight": 1.6455
     },
     {
-      "alpha": 2.2716,
+      "alpha": 2.2708,
       "avg_cost_usd": 0.23557,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.5617,
+      "avg_quota_pct": 0.5636,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 1.2716
+      "weight": 1.2708
     },
     {
-      "alpha": 5.7068,
+      "alpha": 5.7041,
       "avg_cost_usd": 2.685762,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.6017,
+      "avg_quota_pct": 5.1405,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 4.7068
+      "weight": 4.7041
     },
     {
-      "alpha": 1.6606,
+      "alpha": 1.6603,
       "avg_cost_usd": 1.886229,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 5.617,
+      "avg_quota_pct": 5.33,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 0.6606
+      "weight": 0.6603
     },
     {
-      "alpha": 2.9175,
+      "alpha": 2.9164,
       "avg_cost_usd": 0.941281,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.508,
+      "avg_quota_pct": 1.8018,
       "beta": 1.0,
       "context_bucket": "xlarge",
       "key": "research",
       "level": "archetype",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 1.9175
+      "weight": 1.9164
     },
     {
-      "alpha": 7.0776,
+      "alpha": 7.0741,
       "avg_cost_usd": 0.618994,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 2.7346,
-      "beta": 1.1724,
+      "avg_quota_pct": 1.7401,
+      "beta": 1.1723,
       "context_bucket": "all",
       "key": "backend_logic",
       "level": "step_category",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 6.25
+      "weight": 6.2464
     },
     {
       "alpha": 8.9225,
       "avg_cost_usd": 0.096754,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2307,
+      "avg_quota_pct": 0.2314,
       "beta": 1.0775,
       "context_bucket": "all",
       "key": "backend_logic",
@@ -3052,7 +3052,7 @@
       "alpha": 9.0,
       "avg_cost_usd": 0.703679,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.4198,
+      "avg_quota_pct": 1.3469,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "backend_logic",
@@ -3065,7 +3065,7 @@
       "alpha": 8.8716,
       "avg_cost_usd": 0.3532,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.0518,
+      "avg_quota_pct": 0.9981,
       "beta": 1.1284,
       "context_bucket": "all",
       "key": "backend_logic",
@@ -3078,7 +3078,7 @@
       "alpha": 8.8589,
       "avg_cost_usd": 0.258853,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.4147,
+      "avg_quota_pct": 0.4954,
       "beta": 1.1411,
       "context_bucket": "all",
       "key": "backend_logic",
@@ -3088,62 +3088,62 @@
       "weight": 8.0
     },
     {
-      "alpha": 4.2139,
+      "alpha": 4.2121,
       "avg_cost_usd": 0.223076,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.399,
+      "avg_quota_pct": 0.4983,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "backend_logic",
       "level": "step_category",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 3.2139
+      "weight": 3.2121
     },
     {
-      "alpha": 2.1801,
+      "alpha": 2.1794,
       "avg_cost_usd": 0.290094,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.6925,
-      "beta": 1.2149,
+      "avg_quota_pct": 0.6944,
+      "beta": 1.2148,
       "context_bucket": "all",
       "key": "db_schema",
       "level": "step_category",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 1.395
+      "weight": 1.3942
     },
     {
-      "alpha": 4.3344,
+      "alpha": 4.3325,
       "avg_cost_usd": 0.939273,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.5601,
-      "beta": 1.1981,
+      "avg_quota_pct": 1.7977,
+      "beta": 1.198,
       "context_bucket": "all",
       "key": "db_schema",
       "level": "step_category",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 3.5325
+      "weight": 3.5304
     },
     {
-      "alpha": 5.5861,
+      "alpha": 5.5834,
       "avg_cost_usd": 0.540013,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.6085,
+      "avg_quota_pct": 1.5258,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "db_schema",
       "level": "step_category",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 4.5861
+      "weight": 4.5834
     },
     {
       "alpha": 8.9,
       "avg_cost_usd": 0.574976,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.9211,
+      "avg_quota_pct": 1.1003,
       "beta": 1.1,
       "context_bucket": "all",
       "key": "db_schema",
@@ -3153,36 +3153,36 @@
       "weight": 8.0
     },
     {
-      "alpha": 8.8632,
+      "alpha": 8.8587,
       "avg_cost_usd": 1.61153,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.9611,
-      "beta": 1.1325,
+      "avg_quota_pct": 3.0843,
+      "beta": 1.1324,
       "context_bucket": "all",
       "key": "debug_fix",
       "level": "step_category",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 7.9958
+      "weight": 7.9911
     },
     {
-      "alpha": 5.6241,
+      "alpha": 5.6214,
       "avg_cost_usd": 0.44581,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.3276,
-      "beta": 1.1717,
+      "avg_quota_pct": 1.2595,
+      "beta": 1.1716,
       "context_bucket": "all",
       "key": "debug_fix",
       "level": "step_category",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 4.7958
+      "weight": 4.793
     },
     {
       "alpha": 8.9284,
       "avg_cost_usd": 1.081074,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.7318,
+      "avg_quota_pct": 2.0691,
       "beta": 1.0716,
       "context_bucket": "all",
       "key": "debug_fix",
@@ -3192,7 +3192,7 @@
       "weight": 8.0
     },
     {
-      "alpha": 1.6806,
+      "alpha": 1.6802,
       "avg_cost_usd": 0.034671,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 0.083,
@@ -3202,52 +3202,52 @@
       "level": "step_category",
       "model_id": "model_placeholder_m532",
       "tier": "",
-      "weight": 0.6806
+      "weight": 0.6802
     },
     {
-      "alpha": 1.6168,
+      "alpha": 1.6164,
       "avg_cost_usd": 2.706877,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 6.458,
+      "avg_quota_pct": 6.476,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "deploy_infra",
       "level": "step_category",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 0.6168
+      "weight": 0.6164
     },
     {
-      "alpha": 3.6047,
+      "alpha": 3.6032,
       "avg_cost_usd": 0.878258,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.524,
-      "beta": 1.1211,
+      "avg_quota_pct": 1.6813,
+      "beta": 1.121,
       "context_bucket": "all",
       "key": "deploy_infra",
       "level": "step_category",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 2.7257
+      "weight": 2.7242
     },
     {
-      "alpha": 5.8044,
+      "alpha": 5.8016,
       "avg_cost_usd": 0.407514,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.2137,
-      "beta": 1.181,
+      "avg_quota_pct": 1.1515,
+      "beta": 1.1809,
       "context_bucket": "all",
       "key": "deploy_infra",
       "level": "step_category",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 4.9854
+      "weight": 4.9825
     },
     {
       "alpha": 8.9185,
       "avg_cost_usd": 0.749125,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.2006,
+      "avg_quota_pct": 1.4341,
       "beta": 1.0815,
       "context_bucket": "all",
       "key": "deploy_infra",
@@ -3257,36 +3257,36 @@
       "weight": 8.0
     },
     {
-      "alpha": 1.8447,
+      "alpha": 1.8442,
       "avg_cost_usd": 0.627045,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 2.77,
+      "avg_quota_pct": 1.764,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "git_release",
       "level": "step_category",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 0.8447
+      "weight": 0.8442
     },
     {
-      "alpha": 5.0845,
+      "alpha": 5.0821,
       "avg_cost_usd": 1.351519,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 3.2246,
+      "avg_quota_pct": 3.2335,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "git_release",
       "level": "step_category",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 4.0845
+      "weight": 4.0821
     },
     {
       "alpha": 8.7752,
       "avg_cost_usd": 0.879588,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.5246,
+      "avg_quota_pct": 1.6835,
       "beta": 1.2248,
       "context_bucket": "all",
       "key": "git_release",
@@ -3299,7 +3299,7 @@
       "alpha": 8.9372,
       "avg_cost_usd": 0.427435,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.2016,
+      "avg_quota_pct": 1.1804,
       "beta": 1.0628,
       "context_bucket": "all",
       "key": "git_release",
@@ -3309,11 +3309,11 @@
       "weight": 8.0
     },
     {
-      "alpha": 8.6756,
-      "avg_cost_usd": 1.210247,
+      "alpha": 8.7006,
+      "avg_cost_usd": 1.158274,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.939,
-      "beta": 1.3244,
+      "avg_quota_pct": 2.2169,
+      "beta": 1.2994,
       "context_bucket": "all",
       "key": "git_release",
       "level": "step_category",
@@ -3322,114 +3322,114 @@
       "weight": 8.0
     },
     {
-      "alpha": 1.8439,
+      "alpha": 1.8434,
       "avg_cost_usd": 0.556897,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 2.46,
+      "avg_quota_pct": 1.566,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "plan_design",
       "level": "step_category",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 0.8439
+      "weight": 0.8434
     },
     {
-      "alpha": 1.6115,
+      "alpha": 1.6111,
       "avg_cost_usd": 0.309793,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.739,
+      "avg_quota_pct": 0.741,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "plan_design",
       "level": "step_category",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 0.6115
+      "weight": 0.6111
     },
     {
-      "alpha": 4.8451,
+      "alpha": 4.8429,
       "avg_cost_usd": 0.917356,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.5471,
+      "avg_quota_pct": 1.7562,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "plan_design",
       "level": "step_category",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 3.8451
+      "weight": 3.8429
     },
     {
-      "alpha": 4.4519,
+      "alpha": 4.4499,
       "avg_cost_usd": 0.510604,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.5203,
-      "beta": 1.0498,
+      "avg_quota_pct": 1.4429,
+      "beta": 1.0497,
       "context_bucket": "all",
       "key": "plan_design",
       "level": "step_category",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 3.5017
+      "weight": 3.4997
     },
     {
-      "alpha": 7.191,
+      "alpha": 7.1874,
       "avg_cost_usd": 2.66323,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 4.267,
-      "beta": 1.1182,
+      "avg_quota_pct": 5.0971,
+      "beta": 1.1181,
       "context_bucket": "all",
       "key": "plan_design",
       "level": "step_category",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 6.3092
+      "weight": 6.3055
     },
     {
-      "alpha": 5.2558,
+      "alpha": 5.2534,
       "avg_cost_usd": 1.163662,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 2.0821,
+      "avg_quota_pct": 2.5982,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "plan_design",
       "level": "step_category",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 4.2558
+      "weight": 4.2534
     },
     {
-      "alpha": 4.7677,
+      "alpha": 4.7655,
       "avg_cost_usd": 3.547873,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 15.6736,
-      "beta": 1.0585,
+      "avg_quota_pct": 9.9737,
+      "beta": 1.0584,
       "context_bucket": "all",
       "key": "test_verify",
       "level": "step_category",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 3.8261
+      "weight": 3.8239
     },
     {
-      "alpha": 6.9148,
+      "alpha": 6.9114,
       "avg_cost_usd": 0.312907,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.7468,
-      "beta": 1.3469,
+      "avg_quota_pct": 0.7485,
+      "beta": 1.3467,
       "context_bucket": "all",
       "key": "test_verify",
       "level": "step_category",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 6.2617
+      "weight": 6.2581
     },
     {
       "alpha": 8.9696,
       "avg_cost_usd": 0.665145,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.5125,
+      "avg_quota_pct": 1.3129,
       "beta": 1.0304,
       "context_bucket": "all",
       "key": "test_verify",
@@ -3442,7 +3442,7 @@
       "alpha": 8.432,
       "avg_cost_usd": 0.879446,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 2.6192,
+      "avg_quota_pct": 2.4851,
       "beta": 1.568,
       "context_bucket": "all",
       "key": "test_verify",
@@ -3455,7 +3455,7 @@
       "alpha": 8.9011,
       "avg_cost_usd": 1.220288,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.955,
+      "avg_quota_pct": 2.3356,
       "beta": 1.0989,
       "context_bucket": "all",
       "key": "test_verify",
@@ -3465,49 +3465,49 @@
       "weight": 8.0
     },
     {
-      "alpha": 1.6905,
+      "alpha": 1.6901,
       "avg_cost_usd": 0.248403,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.444,
+      "avg_quota_pct": 0.555,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "test_verify",
       "level": "step_category",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 0.6905
+      "weight": 0.6901
     },
     {
-      "alpha": 1.8461,
+      "alpha": 1.8456,
       "avg_cost_usd": 0.197772,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.874,
+      "avg_quota_pct": 0.556,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "ui_frontend",
       "level": "step_category",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 0.8461
+      "weight": 0.8456
     },
     {
-      "alpha": 5.7641,
+      "alpha": 5.7613,
       "avg_cost_usd": 0.360829,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.8609,
-      "beta": 1.4847,
+      "avg_quota_pct": 0.8634,
+      "beta": 1.4844,
       "context_bucket": "all",
       "key": "ui_frontend",
       "level": "step_category",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 5.2487
+      "weight": 5.2457
     },
     {
       "alpha": 8.8537,
       "avg_cost_usd": 0.494885,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2951,
+      "avg_quota_pct": 0.9473,
       "beta": 1.1463,
       "context_bucket": "all",
       "key": "ui_frontend",
@@ -3520,7 +3520,7 @@
       "alpha": 8.6208,
       "avg_cost_usd": 0.354851,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.0568,
+      "avg_quota_pct": 1.0028,
       "beta": 1.3792,
       "context_bucket": "all",
       "key": "ui_frontend",
@@ -3533,7 +3533,7 @@
       "alpha": 8.6734,
       "avg_cost_usd": 0.681348,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.0916,
+      "avg_quota_pct": 1.3042,
       "beta": 1.3266,
       "context_bucket": "all",
       "key": "ui_frontend",
@@ -3543,20 +3543,20 @@
       "weight": 8.0
     },
     {
-      "alpha": 1.7224,
+      "alpha": 1.722,
       "avg_cost_usd": 0.664506,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.189,
+      "avg_quota_pct": 1.484,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "ui_frontend",
       "level": "step_category",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 0.7224
+      "weight": 0.722
     },
     {
-      "alpha": 1.6453,
+      "alpha": 1.645,
       "avg_cost_usd": 2.772087,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 9.702,
@@ -3566,13 +3566,13 @@
       "level": "task_category",
       "model_id": "claude-sonnet-5-5-medium",
       "tier": "T2",
-      "weight": 0.6453
+      "weight": 0.645
     },
     {
       "alpha": 8.9177,
       "avg_cost_usd": 1.294911,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.7723,
+      "avg_quota_pct": 2.4784,
       "beta": 1.0823,
       "context_bucket": "all",
       "key": "backend_logic",
@@ -3585,7 +3585,7 @@
       "alpha": 7.5117,
       "avg_cost_usd": 2.060425,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 5.9012,
+      "avg_quota_pct": 5.7323,
       "beta": 2.4883,
       "context_bucket": "all",
       "key": "backend_logic",
@@ -3595,11 +3595,11 @@
       "weight": 8.0
     },
     {
-      "alpha": 8.7622,
-      "avg_cost_usd": 0.850727,
+      "alpha": 8.7756,
+      "avg_cost_usd": 0.819064,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.3614,
-      "beta": 1.2378,
+      "avg_quota_pct": 1.5691,
+      "beta": 1.2244,
       "context_bucket": "all",
       "key": "backend_logic",
       "level": "task_category",
@@ -3608,98 +3608,98 @@
       "weight": 8.0
     },
     {
-      "alpha": 3.0011,
+      "alpha": 3.0,
       "avg_cost_usd": 1.884862,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 3.3721,
+      "avg_quota_pct": 4.2089,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "backend_logic",
       "level": "task_category",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 2.0011
+      "weight": 2.0
     },
     {
-      "alpha": 2.5532,
+      "alpha": 2.5523,
       "avg_cost_usd": 0.465659,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.278,
-      "beta": 1.2341,
+      "avg_quota_pct": 0.8917,
+      "beta": 1.2339,
       "context_bucket": "all",
       "key": "db_schema",
       "level": "task_category",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 1.7872
+      "weight": 1.7862
     },
     {
-      "alpha": 3.5014,
+      "alpha": 3.5,
       "avg_cost_usd": 0.437177,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.3024,
-      "beta": 1.1794,
+      "avg_quota_pct": 1.2356,
+      "beta": 1.1793,
       "context_bucket": "all",
       "key": "db_schema",
       "level": "task_category",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 2.6808
+      "weight": 2.6793
     },
     {
-      "alpha": 7.4243,
+      "alpha": 7.4206,
       "avg_cost_usd": 1.130354,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.8109,
-      "beta": 1.2329,
+      "avg_quota_pct": 2.1635,
+      "beta": 1.2328,
       "context_bucket": "all",
       "key": "db_schema",
       "level": "task_category",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 6.6572
+      "weight": 6.6534
     },
     {
-      "alpha": 4.7202,
+      "alpha": 4.718,
       "avg_cost_usd": 0.893986,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.5362,
+      "avg_quota_pct": 1.7121,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "debug_fix",
       "level": "task_category",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 3.7202
+      "weight": 3.718
     },
     {
-      "alpha": 3.3704,
+      "alpha": 3.3691,
       "avg_cost_usd": 0.569064,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.6948,
-      "beta": 1.4108,
+      "avg_quota_pct": 1.6079,
+      "beta": 1.4105,
       "context_bucket": "all",
       "key": "debug_fix",
       "level": "task_category",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 2.7812
+      "weight": 2.7796
     },
     {
-      "alpha": 8.2831,
+      "alpha": 8.2789,
       "avg_cost_usd": 0.7234,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.1588,
-      "beta": 1.3355,
+      "avg_quota_pct": 1.3847,
+      "beta": 1.3353,
       "context_bucket": "all",
       "key": "debug_fix",
       "level": "task_category",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 7.6186
+      "weight": 7.6142
     },
     {
-      "alpha": 1.6272,
+      "alpha": 1.6268,
       "avg_cost_usd": 0.850416,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 2.976,
@@ -3709,53 +3709,53 @@
       "level": "task_category",
       "model_id": "claude-sonnet-5-5-medium",
       "tier": "T2",
-      "weight": 0.6272
+      "weight": 0.6268
     },
     {
-      "alpha": 5.8387,
+      "alpha": 5.8359,
       "avg_cost_usd": 0.182319,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.4352,
+      "avg_quota_pct": 0.4363,
       "beta": 1.0269,
       "context_bucket": "all",
       "key": "deploy_infra",
       "level": "task_category",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 4.8656
+      "weight": 4.8627
     },
     {
-      "alpha": 5.2769,
+      "alpha": 5.2744,
       "avg_cost_usd": 1.110755,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.6625,
+      "avg_quota_pct": 2.1257,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "deploy_infra",
       "level": "task_category",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 4.2769
+      "weight": 4.2744
     },
     {
-      "alpha": 7.8028,
+      "alpha": 7.7988,
       "avg_cost_usd": 2.09874,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 6.2501,
-      "beta": 1.3084,
+      "avg_quota_pct": 5.9305,
+      "beta": 1.3083,
       "context_bucket": "all",
       "key": "deploy_infra",
       "level": "task_category",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 7.1112
+      "weight": 7.1071
     },
     {
-      "alpha": 8.8995,
-      "avg_cost_usd": 0.61062,
+      "alpha": 8.9067,
+      "avg_cost_usd": 0.592313,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.9782,
-      "beta": 1.1005,
+      "avg_quota_pct": 1.1337,
+      "beta": 1.0933,
       "context_bucket": "all",
       "key": "deploy_infra",
       "level": "task_category",
@@ -3764,49 +3764,49 @@
       "weight": 8.0
     },
     {
-      "alpha": 3.3806,
+      "alpha": 3.3792,
       "avg_cost_usd": 1.244919,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 5.4996,
+      "avg_quota_pct": 3.4997,
       "beta": 1.0347,
       "context_bucket": "all",
       "key": "git_release",
       "level": "task_category",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 2.4153
+      "weight": 2.4139
     },
     {
-      "alpha": 4.7262,
+      "alpha": 4.7241,
       "avg_cost_usd": 0.492516,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.1756,
+      "avg_quota_pct": 1.1783,
       "beta": 1.0831,
       "context_bucket": "all",
       "key": "git_release",
       "level": "task_category",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 3.8093
+      "weight": 3.8071
     },
     {
-      "alpha": 6.7739,
+      "alpha": 6.7706,
       "avg_cost_usd": 0.745142,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.4442,
-      "beta": 1.3415,
+      "avg_quota_pct": 1.4263,
+      "beta": 1.3413,
       "context_bucket": "all",
       "key": "git_release",
       "level": "task_category",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 6.1154
+      "weight": 6.1119
     },
     {
       "alpha": 8.6639,
       "avg_cost_usd": 1.251191,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 3.7263,
+      "avg_quota_pct": 3.5357,
       "beta": 1.3361,
       "context_bucket": "all",
       "key": "git_release",
@@ -3817,9 +3817,9 @@
     },
     {
       "alpha": 8.5746,
-      "avg_cost_usd": 2.504654,
+      "avg_cost_usd": 2.51662,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 4.164,
+      "avg_quota_pct": 4.943,
       "beta": 1.4254,
       "context_bucket": "all",
       "key": "git_release",
@@ -3829,63 +3829,63 @@
       "weight": 8.0
     },
     {
-      "alpha": 3.4142,
+      "alpha": 3.4128,
       "avg_cost_usd": 0.060582,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2676,
+      "avg_quota_pct": 0.1704,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "plan_design",
       "level": "task_category",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 2.4142
+      "weight": 2.4128
     },
     {
-      "alpha": 8.3538,
+      "alpha": 8.3495,
       "avg_cost_usd": 0.173147,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.4129,
+      "avg_quota_pct": 0.4143,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "plan_design",
       "level": "task_category",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 7.3538
+      "weight": 7.3495
     },
     {
-      "alpha": 1.7014,
+      "alpha": 1.701,
       "avg_cost_usd": 0.242448,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.578,
+      "avg_quota_pct": 0.58,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "plan_design",
       "level": "task_category",
       "model_id": "gemini-4-hydrogen-medium",
       "tier": "T3",
-      "weight": 0.7014
+      "weight": 0.701
     },
     {
-      "alpha": 5.4294,
+      "alpha": 5.4268,
       "avg_cost_usd": 0.440109,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.0496,
-      "beta": 1.4431,
+      "avg_quota_pct": 1.0531,
+      "beta": 1.4429,
       "context_bucket": "all",
       "key": "plan_design",
       "level": "task_category",
       "model_id": "gemini-4-hydrogen-tiered-high",
       "tier": "T2",
-      "weight": 4.8725
+      "weight": 4.8697
     },
     {
-      "alpha": 8.8178,
-      "avg_cost_usd": 0.37782,
+      "alpha": 8.8049,
+      "avg_cost_usd": 0.556315,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.2253,
-      "beta": 1.1822,
+      "avg_quota_pct": 1.0648,
+      "beta": 1.1951,
       "context_bucket": "all",
       "key": "plan_design",
       "level": "task_category",
@@ -3897,7 +3897,7 @@
       "alpha": 8.9148,
       "avg_cost_usd": 0.952283,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 2.836,
+      "avg_quota_pct": 2.6907,
       "beta": 1.0852,
       "context_bucket": "all",
       "key": "plan_design",
@@ -3910,7 +3910,7 @@
       "alpha": 8.9431,
       "avg_cost_usd": 0.660989,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.059,
+      "avg_quota_pct": 1.2651,
       "beta": 1.0569,
       "context_bucket": "all",
       "key": "plan_design",
@@ -3920,20 +3920,20 @@
       "weight": 8.0
     },
     {
-      "alpha": 3.1538,
+      "alpha": 3.1526,
       "avg_cost_usd": 1.591908,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 2.8484,
+      "avg_quota_pct": 3.5549,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "plan_design",
       "level": "task_category",
       "model_id": "gemini-4-neon-xhigh",
       "tier": "T1",
-      "weight": 2.1538
+      "weight": 2.1526
     },
     {
-      "alpha": 1.7236,
+      "alpha": 1.7232,
       "avg_cost_usd": 0.0,
       "avg_duration_sec": 0.0,
       "avg_quota_pct": 0.0,
@@ -3943,91 +3943,91 @@
       "level": "task_category",
       "model_id": "unknown",
       "tier": "",
-      "weight": 0.7236
+      "weight": 0.7232
     },
     {
-      "alpha": 1.7013,
+      "alpha": 1.7009,
       "avg_cost_usd": 0.13092,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.312,
+      "avg_quota_pct": 0.313,
       "beta": 1.0,
       "context_bucket": "all",
       "key": "test_verify",
       "level": "task_category",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 0.7013
+      "weight": 0.7009
     },
     {
-      "alpha": 4.1718,
+      "alpha": 4.1699,
       "avg_cost_usd": 2.237708,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.3347,
-      "beta": 1.0766,
+      "avg_quota_pct": 4.2828,
+      "beta": 1.0765,
       "context_bucket": "all",
       "key": "test_verify",
       "level": "task_category",
       "model_id": "gemini-4-neon-high",
       "tier": "T1",
-      "weight": 3.2483
+      "weight": 3.2465
     },
     {
-      "alpha": 2.3283,
+      "alpha": 2.3275,
       "avg_cost_usd": 0.513453,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.5289,
+      "avg_quota_pct": 1.4508,
       "beta": 1.0322,
       "context_bucket": "all",
       "key": "test_verify",
       "level": "task_category",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 1.3605
+      "weight": 1.3597
     },
     {
-      "alpha": 5.8095,
+      "alpha": 5.8068,
       "avg_cost_usd": 0.543271,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.8705,
-      "beta": 1.0374,
+      "avg_quota_pct": 1.0399,
+      "beta": 1.0373,
       "context_bucket": "all",
       "key": "test_verify",
       "level": "task_category",
       "model_id": "gemini-4-neon-medium",
       "tier": "T2",
-      "weight": 4.8469
+      "weight": 4.8441
     },
     {
-      "alpha": 1.7934,
+      "alpha": 1.7929,
       "avg_cost_usd": 4.904575,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 21.667,
+      "avg_quota_pct": 13.789,
       "beta": 1.0513,
       "context_bucket": "all",
       "key": "ui_frontend",
       "level": "task_category",
       "model_id": "gemini-4-hydrogen-high",
       "tier": "T2",
-      "weight": 0.8447
+      "weight": 0.8442
     },
     {
-      "alpha": 4.3844,
+      "alpha": 4.3825,
       "avg_cost_usd": 0.563195,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.3436,
-      "beta": 1.0751,
+      "avg_quota_pct": 1.3478,
+      "beta": 1.075,
       "context_bucket": "all",
       "key": "ui_frontend",
       "level": "task_category",
       "model_id": "gemini-4-hydrogen-low",
       "tier": "T3",
-      "weight": 3.4595
+      "weight": 3.4575
     },
     {
       "alpha": 8.551,
       "avg_cost_usd": 1.117978,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 0.6668,
+      "avg_quota_pct": 2.1399,
       "beta": 1.449,
       "context_bucket": "all",
       "key": "ui_frontend",
@@ -4037,23 +4037,23 @@
       "weight": 8.0
     },
     {
-      "alpha": 6.1241,
+      "alpha": 6.1212,
       "avg_cost_usd": 1.815977,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 5.4083,
-      "beta": 1.3064,
+      "avg_quota_pct": 5.1317,
+      "beta": 1.3062,
       "context_bucket": "all",
       "key": "ui_frontend",
       "level": "task_category",
       "model_id": "gemini-4-neon-low",
       "tier": "T2",
-      "weight": 5.4305
+      "weight": 5.4274
     },
     {
       "alpha": 8.8369,
       "avg_cost_usd": 1.081567,
       "avg_duration_sec": 0.0,
-      "avg_quota_pct": 1.7522,
+      "avg_quota_pct": 2.082,
       "beta": 1.1631,
       "context_bucket": "all",
       "key": "ui_frontend",
@@ -4065,5 +4065,5 @@
   ],
   "prior_weight_cap": 8.0,
   "schema_version": 1,
-  "source_task_count": 1110
+  "source_task_count": 1119
 }
